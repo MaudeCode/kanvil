@@ -21,6 +21,7 @@ it.each([
   ["KANVIL_DATABASE_POOL_MAX", "many"],
   ["KANVIL_INTEGRATION_POOL_MAX", "0"],
   ["KANVIL_DATABASE_ACQUIRE_TIMEOUT_MS", "99"],
+  ["KANVIL_IOS_APP_IDS", "dev.kil.kanvil"],
 ])("rejects invalid deployment %s at startup: %s", (key, value) => {
   expect(() => readConfig({ ...base, [key]: value })).toThrow();
 });
@@ -113,4 +114,19 @@ it("budgets production pools by role and honors explicit overrides", () => {
     max: 1,
     connectionTimeoutMillis: 5000,
   });
+});
+it("names only the configured iOS apps and page paths in the app site association", () => {
+  expect(readConfig(base).appSiteAssociation).toBeNull();
+  const [detail] =
+    readConfig({
+      ...base,
+      KANVIL_IOS_APP_IDS: "ABCDE12345.dev.kil.kanvil, FGHIJ67890.com.example.app",
+    }).appSiteAssociation?.applinks.details ?? [];
+  expect(detail?.appIDs).toEqual(["ABCDE12345.dev.kil.kanvil", "FGHIJ67890.com.example.app"]);
+  expect(detail?.components.map((component) => component["/"])).toEqual([
+    "/projects/*",
+    "/inbox",
+    "/my-work",
+    "/search",
+  ]);
 });

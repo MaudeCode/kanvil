@@ -4,6 +4,7 @@ import {
   formatTimestamp,
   readinessReasonText,
   ApiError,
+  type Ticket,
 } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { ticketHeaderItems } from "./navigation-actions.tsx";
@@ -12,7 +13,7 @@ import { Alert, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { useConnection, useOperation, useProjectAccess } from "./data.tsx";
+import { useConnection, useNow, useOperation, useProjectAccess } from "./data.tsx";
 import {
   nativeHeaderOptions,
   Body,
@@ -34,7 +35,7 @@ import { Attachments, Evidence, Activity, Links } from "./ticket-resources.tsx";
 import { Discussion, Relations } from "./collaboration.tsx";
 import type { ScreenProps, Routes } from "./navigation.ts";
 import { TicketProperties, propertyChanges } from "./ticket-properties.tsx";
-import { TicketActions } from "./ticket-actions.tsx";
+import { RelocationSheet, ticketMenuItems, useTicketActions } from "./ticket-actions.tsx";
 
 export function TicketDetail(props: ScreenProps<"Ticket">) {
   return (
@@ -59,7 +60,8 @@ export function TicketContent({
   const navigation = useNavigation<NativeStackNavigationProp<Routes>>();
   const { api } = useConnection(),
     color = usePalette();
-  const access = useProjectAccess(projectId);
+  const access = useProjectAccess(projectId),
+    now = useNow();
   const result = useQuery(api.query("get_ticket", { projectId, ticketId }));
   useEffect(() => {
     if (preview && result.error instanceof ApiError && result.error.code === "not_found")
@@ -71,30 +73,34 @@ export function TicketContent({
     recover = useOperation("recover_claim");
   const [recovering, setRecovering] = useState(false),
     [reason, setReason] = useState(""),
-    [actions, setActions] = useState(false);
+    [relocating, setRelocating] = useState<Ticket>();
+  const more = useTicketActions({
+    projectId,
+    ticket: result.data?.ticket,
+    detail: !preview,
+    onRelocate: setRelocating,
+  });
+  const canEdit = access.canWrite;
   useLayoutEffect(() => {
     if (preview) return;
     navigation.setOptions(
       nativeHeaderOptions({
-        title: result.data?.ticket.key ?? t("native.screen.ticket"),
+        // The key sits above the title in the content; a bar title sized for its placeholder
+        // truncates the key that replaces it.
+        title: "",
         unstable_headerRightItems: () =>
           ticketHeaderItems(
-            !result.data || access.canWrite
+            canEdit
               ? {
                   title: t("common.action.edit"),
                   onPress: () => navigation.navigate("Edit", { projectId, ticketId }),
-                  disabled: !result.data || !access.canWrite,
                 }
               : undefined,
-            {
-              title: t("ticket.selection.more"),
-              onPress: () => setActions(true),
-              disabled: !result.data,
-            },
+            ticketMenuItems(more.actions),
           ),
       }),
     );
-  }, [preview, navigation, projectId, ticketId, result.data, access.canWrite]);
+  }, [preview, navigation, projectId, ticketId, canEdit, more.actions]);
   if (result.isPending) return <Loading />;
   if (!result.data)
     return (
@@ -110,22 +116,24 @@ export function TicketContent({
     );
   const { ticket, readiness, claim, canReleaseClaim } = result.data;
   const valued = (fields.data ?? []).filter((field) => ticket.customFields[field.id] !== undefined);
+  const overdue =
+    !!ticket.dueAt &&
+    new Date(ticket.dueAt).getTime() < now &&
+    !["done", "cancelled"].includes(ticket.status);
   return (
     <Screen>
-      {preview && (
-        <Body muted small>
-          {ticket.key}
-        </Body>
-      )}
+      <Body muted small>
+        {ticket.key}
+      </Body>
       <Text
         accessibilityRole="header"
         selectable
         style={{
           color: color.foreground,
-          fontSize: 24,
-          fontWeight: "600",
-          lineHeight: 30,
-          letterSpacing: -0.6,
+          fontSize: 26,
+          fontWeight: "700",
+          lineHeight: 32,
+          letterSpacing: -0.5,
         }}
       >
         {ticket.title}
@@ -155,20 +163,14 @@ export function TicketContent({
         </View>
       )}
       {(ticket.startAt || ticket.dueAt) && (
-        <Body muted small>
+        <Text style={{ color: overdue ? color.danger : color.muted, fontSize: 13, lineHeight: 18 }}>
           {ticketScheduleText(ticket)}
-        </Body>
+        </Text>
       )}
       {ticket.archived && <Body muted>{t("native.detail.archived")}</Body>}
       <TicketTags projectId={projectId} tags={ticket.labels} scopes={ticket.scopes} />
-      <ErrorNotice error={result.error ?? release.error ?? update.error} />
-      {ticket.description ? (
-        <Markdown>{ticket.description}</Markdown>
-      ) : (
-        <Body muted small>
-          {t("native.detail.noDescription")}
-        </Body>
-      )}
+      <ErrorNotice error={result.error ?? release.error ?? update.error ?? more.error} />
+      <Markdown>{ticket.description || t("native.detail.noDescription")}</Markdown>
       {ticket.acceptanceCriteria && (
         <Section title={t("native.detail.acceptanceCriteria")}>
           <Markdown>{ticket.acceptanceCriteria}</Markdown>
@@ -281,9 +283,11 @@ export function TicketContent({
       <Links ticket={ticket} />
       <Evidence ticket={ticket} />
       <Activity ticket={ticket} />
-      <Sheet title={ticket.key} open={actions} onClose={() => setActions(false)}>
-        <TicketActions ticket={ticket} detail={!preview} onClose={() => setActions(false)} />
-      </Sheet>
+      <RelocationSheet
+        ticket={relocating}
+        detail={!preview}
+        onClose={() => setRelocating(undefined)}
+      />
     </Screen>
   );
 }

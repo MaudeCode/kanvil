@@ -95,3 +95,27 @@ export function inlineItemCount(
   }
   return Math.max(1, count);
 }
+
+// The section pinned at a line: the last heading at or above it, moved up by however far the
+// next heading has come within its height.
+export function pinnedSection(
+  headings: readonly number[],
+  line: number,
+  position: (index: number) => number | undefined,
+  size: (index: number) => number,
+) {
+  let index = -1,
+    next: number | undefined;
+  for (const heading of headings) {
+    if ((position(heading) ?? Infinity) > line) {
+      next = heading;
+      break;
+    }
+    index = heading;
+  }
+  const arriving = next === undefined ? undefined : position(next);
+  return {
+    index,
+    shift: index < 0 || arriving === undefined ? 0 : Math.min(0, arriving - line - size(index)),
+  };
+}

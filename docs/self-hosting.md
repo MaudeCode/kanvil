@@ -184,6 +184,10 @@ Set `KANVIL_PUSH_ENABLED=true` to enable the Expo push transport. If the Expo pr
 
 Push is disabled by default. Setting `KANVIL_PUSH_ENABLED=false` again also stops sends to devices registered earlier; their queued notices end as `push_disabled`. Ticket storage, login, Inbox, realtime, and MCP work without Expo services. Push messages use a generic update or mention notice and ticket identifiers, without ticket titles, descriptions, comments, or evidence. The database outbox commits with each subscribed event, checks current account/project/session/subscription access before every send (a mention needs no subscription), retries failures, and checks Expo receipts. Expired login sessions and explicit session revocation remove their device registrations. A failed or interrupted transport may deliver duplicates; queued notices expire after one day. Delivery status is available in the `deliveries` table. Backups contain device tokens, so protect them alongside authentication state.
 
+## Optional app links
+
+Set `KANVIL_IOS_APP_IDS` to the signed iOS app's identifiers, comma-separated, each as `<team ID>.<bundle ID>` (for example `ABCDE12345.dev.kil.kanvil`). The server then answers `/.well-known/apple-app-site-association`, which lets a build that names this host in `KANVIL_LINK_HOSTS` open the instance's ticket, project, Inbox, My work, and Search links; see [mobile links](mobile.md#links). Apple's CDN fetches that file, so it must be reachable from the internet over HTTPS without a redirect, even when the rest of the instance is private. Without the setting the path returns 404 and links open in the browser.
+
 ## Backup
 
 For a published Docker installation, run from the instance directory:

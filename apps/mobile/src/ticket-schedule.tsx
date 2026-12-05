@@ -1,3 +1,4 @@
+import type { NativeStackHeaderItem } from "@react-navigation/native-stack";
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import {
   I18nManager,
@@ -38,13 +39,12 @@ import {
   useNativeViewport,
 } from "./ui.tsx";
 import { SplitView } from "./split-view.tsx";
-import { useProjectHeaderItems } from "./navigation-actions.tsx";
+import { createHeaderAction } from "./navigation-actions.tsx";
 
 const calendarMinimumWidth = 7 * 44 + 16;
 
 export function TicketSchedule({
   projectId,
-  projectName,
   layout,
   tickets,
   onOpen,
@@ -53,9 +53,9 @@ export function TicketSchedule({
   onAnchor,
   loading,
   header,
+  headerLeftItems,
 }: {
   projectId: string;
-  projectName: string;
   layout: "calendar" | "timeline";
   tickets: Ticket[];
   onOpen: (ticket: Ticket) => void;
@@ -64,9 +64,9 @@ export function TicketSchedule({
   onAnchor: (date: Date) => void;
   loading: boolean;
   header?: ReactNode;
+  headerLeftItems: () => NativeStackHeaderItem[];
 }) {
   const navigation = useNavigation(),
-    scopeHeaderItems = useProjectHeaderItems(),
     { api } = useConnection();
   const [splitState, setSplitState] = useState({ collapsed: false, secondaryVisible: false });
   const [today] = useState(() => calendarDay(new Date())),
@@ -105,33 +105,28 @@ export function TicketSchedule({
   const dayTickets = spans
     .filter((span) => span.start <= selected && span.end >= selected)
     .map((span) => span.ticket);
+  // On a phone the day's tickets cover the calendar, so Back first returns to the calendar.
+  const dayOnly = showDay && splitState.collapsed && splitState.secondaryVisible;
   useLayoutEffect(() => {
     navigation.setOptions(
       nativeHeaderOptions({
-        headerBackVisible: false,
+        headerBackVisible: !dayOnly,
         unstable_headerLeftItems: () =>
-          scopeHeaderItems(
-            showDay && splitState.collapsed && splitState.secondaryVisible
-              ? {
-                  title: t("ticket.schedule.calendar"),
-                  onPress: () => {
+          dayOnly
+            ? [
+                createHeaderAction(
+                  t("ticket.schedule.calendar"),
+                  () => {
                     setShowDay(false);
                     setSplitState((state) => ({ ...state, secondaryVisible: false }));
                   },
-                }
-              : undefined,
-            projectName,
-          ),
+                  { type: "sfSymbol", name: "chevron.backward" },
+                ),
+              ]
+            : headerLeftItems(),
       }),
     );
-    return () =>
-      navigation.setOptions(
-        nativeHeaderOptions({
-          headerBackVisible: false,
-          unstable_headerLeftItems: () => scopeHeaderItems(undefined, projectName),
-        }),
-      );
-  }, [navigation, showDay, splitState, scopeHeaderItems, projectName]);
+  }, [navigation, dayOnly, headerLeftItems]);
   const controls = (
     <View
       style={{

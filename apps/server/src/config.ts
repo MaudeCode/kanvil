@@ -73,6 +73,17 @@ const envSchema = z
       .default("false")
       .transform((value) => value === "true"),
     EXPO_ACCESS_TOKEN: optionalEnv(z.string().min(1)),
+    // Signed iOS apps that open this instance's ticket links, as <team ID>.<bundle ID>.
+    KANVIL_IOS_APP_IDS: z
+      .string()
+      .default("")
+      .transform((value) =>
+        value
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean),
+      )
+      .pipe(z.array(z.string().regex(/^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/)).max(10)),
     // SMTP relay for email notification channels, such as smtp://user:pass@mail.example.com:587.
     SMTP_URL: optionalEnv(z.url({ protocol: /^smtps?$/ })),
     SMTP_FROM: optionalEnv(z.string().min(3)),
@@ -152,6 +163,22 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
         .filter(Boolean),
       "kanvil://",
     ],
+    // Apple reads this document, without credentials, before it hands a link to an app. Only
+    // pages a person opens are listed; the API, sign-in callbacks, and invitations stay in Safari.
+    appSiteAssociation: values.KANVIL_IOS_APP_IDS.length
+      ? {
+          applinks: {
+            details: [
+              {
+                appIDs: values.KANVIL_IOS_APP_IDS,
+                components: ["/projects/*", "/inbox", "/my-work", "/search"].map((path) => ({
+                  "/": path,
+                })),
+              },
+            ],
+          },
+        }
+      : null,
   };
 }
 export type Config = ReturnType<typeof readConfig>;

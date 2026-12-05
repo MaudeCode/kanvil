@@ -69,17 +69,16 @@ import {
   Check,
   Choice,
   ErrorNotice,
+  Actions,
   EmptyState,
   Field,
   Loading,
   Row,
   Screen,
-  WorkspaceScope,
   Section,
   Sheet,
   TicketGlyph,
   usePalette,
-  GroupedSurface,
   ManualScrollInsets,
 } from "./ui.tsx";
 
@@ -140,7 +139,7 @@ export function Inbox() {
               }),
             { type: "sfSymbol", name: "checkmark.circle" },
             action.isPending || !visible.some((item) => !item.readAt),
-            { visibilityPriority: "default", identifier: "inbox-read-all" },
+            { identifier: "inbox-read-all" },
           ),
           createHeaderMenu(
             t("ticket.filter.filters"),
@@ -168,7 +167,7 @@ export function Inbox() {
                 disabled: action.isPending,
               },
             ],
-            { identifier: "inbox-options", visibilityPriority: "low" },
+            { identifier: "inbox-options" },
           ),
         ],
       }),
@@ -181,7 +180,6 @@ export function Inbox() {
       scrollInsets
       header={
         <>
-          <WorkspaceScope />
           <ErrorNotice error={items.error} background={!!items.data} />
         </>
       }
@@ -250,7 +248,7 @@ export function Inbox() {
       />
       <Sheet title={t("shell.page.inbox")} open={!!target} onClose={() => setFocused(undefined)}>
         {target && (
-          <>
+          <Actions>
             <Button
               title={target.readAt ? t("shell.inbox.markUnread") : t("shell.inbox.markRead")}
               disabled={action.isPending}
@@ -268,7 +266,7 @@ export function Inbox() {
                 setFocused(undefined);
               }}
             />
-          </>
+          </Actions>
         )}
       </Sheet>
     </Screen>
@@ -500,7 +498,7 @@ export function SettingsNavigation({ sidebar = false }: { sidebar?: boolean }) {
               }),
             }
           : {})}
-        leading={<TicketGlyph name={settingsSectionSymbols[value]} color={color.accent} />}
+        leading={<TicketGlyph name={settingsSectionSymbols[value]} color={color.muted} />}
         active={value === active}
         sidebar={sidebar}
         interaction={sidebar ? "action" : "navigate"}
@@ -623,11 +621,7 @@ export function SettingsLayout({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     navigation.setOptions({ headerBackVisible: !sidebar });
   }, [navigation, sidebar]);
-  return (
-    <ManualScrollInsets value>
-      <GroupedSurface value>{children}</GroupedSurface>
-    </ManualScrollInsets>
-  );
+  return <ManualScrollInsets value>{children}</ManualScrollInsets>;
 }
 
 export function Settings({
@@ -645,7 +639,8 @@ export function Settings({
   const sidebar = useContext(SettingsSidebarVisible);
   useLayoutEffect(() => {
     navigation.setOptions({
-      title: activeSection ? settingsSectionLabel(activeSection) : t("native.screen.settings"),
+      // The first settings screen names itself in its content, like every tab.
+      title: activeSection ? settingsSectionLabel(activeSection) : "",
     });
   }, [navigation, activeSection]);
   const [current, setCurrent] = useState(""),

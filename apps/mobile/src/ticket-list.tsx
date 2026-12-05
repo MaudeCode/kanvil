@@ -49,35 +49,43 @@ import {
   EmptyState,
   Field,
   Heading,
+  TitleRow,
   List,
   Loading,
   Screen,
+  ScreenTitle,
   Scroll,
   Sheet,
   TicketRow,
+  StatusHeading,
   usePalette,
   RemovableSummary,
+  ContextBar,
+  Section,
   Row,
   PropertyValue,
   TicketGlyph,
 } from "./ui.tsx";
 import {
   createHeaderAction,
-  useProjectHeaderItems,
+  useProjectSwitchItems,
+  filterHeaderItem,
   createHeaderMenu,
+  moreHeaderMenu,
   ticketHeaderItems,
   sidebarHeaderItem,
 } from "./navigation-actions.tsx";
-import { TicketActions, BulkProperties } from "./ticket-actions.tsx";
+import {
+  TicketActions,
+  BulkProperties,
+  RelocationSheet,
+  ticketMenuItems,
+  useTicketActions,
+} from "./ticket-actions.tsx";
 import { TicketSchedule } from "./ticket-schedule.tsx";
 import { TicketContent } from "./ticket-detail.tsx";
 import { SplitView } from "./split-view.tsx";
-import {
-  useHeaderSearch,
-  useSectionDisclosure,
-  useProjectNavigation,
-  type ScreenProps,
-} from "./navigation.ts";
+import { useSectionDisclosure, useProjectNavigation, type ScreenProps } from "./navigation.ts";
 import { fixedFilterChoices } from "./ticket-filters.ts";
 import { ticketSections, sectionEntries, sectionHeaderIndices } from "./ticket-sections.ts";
 
@@ -110,7 +118,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     projectId = project?.id ?? route.params.projectId,
     access = useProjectAccess(projectId);
   const { contexts } = useProjectNavigation();
-  const scopeHeaderItems = useProjectHeaderItems();
+  const projectSwitchItems = useProjectSwitchItems();
   const isFocused = useIsFocused();
   const [initial] = useState(() => contexts.get(projectId));
   const [anchor, setAnchor] = useState(() => initial?.anchor ?? calendarDay(new Date()));
@@ -124,9 +132,6 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   const [filters, setFilters] = useState(() => ticketFilter.parse(initial?.filters ?? {})),
     [query, setQuery] = useState(initial?.query ?? ""),
     [filtering, setFiltering] = useState(false),
-    [managingViews, setManagingViews] = useState(false),
-    [viewQuery, setViewQuery] = useState(""),
-    [saving, setSaving] = useState(false),
     [name, setName] = useState(""),
     [focused, setFocused] = useState<Ticket>(),
     [selectedTicketId, setSelectedTicketId] = useState(initial?.selectedTicketId),
@@ -140,8 +145,9 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     Platform.OS === "ios" &&
     Number.parseInt(Platform.Version, 10) >= 26 &&
     (layout === "list" || layout === "board");
-  const detailOnly =
-    split && splitState.secondaryVisible && (splitState.collapsed || sidebarHidden);
+  // The list and a ticket share the screen only where both fit; a phone pushes the ticket.
+  const wide = split && !splitState.collapsed;
+  const detailOnly = wide && splitState.secondaryVisible && sidebarHidden;
   const exitSelection = useCallback(() => {
     setSelecting(false);
     setSelection(new Map());
@@ -156,12 +162,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     initial?.collapsedSections,
     collection,
   );
-  const {
-    options: searchOptions,
-    setText: changeQuery,
-    searching,
-    open: openSearch,
-  } = useHeaderSearch(query, onQuery, t("native.tickets.searchPlaceholder"));
+  const changeQuery = onQuery;
   const changeFilters = useCallback(
     (next: typeof filters) => {
       setFilters(next);
@@ -275,15 +276,17 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     enabled: !!selectedTicketId,
   });
   const selectedTicket = rows.find((item) => item.id === selectedTicketId) ?? selected.data?.ticket;
-  const visibleTicket = split && splitState.secondaryVisible ? selectedTicket : undefined;
+  const visibleTicket = wide && splitState.secondaryVisible ? selectedTicket : undefined;
   const newTicket = useCallback(
     () => navigation.navigate("Edit", { projectId }),
     [navigation, projectId],
   );
-  const moreTicketActions = useCallback(() => {
-    if (visibleTicket)
-      setFocused(rows.find((ticket) => ticket.id === visibleTicket.id) ?? visibleTicket);
-  }, [visibleTicket, rows]);
+  const [relocating, setRelocating] = useState<Ticket>();
+  const ticketActions = useTicketActions({
+    projectId,
+    ticket: visibleTicket,
+    onRelocate: setRelocating,
+  }).actions;
   useEffect(() => {
     if (isFocused)
       contexts.save(projectId, {
@@ -386,6 +389,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     (filters.due ? 1 : 0) +
     (filters.parentId ? 1 : 0);
   const filtered = !!query.trim() || filterCount > 0;
+  const narrowed = filterCount + (query.trim() ? 1 : 0);
   const clearFilters = () => {
     setFilters(ticketFilter.parse({}));
     navigation.setParams({ viewId: "" });
@@ -456,70 +460,15 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
       },
       {
         type: "submenu",
-        label: t("ticket.list.views"),
-        items: [
-          ...(views.data ?? []).slice(0, 6).map((view) => ({
-            type: "action" as const,
-            label: view.name,
-            state: route.params.viewId === view.id ? ("on" as const) : ("off" as const),
-            onPress: () => {
-              setFilters(view.filters);
-              changeQuery(view.filters.q ?? "");
-              navigation.setParams({ viewId: view.id });
-            },
-          })),
-          {
-            type: "action",
-            label: t("ticket.list.saveCurrentView"),
-            onPress: () => {
-              setName("");
-              setSaving(true);
-            },
-          },
-          {
-            type: "action",
-            label: t("ticket.list.manageViews"),
-            onPress: () => {
-              setViewQuery("");
-              setManagingViews(true);
-            },
-          },
-        ],
-      },
-      {
-        type: "submenu",
         label: "",
         inline: true,
         items: [
           {
             type: "action",
-            label: query.trim()
-              ? t("ticket.filter.searchChip", { query })
-              : t("ticket.filter.searchTickets"),
-            icon: { type: "sfSymbol", name: "magnifyingglass" },
-            onPress: openSearch,
-          },
-          ...(query.trim()
-            ? [
-                {
-                  type: "action" as const,
-                  label: t("shell.app.clearSearch"),
-                  onPress: () => changeQuery(""),
-                },
-              ]
-            : []),
-          {
-            type: "action",
             label: t("shell.settingsNav.projectSettings"),
+            icon: { type: "sfSymbol", name: "gearshape" },
             onPress: () =>
               navigation.navigate("ProjectSettings", { projectId, section: "general" }),
-          },
-          {
-            type: "action",
-            label: filterCount
-              ? t("ticket.filter.filtersActive", { active: filterCount })
-              : t("ticket.filter.filters"),
-            onPress: () => setFiltering(true),
           },
           {
             type: "action",
@@ -552,16 +501,10 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
       planning,
       layout,
       navigation,
-      views.data,
-      route.params.viewId,
-      changeQuery,
       rows.length,
       access.canWrite,
       changeCollapsed,
       sections,
-      query,
-      openSearch,
-      filterCount,
       projectId,
       split,
       selectedTicketId,
@@ -579,19 +522,19 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               },
               { type: "sfSymbol", name: "xmark" },
               false,
-              { identifier: "selection-done", visibilityPriority: "high" },
-            ),
-            createHeaderAction(
-              t("ticket.selection.fields"),
-              () => setBulkOpen(true),
-              { type: "sfSymbol", name: "slider.horizontal.3" },
-              bulk.isPending || !selection.size,
-              { identifier: "selection-fields", visibilityPriority: "high" },
+              { identifier: "selection-done" },
             ),
             createHeaderMenu(
               t("ticket.selection.more"),
               { type: "sfSymbol", name: "checklist" },
               [
+                {
+                  type: "action",
+                  label: t("ticket.selection.fields"),
+                  icon: { type: "sfSymbol", name: "slider.horizontal.3" },
+                  disabled: bulk.isPending || !selection.size,
+                  onPress: () => setBulkOpen(true),
+                },
                 {
                   type: "action",
                   label: restoreSelection
@@ -614,7 +557,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
                     ]
                   : []),
               ],
-              { identifier: "selection-actions", visibilityPriority: "low" },
+              { identifier: "selection-actions" },
             ),
           ]
         : [
@@ -627,78 +570,29 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
                           navigation.navigate("Edit", { projectId, ticketId: visibleTicket.id }),
                       }
                     : undefined,
-                  detailOnly
-                    ? { title: t("ticket.selection.more"), onPress: moreTicketActions }
-                    : undefined,
+                  ticketMenuItems(ticketActions),
+                  true,
                 )
               : []),
             ...(detailOnly
               ? []
               : ([
-                  ...(access.canWrite && !visibleTicket
+                  ...(access.canWrite
                     ? [
                         createHeaderAction(
                           t("native.screen.newTicket"),
                           newTicket,
                           { type: "sfSymbol", name: "plus" },
                           false,
-                          { identifier: "ticket-create", visibilityPriority: "high" },
+                          { identifier: "ticket-create" },
                         ),
                       ]
                     : []),
-                  createHeaderMenu(
+                  filterHeaderItem(() => setFiltering(true), narrowed),
+                  moreHeaderMenu(
                     t("native.tickets.options"),
-                    { type: "sfSymbol", name: "arrow.up.arrow.down" },
-                    [
-                      ...(visibleTicket && access.canWrite
-                        ? [
-                            {
-                              type: "submenu" as const,
-                              label: "",
-                              inline: true,
-                              items: [
-                                {
-                                  type: "action" as const,
-                                  label: t("native.screen.newTicket"),
-                                  icon: { type: "sfSymbol" as const, name: "plus" as const },
-                                  onPress: newTicket,
-                                },
-                              ],
-                            },
-                          ]
-                        : []),
-                      ...sortItems,
-                      {
-                        type: "submenu",
-                        label: t("ticket.list.views"),
-                        icon: { type: "sfSymbol", name: "rectangle.3.group" },
-                        items: viewItems,
-                      },
-                      ...(visibleTicket
-                        ? [
-                            {
-                              type: "submenu" as const,
-                              label: "",
-                              inline: true,
-                              items: [
-                                {
-                                  type: "action" as const,
-                                  label: t("ticket.selection.more"),
-                                  icon: { type: "sfSymbol" as const, name: "ticket" as const },
-                                  onPress: moreTicketActions,
-                                },
-                              ],
-                            },
-                          ]
-                        : []),
-                    ],
-                    {
-                      identifier: "ticket-list-options",
-                      visibilityPriority: "high",
-                      ...(filterCount || query.trim()
-                        ? { badge: { value: filterCount + (query.trim() ? 1 : 0) } }
-                        : {}),
-                    },
+                    [...sortItems, ...viewItems],
+                    "list-options",
                   ),
                 ] satisfies NativeStackHeaderItem[])),
           ],
@@ -715,72 +609,42 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
       projectId,
       visibleTicket,
       newTicket,
-      moreTicketActions,
+      ticketActions,
       selecting,
-      viewItems,
-      sortItems,
-      query,
-      filterCount,
+      narrowed,
       detailOnly,
+      sortItems,
+      viewItems,
     ],
+  );
+  const sidebarShown = wide && !!selectedTicket && splitState.secondaryVisible;
+  const leftItems = useCallback(
+    () =>
+      selecting
+        ? []
+        : [
+            ...(sidebarShown
+              ? [sidebarHeaderItem(() => setSidebarHidden((hidden) => !hidden))]
+              : []),
+            ...projectSwitchItems(),
+          ],
+    [selecting, sidebarShown, projectSwitchItems],
   );
   useLayoutEffect(() => {
     navigation.setOptions(
       nativeHeaderOptions({
-        title: selecting
-          ? t("ticket.selection.selected", { count: selection.size })
-          : detailOnly && selectedTicket
-            ? selectedTicket.key
-            : "",
+        title: detailOnly && selectedTicket ? selectedTicket.key : "",
         unstable_headerRightItems: () => headerItems,
         ...(layout === "list" || layout === "board"
-          ? {
-              headerBackVisible: false,
-              unstable_headerLeftItems: () =>
-                selecting
-                  ? []
-                  : [
-                      ...scopeHeaderItems(
-                        split && splitState.collapsed && splitState.secondaryVisible
-                          ? {
-                              title: t("ticket.list.tickets"),
-                              onPress: () => {
-                                setSplitState((state) => ({ ...state, secondaryVisible: false }));
-                              },
-                            }
-                          : undefined,
-                        title,
-                      ),
-                      ...(split &&
-                      !splitState.collapsed &&
-                      selectedTicket &&
-                      splitState.secondaryVisible
-                        ? [sidebarHeaderItem(() => setSidebarHidden((hidden) => !hidden))]
-                        : []),
-                    ],
-            }
+          ? { headerBackVisible: !selecting, unstable_headerLeftItems: leftItems }
           : {}),
-        headerSearchBarOptions: selecting || detailOnly ? undefined : searchOptions,
       }),
     );
-  }, [
-    navigation,
-    headerItems,
-    selection.size,
-    title,
-    layout,
-    split,
-    splitState,
-    scopeHeaderItems,
-    searchOptions,
-    selecting,
-    selectedTicket,
-    detailOnly,
-  ]);
+  }, [navigation, headerItems, leftItems, layout, selecting, selectedTicket, detailOnly]);
   const entries = sectionEntries(sections, collapsed, !!query.trim());
   const open = (ticket: Ticket) => {
     if (selecting) toggle(ticket);
-    else if (split) {
+    else if (wide) {
       setSelectedTicketId(ticket.id);
       setSplitState((state) => ({ ...state, secondaryVisible: true }));
     } else navigation.navigate("Ticket", { projectId, ticketId: ticket.id });
@@ -790,14 +654,18 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   const collectionHeader = (
     <>
       {!detailOnly && (
-        <>
-          {!searching && (
-            <RemovableSummary
-              label={t("shell.app.clearSearch")}
-              value={query}
-              onClear={() => changeQuery("")}
-            />
-          )}
+        <TitleRow
+          inset
+          title={selecting ? t("ticket.selection.selected", { count: selection.size }) : title}
+        />
+      )}
+      {!detailOnly && (narrowed > 0 || !!route.params.viewId) && (
+        <ContextBar>
+          <RemovableSummary
+            label={t("shell.app.clearSearch")}
+            value={query}
+            onClear={() => changeQuery("")}
+          />
           {(filterCount > 0 || route.params.viewId) && (
             <RemovableSummary
               icon="filter-outline"
@@ -812,7 +680,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               onClear={clearFilters}
             />
           )}
-        </>
+        </ContextBar>
       )}
       <ErrorNotice error={views.error ?? listError} background={!!tickets.data || !!backlog.data} />
     </>
@@ -821,7 +689,6 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     layout === "calendar" || layout === "timeline" ? (
       <TicketSchedule
         projectId={projectId}
-        projectName={title}
         layout={layout}
         anchor={anchor}
         range={range ?? scheduleWindow(layout, anchor, firstWeekday())}
@@ -829,6 +696,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
         loading={pending}
         tickets={rows}
         header={collectionHeader}
+        headerLeftItems={leftItems}
         onOpen={(ticket) => navigation.navigate("Ticket", { projectId, ticketId: ticket.id })}
       />
     ) : pending ? (
@@ -885,9 +753,10 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               style={{
                 width: Math.min(340, Math.max(260, width - 100)),
                 backgroundColor: color.surface,
+                overflow: "hidden",
               }}
             >
-              <View style={{ paddingHorizontal: 20 }}>
+              <View style={{ paddingHorizontal: 16 }}>
                 <Heading
                   compact
                   leading={
@@ -914,7 +783,6 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
                     selected={selecting ? selection.has(ticket.id) : undefined}
                     selecting={selecting}
                     active={split && selectedTicketId === ticket.id}
-                    showStatus={false}
                     onPress={() => open(ticket)}
                     onLongPress={() => setFocused(ticket)}
                   />
@@ -945,29 +813,18 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               ticket={item.ticket}
               selected={selecting ? selection.has(item.ticket.id) : undefined}
               selecting={selecting}
-              showStatus={false}
               active={split && selectedTicketId === item.ticket.id}
               onPress={() => open(item.ticket)}
               onLongPress={() => setFocused(item.ticket)}
             />
           ) : (
-            <Heading
-              compact
-              sticky
+            <StatusHeading
+              projectId={projectId}
+              status={sections.find((section) => section.id === item.sectionId)?.category ?? "todo"}
+              stateId={item.sectionId}
               disclosure={{
                 expanded: !collapsed.has(item.sectionId),
                 count: item.count,
-                leading: (
-                  <PropertyValue
-                    projectId={projectId}
-                    property="status"
-                    value={
-                      sections.find((section) => section.id === item.sectionId)?.category ?? "todo"
-                    }
-                    stateId={item.sectionId}
-                    iconOnly
-                  />
-                ),
                 label: t(
                   collapsed.has(item.sectionId)
                     ? "ticket.list.expandSection"
@@ -983,7 +840,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               }}
             >
               {item.heading}
-            </Heading>
+            </StatusHeading>
           )
         }
         ListFooterComponent={
@@ -1003,177 +860,156 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     );
   const primaryContent = collectionView;
   return (
-    <Screen
-      scroll={false}
-      scrollInsets={layout === "list" || layout === "timeline" || detailOnly}
-      allowDivision={split || layout === "calendar"}
-      background={project?.background ?? null}
-    >
-      <ErrorNotice error={error ?? bulk.error ?? remove.error ?? deleteView.error} />
-      {split ? (
-        <SplitView
-          primary={primaryContent}
-          primaryHeader={layout === "board" ? "frame" : "scroll"}
-          secondaryHidden={layout === "board" && !selectedTicketId}
-          secondaryActive={!!selectedTicketId && splitState.secondaryVisible}
-          primaryHidden={sidebarHidden}
-          onChange={setSplitState}
-          secondary={
-            selectedTicketId ? (
-              <TicketContent
-                key={selectedTicketId}
-                projectId={projectId}
-                ticketId={selectedTicketId}
-                preview
-                onUnavailable={() => {
-                  setSelectedTicketId(undefined);
-                  setSplitState((state) => ({ ...state, secondaryVisible: false }));
-                }}
-              />
-            ) : (
-              <Screen>
-                <EmptyState title={t("ticket.picker.placeholder")} />
-              </Screen>
-            )
-          }
-        />
-      ) : (
-        primaryContent
-      )}
-      <Sheet
-        title={t("ticket.list.views")}
-        open={managingViews}
-        onClose={() => setManagingViews(false)}
+    <ScreenTitle value={null}>
+      <Screen
+        scroll={false}
+        scrollInsets={layout === "list" || layout === "timeline" || detailOnly}
+        allowDivision={split || layout === "calendar"}
+        background={project?.background ?? null}
       >
-        <Field
-          label={t("shell.search.field")}
-          labelHidden
-          variant="search"
-          placeholder={t("shell.search.placeholder")}
-          value={viewQuery}
-          onChangeText={setViewQuery}
-        />
-        {(views.data ?? [])
-          .filter((view) => view.name.toLocaleLowerCase().includes(viewQuery.toLocaleLowerCase()))
-          .map((view) => (
-            <Row
-              key={view.id}
-              dense
-              interaction="choice"
-              title={view.name}
-              selected={route.params.viewId === view.id}
-              onPress={() => {
-                setFilters(view.filters);
-                changeQuery(view.filters.q ?? "");
-                navigation.setParams({ viewId: view.id });
-                setManagingViews(false);
-              }}
-              trailing={
-                <Button
-                  compact
-                  plain
-                  danger
-                  title=""
-                  accessibilityLabel={t("ticket.list.deleteView", { name: view.name })}
-                  leading={<TicketGlyph name="trash-2" color={color.danger} />}
-                  onPress={() =>
-                    Alert.alert(
-                      t("common.action.delete"),
-                      t("ticket.list.deleteViewConfirm", { name: view.name }),
-                      [
-                        { text: t("common.action.cancel"), style: "cancel" },
-                        {
-                          text: t("common.action.delete"),
-                          style: "destructive",
-                          onPress: () => {
-                            void removeView({ projectId, viewId: view.id })
-                              .then(() => {
-                                if (route.params.viewId === view.id)
-                                  navigation.setParams({ viewId: "" });
-                              })
-                              .catch(setError);
-                          },
-                        },
-                      ],
-                    )
-                  }
+        <ErrorNotice error={error ?? bulk.error ?? remove.error ?? deleteView.error} />
+        {split ? (
+          <SplitView
+            primary={primaryContent}
+            primaryHeader={layout === "board" ? "frame" : "scroll"}
+            secondaryHidden={layout === "board" && !selectedTicketId}
+            secondaryActive={wide && !!selectedTicketId && splitState.secondaryVisible}
+            primaryHidden={sidebarHidden}
+            onChange={setSplitState}
+            secondary={
+              selectedTicketId ? (
+                <TicketContent
+                  key={selectedTicketId}
+                  projectId={projectId}
+                  ticketId={selectedTicketId}
+                  preview
+                  onUnavailable={() => {
+                    setSelectedTicketId(undefined);
+                    setSplitState((state) => ({ ...state, secondaryVisible: false }));
+                  }}
                 />
-              }
-            />
-          ))}
-        <Button
-          title={t("ticket.list.saveCurrentView")}
-          onPress={() => {
-            setName("");
-            setSaving(true);
-          }}
-        />
-      </Sheet>
-      <Sheet
-        title={t("ticket.filter.filters")}
-        open={filtering}
-        onClose={() => setFiltering(false)}
-      >
-        <TicketFilters projectId={projectId} value={filters} onChange={changeFilters} />
-      </Sheet>
-      <Sheet
-        title={t("ticket.list.saveView")}
-        open={saving}
-        onClose={() => {
-          if (!save.isPending) setSaving(false);
-        }}
-      >
-        <Field label={t("ticket.list.viewName")} value={name} onChangeText={setName} />
-        <ErrorNotice error={save.error} />
-        <Button
-          title={t("ticket.list.saveView")}
-          primary
-          disabled={!name.trim() || save.isPending}
-          onPress={() => {
-            void save
-              .mutateAsync({ projectId, name, filters: { ...filters, q } })
-              .then((view) => {
-                setSaving(false);
-                navigation.setParams({ viewId: view.id });
-              })
-              .catch(() => {});
-          }}
-        />
-      </Sheet>
-      <Sheet
-        title={focused?.key ?? t("ticket.selection.more")}
-        open={!!focused}
-        onClose={() => setFocused(undefined)}
-      >
-        {focused && (
-          <TicketActions
-            ticket={focused}
-            showOpen={
-              !(
-                selectedTicketId === focused.id &&
-                split &&
-                (!splitState.collapsed || splitState.secondaryVisible)
+              ) : (
+                <Screen>
+                  <EmptyState title={t("ticket.picker.placeholder")} />
+                </Screen>
               )
             }
-            onClose={() => setFocused(undefined)}
-            onSelect={() => {
-              toggle(focused);
-              setSplitState((state) => ({ ...state, secondaryVisible: false }));
-            }}
-            {...(filters.sort === "manual" ? { order: rows } : {})}
           />
+        ) : (
+          primaryContent
         )}
-      </Sheet>
-      <Sheet
-        title={t("ticket.selection.fields")}
-        open={bulkOpen}
-        onClose={() => {
-          if (!bulk.isPending) setBulkOpen(false);
-        }}
-      >
-        <BulkProperties projectId={projectId} tickets={selectedTickets} onChange={apply} />
-      </Sheet>
-    </Screen>
+        <Sheet
+          title={t("ticket.filter.filters")}
+          open={filtering}
+          onClose={() => setFiltering(false)}
+        >
+          <Field
+            variant="search"
+            label={t("native.tickets.searchPlaceholder")}
+            value={query}
+            onChangeText={changeQuery}
+          />
+          <TicketFilters projectId={projectId} value={filters} onChange={changeFilters} />
+          <Section title={t("ticket.list.views")}>
+            {(views.data ?? []).map((view) => (
+              <Row
+                key={view.id}
+                dense
+                interaction="choice"
+                title={view.name}
+                selected={route.params.viewId === view.id}
+                onPress={() => {
+                  setFilters(view.filters);
+                  changeQuery(view.filters.q ?? "");
+                  navigation.setParams({ viewId: view.id });
+                  setFiltering(false);
+                }}
+                trailing={
+                  <Button
+                    compact
+                    plain
+                    danger
+                    title=""
+                    accessibilityLabel={t("ticket.list.deleteView", { name: view.name })}
+                    leading={<TicketGlyph name="trash-2" color={color.danger} />}
+                    onPress={() =>
+                      Alert.alert(
+                        t("common.action.delete"),
+                        t("ticket.list.deleteViewConfirm", { name: view.name }),
+                        [
+                          { text: t("common.action.cancel"), style: "cancel" },
+                          {
+                            text: t("common.action.delete"),
+                            style: "destructive",
+                            onPress: () => {
+                              void removeView({ projectId, viewId: view.id })
+                                .then(() => {
+                                  if (route.params.viewId === view.id)
+                                    navigation.setParams({ viewId: "" });
+                                })
+                                .catch(setError);
+                            },
+                          },
+                        ],
+                      )
+                    }
+                  />
+                }
+              />
+            ))}
+            <Field
+              label={t("ticket.list.viewName")}
+              labelHidden
+              placeholder={t("ticket.list.viewName")}
+              value={name}
+              onChangeText={setName}
+            />
+            <ErrorNotice error={save.error} />
+            <Button
+              title={t("ticket.list.saveCurrentView")}
+              disabled={!name.trim() || save.isPending}
+              onPress={() => {
+                void save
+                  .mutateAsync({ projectId, name, filters: { ...filters, q } })
+                  .then((view) => {
+                    setName("");
+                    navigation.setParams({ viewId: view.id });
+                  })
+                  .catch(() => {});
+              }}
+            />
+          </Section>
+        </Sheet>
+        <Sheet
+          title={focused?.key ?? t("ticket.selection.more")}
+          open={!!focused}
+          onClose={() => setFocused(undefined)}
+        >
+          {focused && (
+            <TicketActions
+              ticket={focused}
+              showOpen={!(selectedTicketId === focused.id && wide)}
+              onClose={() => setFocused(undefined)}
+              onSelect={() => {
+                toggle(focused);
+                setSplitState((state) => ({ ...state, secondaryVisible: false }));
+              }}
+              {...(filters.sort === "manual" ? { order: rows } : {})}
+            />
+          )}
+        </Sheet>
+        <RelocationSheet ticket={relocating} onClose={() => setRelocating(undefined)} />
+        <Sheet
+          title={t("ticket.selection.fields")}
+          open={bulkOpen}
+          onClose={() => {
+            if (!bulk.isPending) setBulkOpen(false);
+          }}
+        >
+          <BulkProperties projectId={projectId} tickets={selectedTickets} onChange={apply} />
+        </Sheet>
+      </Screen>
+    </ScreenTitle>
   );
 }
 
@@ -1321,23 +1157,6 @@ function TicketFilters({
           const field = filterFieldNames.find((item) => item === next);
           if (field) setAdded((previous) => ({ ...previous, [field]: "any" }));
         }}
-      />
-      <Choice
-        label={t("ticket.display.orderBy")}
-        value={value.sort}
-        options={ticketFilter.shape.sort
-          .unwrap()
-          .options.map((sort) => ({ value: sort, label: sortLabels[sort] }))}
-        onChange={(sort) => onChange(ticketFilter.parse({ ...value, sort }))}
-      />
-      <Choice
-        label={t("ticket.display.direction")}
-        value={value.order ?? defaultOrder[value.sort]}
-        options={[
-          { value: "asc", label: t("ticket.display.ascending") },
-          { value: "desc", label: t("ticket.display.descending") },
-        ]}
-        onChange={(order) => onChange(ticketFilter.parse({ ...value, order }))}
       />
       <Choice
         label={t("ticket.filter.due")}

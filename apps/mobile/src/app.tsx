@@ -1,8 +1,10 @@
 import { hasAdminRole } from "@kanvil/contracts";
 import {
   createHeaderAction,
-  createHeaderMenu,
-  useProjectHeaderItems,
+  filterHeaderItem,
+  moreHeaderMenu,
+  useProjectSwitchItems,
+  useWorkspaceHeaderItems,
   ticketHeaderItems,
   sidebarHeaderItem,
   paneNavigationOptions,
@@ -19,6 +21,7 @@ import { Alert, AppState, View, useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import Constants from "expo-constants";
 import * as Network from "expo-network";
 import {
   QueryClient,
@@ -40,7 +43,6 @@ import {
   NavigationContext,
   NavigationRouteContext,
   type NavigationState,
-  type PathConfig,
 } from "@react-navigation/native";
 import {
   createNativeStackNavigator,
@@ -72,8 +74,7 @@ import {
   Heading,
   Loading,
   Screen,
-  GroupedSurface,
-  Sheet,
+  ScreenTitle,
   usePalette,
 } from "./ui.tsx";
 import { Projects, Tickets } from "./lists.tsx";
@@ -85,10 +86,12 @@ import { SplitView, type SplitState } from "./split-view.tsx";
 import {
   MainNavigation,
   ProjectNavigation,
+  useProjectNavigation,
   createProjectContexts,
   SettingsSidebarVisible,
   WideNavigation,
   settingsRouteId,
+  linkTarget,
   type Routes,
   type TabRoutes,
 } from "./navigation.ts";
@@ -105,18 +108,27 @@ import { formatNumber, t } from "@kanvil/contracts/i18n";
 
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createNativeBottomTabNavigator<TabRoutes>();
-const projectPaths: PathConfig<Routes> = {
-  initialRouteName: "Home",
-  screens: {
-    Home: "",
-    Tickets: "projects/:projectId",
-    Ticket: "projects/:projectId/tickets/:ticketId",
-  },
-};
-const tabPaths = {
-  initialRouteName: "Projects",
-  screens: { Projects: projectPaths },
-} satisfies PathConfig<TabRoutes>;
+// A ticket link lands above its project's list, so Back leaves the ticket for that list.
+const linkHosts = z.array(z.string()).catch([]).parse(Constants.expoConfig?.extra?.linkHosts);
+function linkState(path: string) {
+  const target = linkTarget(`kanvil://${path.replace(/^\/+/, "")}`);
+  if (!target) return undefined;
+  if (target.tab !== "Projects" || !target.projectId) return { routes: [{ name: target.tab }] };
+  const { projectId, ticketId, collection } = target;
+  return {
+    routes: [
+      {
+        name: "Projects",
+        state: {
+          routes: [
+            { name: "Tickets", params: { projectId, ...(collection ? { collection } : {}) } },
+            ...(ticketId ? [{ name: "Ticket", params: { projectId, ticketId } }] : []),
+          ],
+        },
+      },
+    ],
+  };
+}
 const publicCache = new QueryClient();
 // The language root remounts the app; the account's last navigation state brings it back to the
 // same screen instead of the first tab.
@@ -193,7 +205,7 @@ function ServerSetup({
     [pending, setPending] = useState(false);
   return (
     <SafeAreaView style={{ flex: 1 }}>
-      <Screen grouped>
+      <Screen>
         <Brand />
         <Field
           label={t("native.server.url")}
@@ -324,7 +336,7 @@ function Login({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
   if (flow)
     return (
       <SafeAreaView style={{ flex: 1 }}>
-        <Screen grouped>
+        <Screen>
           <Brand />
           <Heading>
             {flow === "reset" ? t("common.signIn.resetTitle") : t("common.signIn.codeTitle")}
@@ -398,7 +410,7 @@ function Login({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
     );
   return (
     <SafeAreaView style={{ flex: 1 }}>
-      <Screen grouped>
+      <Screen>
         <Brand />
         <Heading>{setup ? t("native.login.setupTitle") : t("native.login.signIn")}</Heading>
         <Body muted>{baseUrl}</Body>
@@ -577,21 +589,31 @@ function Navigation({
   contexts: ReturnType<typeof createProjectContexts>;
 }) {
   const navigationRef = useNavigationContainerRef<TabRoutes>();
-  const [workspaceCreation, setWorkspaceCreation] = useState<"waiting" | "ready">();
-  const [picker, setPicker] = useState(false),
-    [currentProjectId, setCurrentProjectId] = useState<string>();
+  const [currentProjectId, setCurrentProjectId] = useState<string>();
+  // The project tab reopens on the project that was last open on this device.
+  const { prefix } = useConnection(),
+    projectKey = `${prefix}:${useIdentity().id}:project`;
+  const [storedProjectId, setStoredProjectId] = useState<string | null>();
+  useEffect(() => {
+    let mounted = true;
+    void AsyncStorage.getItem(projectKey)
+      .catch(() => null)
+      .then((value) => {
+        if (mounted) setStoredProjectId(value);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [projectKey]);
+  useEffect(() => {
+    if (currentProjectId) void AsyncStorage.setItem(projectKey, currentProjectId).catch(() => {});
+  }, [projectKey, currentProjectId]);
   const openTicket = useCallback(
     (params: Routes["Ticket"]) => {
       navigationRef.navigate("Projects", { screen: "Ticket", params, initial: false });
     },
     [navigationRef],
   );
-  // Present a new modal only after the picker's native controller has returned and unmounted.
-  useEffect(() => {
-    if (workspaceCreation === "ready") {
-      navigationRef.navigate("Projects", { screen: "CreateWorkspace", initial: false });
-    }
-  }, [workspaceCreation, navigationRef]);
   const onReady = usePushNavigation(navigationRef, openTicket);
   const connection = useLive(),
     color = usePalette(),
@@ -626,10 +648,7 @@ function Navigation({
         (item) => item.id === currentId || item.key === currentId?.toUpperCase(),
       );
       if (projectId) contexts.touch(projectId);
-      if (projectId && !settings && current?.id === projectId) {
-        setPicker(false);
-        return;
-      }
+      if (projectId && !settings && current?.id === projectId) return;
       const tabs = navigationRef.getRootState();
       const stack = tabs?.routes.find((item) => item.name === "Projects")?.state;
       const project = projects.data?.find((item) => item.id === projectId);
@@ -640,14 +659,15 @@ function Navigation({
             ...(project ? { name: project.name } : {}),
           }
         : undefined;
-      const homeKey = stack?.routes.find((item) => item.name === "Home")?.key;
+      // The project's tickets are the tab's first screen; the project list is only its fallback.
       const destination = {
-        index: projectId ? (settings ? 2 : 1) : 0,
-        routes: [
-          { name: "Home", ...(homeKey ? { key: homeKey } : {}) },
-          ...(params ? [{ name: "Tickets", params }] : []),
-          ...(params && settings ? [{ name: "ProjectSettings", params: { projectId } }] : []),
-        ],
+        index: params && settings ? 1 : 0,
+        routes: params
+          ? [
+              { name: "Tickets", params },
+              ...(settings ? [{ name: "ProjectSettings", params: { projectId } }] : []),
+            ]
+          : [{ name: "Home" }],
       };
       if (stack?.key) {
         navigationRef.dispatch({
@@ -663,7 +683,6 @@ function Navigation({
         navigationRef.navigate("Projects", { state: destination });
       }
       setCurrentProjectId(projectId);
-      if (projectId) setPicker(false);
       if (project) selectWorkspace(project.workspaceId);
     },
     [navigationRef, projects.data, contexts, selectWorkspace],
@@ -671,7 +690,12 @@ function Navigation({
   const switchWorkspace = useCallback(
     (workspaceId: string, options?: { reset?: boolean }) => {
       if (workspaceId === activeWorkspace?.id && !options?.reset) return;
-      switchDestination();
+      const candidates =
+        projects.data?.filter(
+          (project) => project.workspaceId === workspaceId && !project.archivedAt,
+        ) ?? [];
+      const recent = contexts.recent().find((id) => candidates.some((item) => item.id === id));
+      switchDestination(recent ?? candidates[0]?.id);
       const tabs = navigationRef.getRootState();
       for (const tab of tabs?.routes ?? []) {
         if (tab.name !== "Projects" && tab.state?.key)
@@ -683,7 +707,14 @@ function Navigation({
       }
       selectWorkspace(workspaceId);
     },
-    [switchDestination, selectWorkspace, navigationRef, activeWorkspace?.id],
+    [
+      switchDestination,
+      selectWorkspace,
+      navigationRef,
+      activeWorkspace?.id,
+      projects.data,
+      contexts,
+    ],
   );
   const theme = {
     ...(dark ? DarkTheme : DefaultTheme),
@@ -700,23 +731,21 @@ function Navigation({
     <ProjectNavigation
       value={{
         currentProjectId,
-        showPicker: () => setPicker(true),
+        storedProjectId,
+        showProjects: () => navigationRef.navigate("Projects", { screen: "Home", initial: false }),
         selectProject: switchDestination,
         selectWorkspace: switchWorkspace,
         openTicket,
         contexts,
         workspaceSettings: (workspaceId) => {
-          setPicker(false);
           navigationRef.navigate("Projects", {
             screen: "WorkspaceSettings",
             params: { workspaceId },
             initial: false,
           });
         },
-        createWorkspace: () => {
-          setWorkspaceCreation("waiting");
-          setPicker(false);
-        },
+        createWorkspace: () =>
+          navigationRef.navigate("Projects", { screen: "CreateWorkspace", initial: false }),
       }}
     >
       <NavigationContainer
@@ -730,25 +759,14 @@ function Navigation({
         }}
         theme={theme}
         linking={{
-          prefixes: ["kanvil://", baseUrl],
+          prefixes: ["kanvil://", baseUrl, ...linkHosts.map((host) => `https://${host}`)],
           filter: (url) => !url.startsWith("kanvil://auth/"),
-          config: tabPaths,
+          getStateFromPath: linkState,
         }}
       >
         <View style={{ flex: 1, backgroundColor: color.surface }}>
           <LiveStatus value={connection}>
             <Home onDisconnect={onDisconnect} />
-            <Sheet
-              title={t("native.navigation.switchProject")}
-              open={picker}
-              onClose={() => setPicker(false)}
-              onDismissed={() =>
-                setWorkspaceCreation((pending) => (pending === "waiting" ? "ready" : pending))
-              }
-              scroll={false}
-            >
-              <Projects picker />
-            </Sheet>
           </LiveStatus>
         </View>
       </NavigationContainer>
@@ -767,9 +785,6 @@ function BrowsingLayout({
   navigation: Pick<NativeStackNavigationProp<Routes>, "navigate" | "goBack" | "dispatch">;
 }) {
   return <MainNavigation value={navigation}>{children}</MainNavigation>;
-}
-function GroupedLayout({ children }: { children: ReactNode }) {
-  return <GroupedSurface value>{children}</GroupedSurface>;
 }
 function SettingsScreenLayout({ children, navigation }: Parameters<typeof BrowsingLayout>[0]) {
   return (
@@ -794,8 +809,7 @@ function SettingsNavigatorLayout({
   splitState: SplitState;
   onSplitChange: (state: SplitState) => void;
 }) {
-  const color = usePalette(),
-    scopeHeaderItems = useProjectHeaderItems();
+  const color = usePalette();
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const route = state.routes[state.index];
   const focused = route ? descriptors[route.key] : undefined;
@@ -817,15 +831,13 @@ function SettingsNavigatorLayout({
     focusedNavigation.setOptions(
       nativeHeaderOptions({
         ...paneNavigationOptions(!wide, !wide),
-        unstable_headerLeftItems: () => [
-          ...scopeHeaderItems(),
-          ...(wide && route?.name !== "Home"
+        unstable_headerLeftItems: () =>
+          wide && route?.name !== "Home"
             ? [sidebarHeaderItem(() => setSidebarHidden((hidden) => !hidden))]
-            : []),
-        ],
+            : [],
       }),
     );
-  }, [enabled, focusedNavigation, splitState.collapsed, route?.name, scopeHeaderItems]);
+  }, [enabled, focusedNavigation, splitState.collapsed, route?.name]);
   return (
     <SettingsSidebarVisible value={enabled && !splitState.collapsed}>
       <View style={{ flex: 1 }}>
@@ -842,22 +854,20 @@ function SettingsNavigatorLayout({
                 style={{ flex: 1, backgroundColor: color.sidebar }}
               >
                 <NavigationContext value={undefined}>
-                  <GroupedSurface value={false}>
-                    <Screen
-                      safeArea={false}
-                      connectionStatus={false}
-                      style={{ backgroundColor: color.sidebar }}
-                    >
-                      <Heading>{t("native.screen.settings")}</Heading>
-                      <NavigationContext value={focused.navigation}>
-                        <NavigationRouteContext value={focused.route}>
-                          <MainNavigation value={focused.navigation}>
-                            <SettingsNavigation sidebar />
-                          </MainNavigation>
-                        </NavigationRouteContext>
-                      </NavigationContext>
-                    </Screen>
-                  </GroupedSurface>
+                  <Screen
+                    safeArea={false}
+                    connectionStatus={false}
+                    style={{ backgroundColor: color.sidebar }}
+                  >
+                    <Heading>{t("native.screen.settings")}</Heading>
+                    <NavigationContext value={focused.navigation}>
+                      <NavigationRouteContext value={focused.route}>
+                        <MainNavigation value={focused.navigation}>
+                          <SettingsNavigation sidebar />
+                        </MainNavigation>
+                      </NavigationRouteContext>
+                    </NavigationContext>
+                  </Screen>
                 </NavigationContext>
               </SafeAreaView>
             ) : null
@@ -871,12 +881,15 @@ function SettingsNavigatorLayout({
 function BrowsingStack({
   tab,
   onDisconnect,
+  initialProjectId,
 }: {
   tab: keyof TabRoutes;
   onDisconnect: () => Promise<void>;
+  initialProjectId?: string | undefined;
 }) {
   const color = usePalette(),
-    scopeHeaderItems = useProjectHeaderItems(),
+    workspaceItems = useWorkspaceHeaderItems(tab === "Projects"),
+    projectSwitchItems = useProjectSwitchItems(),
     workspace = useWorkspace();
   const titles = {
     Projects: t("shell.page.projects"),
@@ -903,9 +916,10 @@ function BrowsingStack({
   return (
     <WideNavigation value={!splitState.collapsed}>
       <Stack.Navigator
+        initialRouteName={initialProjectId ? "Tickets" : "Home"}
         layout={navigatorLayout}
         screenLayout={BrowsingLayout}
-        screenOptions={({ route }) =>
+        screenOptions={() =>
           nativeHeaderOptions({
             headerShadowVisible: false,
             headerTintColor: color.accent,
@@ -913,32 +927,35 @@ function BrowsingStack({
             headerBackButtonDisplayMode: "minimal",
             headerBackVisible: true,
             contentStyle: { backgroundColor: color.surface },
-            unstable_headerLeftItems: () =>
-              route.name === "Tickets" || route.name === "Ticket" || route.name === "Home"
-                ? scopeHeaderItems()
-                : [],
           })
         }
       >
-        <Stack.Screen name="Home" options={{ title: titles[tab] }}>
-          {() =>
-            tab === "Projects" ? (
-              <HomeProjects />
-            ) : tab === "Work" ? (
-              <MyWork key={workspace.active?.id} />
-            ) : tab === "Inbox" ? (
-              <Inbox />
-            ) : tab === "Search" ? (
-              <Search key={workspace.active?.id} />
-            ) : (
-              <GroupedSurface value>
+        <Stack.Screen
+          name="Home"
+          options={nativeHeaderOptions({
+            title: "",
+            // Settings is the account's, not a workspace's.
+            ...(tab === "Settings" ? {} : { unstable_headerLeftItems: workspaceItems }),
+          })}
+        >
+          {() => (
+            // Search opens on its field, which already says what the screen is.
+            <ScreenTitle value={tab === "Search" ? null : titles[tab]}>
+              {tab === "Projects" ? (
+                <HomeProjects />
+              ) : tab === "Work" ? (
+                <MyWork key={workspace.active?.id} />
+              ) : tab === "Inbox" ? (
+                <Inbox />
+              ) : tab === "Search" ? (
+                <Search key={workspace.active?.id} />
+              ) : (
                 <Settings onDisconnect={onDisconnect} />
-              </GroupedSurface>
-            )
-          }
+              )}
+            </ScreenTitle>
+          )}
         </Stack.Screen>
         <Stack.Group
-          screenLayout={GroupedLayout}
           screenOptions={({ navigation }) =>
             nativeHeaderOptions({
               presentation: "modal",
@@ -970,10 +987,10 @@ function BrowsingStack({
         <Stack.Screen
           name="Tickets"
           getId={({ params }) => params.projectId}
+          {...(initialProjectId ? { initialParams: { projectId: initialProjectId } } : {})}
           options={({ route, navigation }) =>
             nativeHeaderOptions({
               title: route.params.name ?? t("ticket.list.tickets"),
-              headerBackVisible: false,
               unstable_headerRightItems: () => [
                 createHeaderAction(
                   t("native.screen.newTicket"),
@@ -982,13 +999,10 @@ function BrowsingStack({
                   true,
                   { identifier: "ticket-create" },
                 ),
-                createHeaderMenu(
-                  t("ticket.list.views"),
-                  { type: "sfSymbol", name: "rectangle.3.group" },
-                  [],
-                  { identifier: "ticket-views", visibilityPriority: "default" },
-                ),
+                filterHeaderItem(() => {}),
+                moreHeaderMenu(t("native.tickets.options"), [], "list-options"),
               ],
+              unstable_headerLeftItems: projectSwitchItems,
             })
           }
         >
@@ -1002,17 +1016,13 @@ function BrowsingStack({
         <Stack.Screen
           name="Ticket"
           component={TicketDetail}
-          options={({ route, navigation }) =>
+          options={() =>
             nativeHeaderOptions({
               title: t("native.screen.ticket"),
               unstable_headerRightItems: () =>
                 ticketHeaderItems(
-                  {
-                    title: t("common.action.edit"),
-                    onPress: () => navigation.navigate("Edit", route.params),
-                    disabled: true,
-                  },
-                  { title: t("ticket.selection.more"), onPress: () => {}, disabled: true },
+                  { title: t("common.action.edit"), onPress: () => {}, disabled: true },
+                  [],
                 ),
             })
           }
@@ -1065,6 +1075,7 @@ function Home({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
   const { api } = useConnection(),
     projects = useAllProjects();
   const notifications = useQuery(api.notifications());
+  const { currentProjectId, storedProjectId } = useProjectNavigation();
   const allowed = new Set(
     projects.data
       ?.filter((project) => project.workspaceId === workspace.active?.id)
@@ -1073,7 +1084,15 @@ function Home({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
   const unread =
     notifications.data?.filter((entry) => !entry.readAt && allowed.has(entry.event.projectId))
       .length ?? 0;
-  if (workspace.pending) return <Loading />;
+  if (workspace.pending || projects.isPending || storedProjectId === undefined) return <Loading />;
+  const open = projects.data?.filter((project) => !project.archivedAt) ?? [];
+  const initialProjectId = (
+    open.find((project) => project.id === storedProjectId) ??
+    open.find((project) => project.workspaceId === workspace.active?.id)
+  )?.id;
+  const current = projects.data?.find(
+    (project) => project.id === (currentProjectId ?? initialProjectId),
+  );
   return (
     <Tabs.Navigator
       screenOptions={{
@@ -1086,11 +1105,18 @@ function Home({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
       <Tabs.Screen
         name="Projects"
         options={{
-          title: t("shell.page.projects"),
+          // The tab is the project being worked in, so it carries that project's name.
+          title: current?.name ?? t("shell.page.projects"),
           tabBarIcon: { type: "sfSymbol", name: "folder" },
         }}
       >
-        {() => <BrowsingStack tab="Projects" onDisconnect={onDisconnect} />}
+        {() => (
+          <BrowsingStack
+            tab="Projects"
+            onDisconnect={onDisconnect}
+            initialProjectId={initialProjectId}
+          />
+        )}
       </Tabs.Screen>
       <Tabs.Screen
         name="Work"

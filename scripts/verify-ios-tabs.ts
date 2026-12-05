@@ -109,6 +109,12 @@ assert(
     methodCalls("RNSGlassTitleView", "init").includes("effectWithStyle:"),
   "Native content-sized glass title is missing from the compiled executable",
 );
+const prewarmCalls = methodCalls("RNSScreenStackView", "prewarmInTabBarController");
+assert(
+  prewarmCalls.includes("insertSubview:belowSubview:") &&
+    prewarmCalls.includes("setAdditionalSafeAreaInsets:"),
+  "Hidden-tab prewarm is missing from the compiled executable",
+);
 assert(
   !metadata.includes("RNSScrollLegibilityMask") && !metadata.includes("RNSScrollEdgeBackdrop"),
   "A rejected scroll-content mask or backdrop remains in the executable",
@@ -123,6 +129,7 @@ console.log(
       nativeTitleGlass: true,
       noScrollContentMask: true,
       preferRailActions: true,
+      hiddenTabPrewarm: true,
       heightCalls,
       calls,
     },

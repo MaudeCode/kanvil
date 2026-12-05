@@ -117,3 +117,20 @@ it("fits compact metadata by measured width rather than a fixed tag count", asyn
   expect(inlineItemCount([260, 35], 150, 20)).toBe(1);
   expect(inlineItemCount([25], 0, 20)).toBe(0);
 });
+
+it("pins the last section heading above the line and lets the next one push it out", async () => {
+  const { pinnedSection } = await import("./pane-layout.ts");
+  const at = [0, 0, 0, 300, 0, 520],
+    pinned = (line: number) =>
+      pinnedSection(
+        [0, 3, 5],
+        line,
+        (index) => at[index],
+        () => 44,
+      );
+  expect(pinned(-1)).toEqual({ index: -1, shift: 0 });
+  expect(pinned(120)).toEqual({ index: 0, shift: 0 });
+  expect(pinned(280)).toEqual({ index: 0, shift: -24 });
+  expect(pinned(300)).toEqual({ index: 3, shift: 0 });
+  expect(pinned(900)).toEqual({ index: 5, shift: 0 });
+});
