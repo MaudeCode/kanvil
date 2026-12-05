@@ -2,6 +2,7 @@ import { MenuView, type MenuAction } from "@expo/ui/community/menu";
 import { nativeMenuSymbol } from "./native-menu-symbols.ts";
 import SegmentedControl from "@expo/ui/community/segmented-control";
 import { inlineItemCount, pinnedSection } from "./pane-layout.ts";
+import { markdownTokenizer } from "./markdown.ts";
 import { ticketScheduleText } from "@kanvil/contracts/schedule";
 import { tintedSurface } from "@kanvil/contracts/themes";
 import { LegendList, type LegendListProps, type LegendListRef } from "@legendapp/list/react-native";
@@ -2839,12 +2840,8 @@ export function Markdown({ children }: { children: string }) {
     }),
     [color],
   );
-  // The parser drops task markers, so a checklist keeps them as ballot boxes.
-  const source = children.replace(
-    /^(\s*(?:[-*+]|\d+\.) )\[([ xX])\] /gm,
-    (_, bullet: string, mark: string) => `${bullet}${mark === " " ? "\u2610" : "\u2611"} `,
-  );
-  const elements = useMarkdown(source, {
+  const elements = useMarkdown(children, {
+    tokenizer: markdownTokenizer,
     colorScheme: colorScheme === "dark" ? "dark" : "light",
     theme,
     renderer: markdownRenderer,

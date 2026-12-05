@@ -282,11 +282,11 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     [navigation, projectId],
   );
   const [relocating, setRelocating] = useState<Ticket>();
-  const ticketActions = useTicketActions({
+  const { actions: ticketActions, error: ticketActionError } = useTicketActions({
     projectId,
     ticket: visibleTicket,
     onRelocate: setRelocating,
-  }).actions;
+  });
   useEffect(() => {
     if (isFocused)
       contexts.save(projectId, {
@@ -682,7 +682,10 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
           )}
         </ContextBar>
       )}
-      <ErrorNotice error={views.error ?? listError} background={!!tickets.data || !!backlog.data} />
+      <ErrorNotice
+        error={ticketActionError ?? views.error ?? listError}
+        background={!ticketActionError && (!!tickets.data || !!backlog.data)}
+      />
     </>
   );
   const collectionView =
