@@ -15,10 +15,10 @@ index fa1b77317f609983ae2434764174072e51130550..9ba9f1cbf6c4e572021e8a01340c02df
          view: ScreenStackHeaderConfig?,
          value: Boolean,
 diff --git a/ios/RNSBarButtonItem.h b/ios/RNSBarButtonItem.h
-index a26d1254eafd89268f65d968988cf6a3b8c1e457..5ff324406d6d4c5485760d635553eddb5bd7d72a 100644
+index a26d1254eafd89268f65d968988cf6a3b8c1e457..21db9d8d30e93d4b74773283900b36727b74103b 100644
 --- a/ios/RNSBarButtonItem.h
 +++ b/ios/RNSBarButtonItem.h
-@@ -10,6 +10,8 @@ typedef void (^RNSBarButtonMenuItemAction)(NSString *menuId);
+@@ -10,11 +10,18 @@ typedef void (^RNSBarButtonMenuItemAction)(NSString *menuId);
  
  @interface RNSBarButtonItem : UIBarButtonItem
  
@@ -27,19 +27,184 @@ index a26d1254eafd89268f65d968988cf6a3b8c1e457..5ff324406d6d4c5485760d635553eddb
  #if defined(__cplusplus)
  - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
                          action:(RNSBarButtonItemAction)action
+                     menuAction:(RNSBarButtonMenuItemAction)menuAction
+                    imageLoader:(RCTImageLoader *)imageLoader;
++// Reconfigures the item a bar already shows, so UIKit keeps it instead of replacing it.
++- (void)applyConfig:(NSDictionary<NSString *, id> *)dict
++             action:(RNSBarButtonItemAction)action
++         menuAction:(RNSBarButtonMenuItemAction)menuAction
++        imageLoader:(RCTImageLoader *)imageLoader;
+ #endif // defined(__cplusplus)
+ 
+ @end
 diff --git a/ios/RNSBarButtonItem.mm b/ios/RNSBarButtonItem.mm
-index c435fdd1dab11f39dc78367860e8f568c953ea8c..0034ff91cbaf6dfd4f3d0afa70e81202d75bd5b4 100644
+index c435fdd1dab11f39dc78367860e8f568c953ea8c..0ca30ce0fc8fa41261f0dc886d2d41881e79a885 100644
 --- a/ios/RNSBarButtonItem.mm
 +++ b/ios/RNSBarButtonItem.mm
-@@ -21,6 +21,8 @@ - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
-     return self;
+@@ -17,9 +17,19 @@ - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
+                    imageLoader:(RCTImageLoader *)imageLoader
+ {
+   self = [super init];
+-  if (!self) {
+-    return self;
++  if (self) {
++    [self applyConfig:dict action:action menuAction:menuAction imageLoader:imageLoader];
    }
- 
-+  _rnsConfiguration = [dict copy];
++  return self;
++}
 +
++// Every property is assigned, absent keys to their defaults, so an item can be reconfigured.
++- (void)applyConfig:(NSDictionary<NSString *, id> *)dict
++             action:(RNSBarButtonItemAction)action
++         menuAction:(RNSBarButtonMenuItemAction)menuAction
++        imageLoader:(RCTImageLoader *)imageLoader
++{
++  _rnsConfiguration = [dict copy];
+ 
    [[self class] resolveImageFromConfig:dict
                             imageLoader:imageLoader
-                        completionBlock:^(UIImage *img) {
+@@ -28,9 +38,8 @@ - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
+                        }];
+ 
+   NSString *title = dict[@"title"];
++  self.title = title;
+   if (title != nil) {
+-    self.title = title;
+-
+     NSDictionary *titleStyle = dict[@"titleStyle"];
+     if (titleStyle != nil) {
+       [self setTitleStyleFromConfig:titleStyle];
+@@ -38,53 +47,33 @@ - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
+   }
+ 
+   id tintColorObj = dict[@"tintColor"];
+-  if (tintColorObj) {
+-    self.tintColor = [RCTConvert UIColor:tintColorObj];
+-  }
++  self.tintColor = tintColorObj ? [RCTConvert UIColor:tintColorObj] : nil;
+ 
+ #if !TARGET_OS_TV
+-  NSNumber *selectedNum = dict[@"selected"];
+-  if (selectedNum != nil) {
+-    self.selected = [selectedNum boolValue];
+-  }
++  self.selected = [dict[@"selected"] boolValue];
+ #endif
+ 
+-  NSNumber *disabledNum = dict[@"disabled"];
+-  if (disabledNum != nil) {
+-    self.enabled = ![disabledNum boolValue];
+-  }
++  self.enabled = ![dict[@"disabled"] boolValue];
+ 
+-  NSNumber *width = dict[@"width"];
+-  if (width) {
+-    self.width = [width doubleValue];
+-  }
++  self.width = [dict[@"width"] doubleValue];
+ 
+ #if !TARGET_OS_TV || __TV_OS_VERSION_MAX_ALLOWED >= 170000
+   if (@available(tvOS 17.0, *)) {
+-    NSNumber *changesSelectionAsPrimaryActionNum = dict[@"changesSelectionAsPrimaryAction"];
+-    if (changesSelectionAsPrimaryActionNum != nil) {
+-      self.changesSelectionAsPrimaryAction = [changesSelectionAsPrimaryActionNum boolValue];
+-    }
++    self.changesSelectionAsPrimaryAction = [dict[@"changesSelectionAsPrimaryAction"] boolValue];
+   }
+ #endif
+ 
+ #if RNS_IPHONE_OS_VERSION_AVAILABLE(26_0)
+   if (@available(iOS 26.0, *)) {
+-    NSNumber *hidesSharedBackgroundNum = dict[@"hidesSharedBackground"];
+-    if (hidesSharedBackgroundNum != nil) {
+-      self.hidesSharedBackground = [hidesSharedBackgroundNum boolValue];
+-    }
++    self.hidesSharedBackground = [dict[@"hidesSharedBackground"] boolValue];
+     NSNumber *sharesBackgroundNum = dict[@"sharesBackground"];
+-    if (sharesBackgroundNum != nil) {
+-      self.sharesBackground = [sharesBackgroundNum boolValue];
+-    }
+-    NSString *identifier = dict[@"identifier"];
+-    if (identifier != nil) {
+-      self.identifier = identifier;
+-    }
++    self.sharesBackground = sharesBackgroundNum == nil || [sharesBackgroundNum boolValue];
++    self.identifier = dict[@"identifier"];
+     NSDictionary *badgeConfig = dict[@"badge"];
+     if (badgeConfig != nil) {
+       [self setBadgeFromConfig:badgeConfig];
++    } else {
++      self.badge = nil;
+     }
+   }
+ #endif
+@@ -98,40 +87,32 @@ - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
+       self.visibilityPriority = UIBarButtonItemVisibilityPriorityLow;
+     } else if ([visibilityPriority isEqualToString:@"high"]) {
+       self.visibilityPriority = UIBarButtonItemVisibilityPriorityHigh;
+-    } else if ([visibilityPriority isEqualToString:@"standard"]) {
++    } else {
+       self.visibilityPriority = UIBarButtonItemVisibilityPriorityStandard;
+     }
+   }
+ #endif // RNS_IPHONE_OS_VERSION_AVAILABLE(27_0) && !TARGET_OS_TV && !TARGET_OS_VISION
+ 
+   NSString *variant = dict[@"variant"];
+-  if (variant) {
+-    if ([variant isEqualToString:@"done"]) {
+-      self.style = UIBarButtonItemStyleDone;
+-    } else if ([variant isEqualToString:@"prominent"]) {
++  if ([variant isEqualToString:@"done"]) {
++    self.style = UIBarButtonItemStyleDone;
++  } else if ([variant isEqualToString:@"prominent"]) {
+ #if RNS_IPHONE_OS_VERSION_AVAILABLE(26_0)
+-      if (@available(iOS 26.0, *)) {
+-        self.style = UIBarButtonItemStyleProminent;
+-      }
+-#endif
+-    } else {
+-      self.style = UIBarButtonItemStylePlain;
++    if (@available(iOS 26.0, *)) {
++      self.style = UIBarButtonItemStyleProminent;
+     }
++#endif
++  } else {
++    self.style = UIBarButtonItemStylePlain;
+   }
+ 
+-  if (dict[@"accessibilityLabel"]) {
+-    self.accessibilityLabel = dict[@"accessibilityLabel"];
+-  }
+-  if (dict[@"accessibilityHint"]) {
+-    self.accessibilityHint = dict[@"accessibilityHint"];
+-  }
++  self.accessibilityLabel = dict[@"accessibilityLabel"];
++  self.accessibilityHint = dict[@"accessibilityHint"];
+ 
+ #if !TARGET_OS_TV || __TV_OS_VERSION_MAX_ALLOWED >= 170000
+   if (@available(tvOS 17.0, *)) {
+     NSDictionary *menu = dict[@"menu"];
+-    if (menu) {
+-      self.menu = [[self class] initUIMenuWithDict:menu menuAction:menuAction imageLoader:imageLoader];
+-    }
++    self.menu = menu ? [[self class] initUIMenuWithDict:menu menuAction:menuAction imageLoader:imageLoader] : nil;
+   }
+ #endif
+ 
+@@ -141,8 +122,12 @@ - (instancetype)initWithConfig:(NSDictionary<NSString *, id> *)dict
+     self.action = @selector(handleBarButtonItemPress:);
+     _itemAction = action;
+     _buttonId = buttonId;
++  } else {
++    self.target = nil;
++    self.action = NULL;
++    _itemAction = nil;
++    _buttonId = nil;
+   }
+-  return self;
+ }
+ 
+ + (void)resolveImageFromConfig:(NSDictionary *)dict
 diff --git a/ios/RNSScreen.mm b/ios/RNSScreen.mm
 index 049fd22427b2bde17fd7ca59b8de65d0ee07b4b5..f933429cfafff740dcd324037cdb17ef949a01d1 100644
 --- a/ios/RNSScreen.mm
@@ -114,6 +279,81 @@ index 049fd22427b2bde17fd7ca59b8de65d0ee07b4b5..f933429cfafff740dcd324037cdb17ef
  }
  
  - (void)notifyFinishTransitioning
+diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..5b5a14b3b377cb650b5b34e36702c59ba648cd98 100644
+--- a/ios/RNSScreenStack.mm
++++ b/ios/RNSScreenStack.mm
+@@ -261,6 +261,7 @@ @implementation RNSScreenStackView {
+   RNSPercentDrivenInteractiveTransition *_interactionController;
+   __weak RNSScreenStackManager *_manager;
+   BOOL _updateScheduled;
++  BOOL _prewarmScheduled;
+ }
+ 
+ - (instancetype)initWithFrame:(CGRect)frame
+@@ -1386,6 +1387,62 @@ - (void)mountChildComponentView:(UIView<RCTComponentViewProtocol> *)childCompone
+   ((RNSScreenView *)childComponentView).reactSuperview = self;
+   // Container update is done after all mount operations are executed in
+   // `- [RNSScreenStackView mountingTransactionDidMount: withSurfaceTelemetry:]`
++  if (self.window == nil && _controller.parentViewController == nil && !_prewarmScheduled) {
++    _prewarmScheduled = YES;
++    __weak RNSScreenStackView *weakSelf = self;
++    dispatch_async(dispatch_get_main_queue(), ^{
++      [weakSelf prewarmInTabBarController];
++    });
++  }
++}
++
++// An unselected tab's stack attaches its navigation controller only in a window, so its first
++// visit laid the screen out without the bar insets and then reflowed it. Lay it out once in the
++// tab bar controller's view instead, within one main-queue turn, so none of it is drawn.
++- (void)prewarmInTabBarController
++{
++  _prewarmScheduled = NO;
++  UIViewController *tab = ((UIView *)self.reactSuperview).reactViewController;
++  UITabBarController *tabs = tab.tabBarController;
++  UIView *selected = tabs.selectedViewController.viewIfLoaded;
++  if (self.window != nil || _controller.parentViewController != nil || tab.parentViewController != tabs ||
++      tab == tabs.selectedViewController || tab.view.superview != nil || selected.window == nil) {
++    return;
++  }
++  tab.view.frame = selected.frame;
++  [selected.superview insertSubview:tab.view belowSubview:selected];
++  // Unselected, the tab gets other top and bottom insets than it will when shown. Give its
++  // navigation controller those of the selected tab's, so its content measures what the first
++  // visit draws.
++  UINavigationController *shown = nil;
++  for (UIViewController *child in tabs.selectedViewController.childViewControllers) {
++    if ([child isKindOfClass:UINavigationController.class]) {
++      shown = (UINavigationController *)child;
++      break;
++    }
++  }
++  UIEdgeInsets additional = _controller.additionalSafeAreaInsets;
++  [tab.view layoutIfNeeded];
++  if (shown != nil) {
++    UIEdgeInsets have = _controller.view.safeAreaInsets, want = shown.view.safeAreaInsets;
++    UIEdgeInsets borrowed = UIEdgeInsetsMake(additional.top + want.top - have.top,
++                                             additional.left + want.left - have.left,
++                                             additional.bottom + want.bottom - have.bottom,
++                                             additional.right + want.right - have.right);
++    // The shown tab's bar also starts lower (the open iPhone Duo's top strip); the bar follows the
++    // top inset only beyond its own minimum, so move it until it lines up.
++    for (int attempt = 0; attempt < 3; attempt++) {
++      _controller.additionalSafeAreaInsets = borrowed;
++      [tab.view layoutIfNeeded];
++      CGFloat barDelta = shown.navigationBar.frame.origin.y - _controller.navigationBar.frame.origin.y;
++      if (fabs(barDelta) < 0.5) {
++        break;
++      }
++      borrowed.top += barDelta;
++    }
++  }
++  [tab.view removeFromSuperview];
++  _controller.additionalSafeAreaInsets = additional;
+ }
+ 
+ - (nullable RNSScreenView *)childScreenForTag:(react::Tag)tag
 diff --git a/ios/RNSScreenStackHeaderConfig.h b/ios/RNSScreenStackHeaderConfig.h
 index 8f99f5b5b9d3f184f36613d51174cb9393d2cdd6..9b1b2a9529e6c67e8b23deab7fb5fa7bea7a647d 100644
 --- a/ios/RNSScreenStackHeaderConfig.h
@@ -127,7 +367,7 @@ index 8f99f5b5b9d3f184f36613d51174cb9393d2cdd6..9b1b2a9529e6c67e8b23deab7fb5fa7b
  @property (nonatomic) UISemanticContentAttribute direction;
  @property (nonatomic) UINavigationItemBackButtonDisplayMode backButtonDisplayMode;
 diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
-index e217b2411d20c85db3ec84bb87765c1e9407fd3b..ba3e0c01477cc4f76790f5e322cd4f3a6d631e41 100644
+index e217b2411d20c85db3ec84bb87765c1e9407fd3b..76ef47a7c9f5b536466d97bd97856f3ffbb9d8fa 100644
 --- a/ios/RNSScreenStackHeaderConfig.mm
 +++ b/ios/RNSScreenStackHeaderConfig.mm
 @@ -45,6 +45,65 @@ + (BOOL)rnscreens_isBlankOrNull:(NSString *)string
@@ -345,24 +585,73 @@ index e217b2411d20c85db3ec84bb87765c1e9407fd3b..ba3e0c01477cc4f76790f5e322cd4f3a
  {
    if (dicts.count == 0) {
      return currentItems;
-@@ -841,7 +942,15 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+@@ -841,26 +942,45 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
    for (NSUInteger i = 0; i < dicts.count; i++) {
      NSDictionary *dict = dicts[i];
      if (dict[@"buttonId"] || dict[@"menu"]) {
 -      RNSBarButtonItem *item = [[RNSBarButtonItem alloc] initWithConfig:dict
+-          action:^(NSString *buttonId) {
+-            auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+-                self->_eventEmitter);
+-            if (eventEmitter && buttonId) {
+-              eventEmitter->onPressHeaderBarButtonItem(
+-                  facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonItem{
+-                      .buttonId = std::string([buttonId UTF8String])});
+-            }
+-          }
+-          menuAction:^(NSString *menuId) {
+-            auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+-                self->_eventEmitter);
+-            if (eventEmitter && menuId) {
+-              eventEmitter->onPressHeaderBarButtonMenuItem(
+-                  facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
+-                      .menuId = std::string([menuId UTF8String])});
+-            }
+-          }
+-          imageLoader:_imageLoader];
++      RNSBarButtonItemAction action = ^(NSString *buttonId) {
++        auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
++            self->_eventEmitter);
++        if (eventEmitter && buttonId) {
++          eventEmitter->onPressHeaderBarButtonItem(
++              facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonItem{
++                  .buttonId = std::string([buttonId UTF8String])});
++        }
++      };
++      RNSBarButtonMenuItemAction menuAction = ^(NSString *menuId) {
++        auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
++            self->_eventEmitter);
++        if (eventEmitter && menuId) {
++          eventEmitter->onPressHeaderBarButtonMenuItem(
++              facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
++                  .menuId = std::string([menuId UTF8String])});
++        }
++      };
++      // An item the bar already shows is kept: unchanged as it is, and one with the same
++      // identifier reconfigured in place. A replaced item blurs out and in, mid-push included.
 +      RNSBarButtonItem *item = nil;
++      NSString *identifier = dict[@"identifier"];
 +      for (UIBarButtonItem *candidate in previousItems) {
-+        if ([candidate isKindOfClass:RNSBarButtonItem.class] &&
-+            [((RNSBarButtonItem *)candidate).rnsConfiguration isEqualToDictionary:dict]) {
++        if (![candidate isKindOfClass:RNSBarButtonItem.class] || [items containsObject:candidate]) continue;
++        NSDictionary *shown = ((RNSBarButtonItem *)candidate).rnsConfiguration;
++        if ([shown isEqualToDictionary:dict]) {
 +          item = (RNSBarButtonItem *)candidate;
 +          break;
 +        }
++        if (item == nil && identifier != nil && [shown[@"identifier"] isEqual:identifier] &&
++            (shown[@"menu"] == nil) == (dict[@"menu"] == nil)) {
++          item = (RNSBarButtonItem *)candidate;
++        }
 +      }
-+      if (item == nil) item = [[RNSBarButtonItem alloc] initWithConfig:dict
-           action:^(NSString *buttonId) {
-             auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
-                 self->_eventEmitter);
-@@ -1068,6 +1177,11 @@ - (void)updateProps:(react::Props::Shared const &)props oldProps:(react::Props::
++      if (item == nil) {
++        item = [[RNSBarButtonItem alloc] initWithConfig:dict action:action menuAction:menuAction imageLoader:_imageLoader];
++      } else if (![item.rnsConfiguration isEqualToDictionary:dict]) {
++        [item applyConfig:dict action:action menuAction:menuAction imageLoader:_imageLoader];
++      }
+       NSNumber *index = dict[@"index"];
+       if (index.integerValue < items.count) {
+         [items insertObject:item atIndex:index.integerValue];
+@@ -1068,6 +1188,11 @@ - (void)updateProps:(react::Props::Shared const &)props oldProps:(react::Props::
      needsNavigationControllerLayout = YES;
    }
  
@@ -386,64 +675,6 @@ index c0fb1333ea2ab281f057cff15b2d0aad7f0043f1..95057f00609ada7cca6a2aee5aa96f36
  @implementation RNSScrollEdgeEffectApplicator
  
  + (void)applyToScrollView:(nonnull UIScrollView *)scrollView
-diff --git a/ios/tabs/host/RNSTabBarController.mm b/ios/tabs/host/RNSTabBarController.mm
-index bc9c64436da76959ecdc22539b94ce459e1e4ed2..a7821301f32e83319fa3c91808b4b942d6ab93fa 100644
---- a/ios/tabs/host/RNSTabBarController.mm
-+++ b/ios/tabs/host/RNSTabBarController.mm
-@@ -12,6 +12,39 @@
- #import "RNSTabsHostComponentView.h"
- #import "RNSTabsNavigationStateObserverRegistry.h"
- 
-+// Stack animators require RNSScreen controllers; native tabs contain RNSTabsScreen controllers.
-+@interface RNSTabFadeAnimator : NSObject <UIViewControllerAnimatedTransitioning>
-+@end
-+
-+@implementation RNSTabFadeAnimator
-+- (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)context
-+{
-+  return UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.2;
-+}
-+
-+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)context
-+{
-+  UIView *fromView = [context viewForKey:UITransitionContextFromViewKey];
-+  UIView *toView = [context viewForKey:UITransitionContextToViewKey];
-+  UIViewController *toController = [context viewControllerForKey:UITransitionContextToViewControllerKey];
-+  toView.frame = [context finalFrameForViewController:toController];
-+  [context.containerView addSubview:toView];
-+  toView.alpha = 0;
-+  [UIView animateWithDuration:[self transitionDuration:context]
-+      delay:0
-+      options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
-+      animations:^{
-+        fromView.alpha = 0;
-+        toView.alpha = 1;
-+      }
-+      completion:^(BOOL finished) {
-+        fromView.alpha = 1;
-+        toView.alpha = 1;
-+        [context completeTransition:!context.transitionWasCancelled];
-+      }];
-+}
-+@end
-+
- #define RNS_MORE_NAVIGATION_CONTROLLER_AVAILABLE !TARGET_OS_TV && !TARGET_OS_VISION
- 
- // https://developer.apple.com/documentation/uikit/uitabbarcontroller?language=objc#The-More-navigation-controller
-@@ -458,6 +491,13 @@ - (BOOL)shouldPreventNativeTabSelection:(nonnull UIViewController *)nextViewCont
-   return screenViewController.isPreventNativeSelectionEnabled;
- }
- 
-+- (id<UIViewControllerAnimatedTransitioning>)tabBarController:(UITabBarController *)tabBarController
-+            animationControllerForTransitionFromViewController:(UIViewController *)fromVC
-+                                              toViewController:(UIViewController *)toVC
-+{
-+  return [RNSTabFadeAnimator new];
-+}
-+
- /// Shared handling for the `shouldSelect` delegate callbacks - the legacy
- /// `tabBarController:shouldSelectViewController:` and the `UITab` `tabBarController:shouldSelectTab:`.
- - (BOOL)interceptUserSelectionOfViewController:(nonnull UIViewController *)viewController
 diff --git a/ios/tabs/host/RNSTabsHostComponentView.mm b/ios/tabs/host/RNSTabsHostComponentView.mm
 index 69bd2fc9cde3b064eda587703386bd98009e13d3..2a71b5662d858d576918cddc3e2037116517b099 100644
 --- a/ios/tabs/host/RNSTabsHostComponentView.mm

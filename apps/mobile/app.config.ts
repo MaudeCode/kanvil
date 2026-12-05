@@ -1,6 +1,12 @@
 import type { ExpoConfig } from "expo/config";
 import { palettes } from "../../packages/contracts/src/theme.ts";
 const applicationId = "dev.kil.kanvil";
+// Hosts whose https ticket links this build opens, such as "kanvil.example.com". Each host's
+// server names the signed app in KANVIL_IOS_APP_IDS.
+const linkHosts = String(process.env.KANVIL_LINK_HOSTS ?? "")
+  .split(",")
+  .map((host) => host.trim())
+  .filter(Boolean);
 const config: ExpoConfig = {
   name: "Kanvil",
   slug: "kanvil",
@@ -10,13 +16,17 @@ const config: ExpoConfig = {
   orientation: "default",
   platforms: ["ios", "android"],
   userInterfaceStyle: "automatic",
-  ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID
-    ? { extra: { eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID } } }
-    : {}),
+  extra: {
+    linkHosts,
+    ...(process.env.EXPO_PUBLIC_EAS_PROJECT_ID
+      ? { eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID } }
+      : {}),
+  },
   ios: {
     bundleIdentifier: applicationId,
     buildNumber: process.env.KANVIL_IOS_BUILD_NUMBER ?? "26",
     supportsTablet: true,
+    ...(linkHosts.length ? { associatedDomains: linkHosts.map((host) => `applinks:${host}`) } : {}),
     infoPlist: {
       ITSAppUsesNonExemptEncryption: false,
       NSAppTransportSecurity: { NSAllowsLocalNetworking: true },

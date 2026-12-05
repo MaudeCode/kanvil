@@ -1,10 +1,11 @@
 import { labelOptions } from "./ticket-values.tsx";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Alert, Share } from "react-native";
 import { StackActions } from "@react-navigation/native";
 import { useQuery } from "@tanstack/react-query";
 import { capabilitiesOf, type Input, type Ticket } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
+import type { NativeStackHeaderItemButton } from "@react-navigation/native-stack";
 import { parseCustomFieldDraft, sharedTicketValue } from "@kanvil/contracts/drafts";
 import {
   useAllProjects,
@@ -25,9 +26,182 @@ import {
   ErrorNotice,
   Loading,
   Section,
+  Sheet,
+  Actions,
 } from "./ui.tsx";
 
-// One action surface for list rows and ticket detail, backed by the same versioned operations.
+type TicketAction = {
+  label: string;
+  symbol: Extract<NativeStackHeaderItemButton["icon"], { type: "sfSymbol" }>["name"];
+  onPress: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+};
+
+const noop = () => {};
+// What a ticket offers beyond its properties. The row sheet draws these as buttons and a ticket's
+// bar draws them as its ellipsis menu, both on the same versioned operations.
+export function useTicketActions({
+  projectId,
+  ticket,
+  detail = false,
+  onDone = noop,
+  onRelocate,
+}: {
+  projectId: string;
+  ticket: Ticket | undefined;
+  detail?: boolean;
+  onDone?: () => void;
+  onRelocate: (ticket: Ticket) => void;
+}) {
+  const { api, baseUrl } = useConnection(),
+    access = useProjectAccess(projectId),
+    navigation = useAppNavigation();
+  const current = useQuery({
+    ...api.query("get_ticket", { projectId, ticketId: ticket?.id ?? "none" }),
+    enabled: !!ticket,
+  });
+  const update = useOperation("update_ticket"),
+    duplicate = useOperation("duplicate_ticket"),
+    remove = useOperation("delete_ticket"),
+    follow = useOperation("set_subscription");
+  const pending = update.isPending || duplicate.isPending || remove.isPending;
+  const error = current.error ?? update.error ?? duplicate.error ?? remove.error ?? follow.error;
+  const subscribed = current.data?.subscribed,
+    known = !!current.data;
+  const save = update.mutateAsync,
+    copyTicket = duplicate.mutateAsync,
+    destroy = remove.mutateAsync,
+    subscribe = follow.mutateAsync,
+    following = follow.isPending;
+  // The bar rebuilds its menu when this list changes, so it changes only with what it shows.
+  const actions = useMemo<TicketAction[]>(() => {
+    if (!ticket) return [];
+    const id = { projectId: ticket.projectId, ticketId: ticket.id },
+      versioned = { ...id, expectedVersion: ticket.version };
+    const archive = ticket.archived ? t("ticket.menu.unarchive") : t("ticket.menu.archive");
+    return [
+      ...(access.canWrite
+        ? [
+            {
+              label: t("ticket.menu.duplicate"),
+              symbol: "plus.square.on.square" as const,
+              disabled: pending,
+              onPress: () => {
+                void copyTicket(id)
+                  .then((copy) => {
+                    onDone();
+                    navigation.navigate("Ticket", { projectId: copy.projectId, ticketId: copy.id });
+                  })
+                  .catch(() => {});
+              },
+            },
+            {
+              label: t("ticket.menu.moveToProject"),
+              symbol: "folder" as const,
+              disabled: pending,
+              onPress: () => onRelocate(ticket),
+            },
+            {
+              label: archive,
+              symbol: "archivebox" as const,
+              disabled: pending,
+              onPress: () =>
+                Alert.alert(archive, ticket.key, [
+                  { text: t("common.action.cancel"), style: "cancel" },
+                  {
+                    text: t("common.action.confirm"),
+                    onPress: () => {
+                      void save({ ...versioned, changes: { archived: !ticket.archived } })
+                        .then(onDone)
+                        .catch(() => {});
+                    },
+                  },
+                ]),
+            },
+          ]
+        : []),
+      {
+        label: subscribed ? t("ticket.menu.unfollow") : t("ticket.menu.follow"),
+        symbol: subscribed ? "bell.slash" : "bell",
+        disabled: following || !known,
+        onPress: () => {
+          void subscribe({ ...id, enabled: !subscribed })
+            .then(onDone)
+            .catch(() => {});
+        },
+      },
+      {
+        label: t("native.detail.share"),
+        symbol: "square.and.arrow.up",
+        onPress: () => {
+          void Share.share({
+            message: `${ticket.key}: ${ticket.title}\n${baseUrl}/projects/${ticket.projectId}/tickets/${ticket.id}`,
+          });
+        },
+      },
+      ...(access.canDelete
+        ? [
+            {
+              label: t("ticket.menu.delete"),
+              symbol: "trash" as const,
+              danger: true,
+              disabled: pending,
+              onPress: () =>
+                Alert.alert(
+                  t("ticket.menu.delete"),
+                  t("ticket.menu.deleteConfirm", { key: ticket.key }),
+                  [
+                    { text: t("common.action.cancel"), style: "cancel" },
+                    {
+                      text: t("common.action.delete"),
+                      style: "destructive",
+                      onPress: () => {
+                        void destroy(versioned)
+                          .then(() => {
+                            onDone();
+                            if (detail) navigation.goBack();
+                          })
+                          .catch(() => {});
+                      },
+                    },
+                  ],
+                ),
+            },
+          ]
+        : []),
+    ];
+  }, [
+    ticket,
+    access.canWrite,
+    access.canDelete,
+    pending,
+    following,
+    subscribed,
+    known,
+    baseUrl,
+    detail,
+    onDone,
+    onRelocate,
+    navigation,
+    save,
+    copyTicket,
+    destroy,
+    subscribe,
+  ]);
+  return { actions, update, pending, error };
+}
+export const ticketMenuItems = (actions: TicketAction[]) =>
+  actions.map((action) => ({
+    type: "action" as const,
+    label: action.label,
+    icon: { type: "sfSymbol" as const, name: action.symbol },
+    onPress: action.onPress,
+    ...(action.disabled ? { disabled: true } : {}),
+    ...(action.danger ? { destructive: true } : {}),
+  }));
+
+// The row sheet: the shared actions as buttons, around the properties and the manual order.
 export function TicketActions({
   ticket,
   onClose,
@@ -43,19 +217,19 @@ export function TicketActions({
   showOpen?: boolean;
   order?: Ticket[];
 }) {
-  const { api, baseUrl } = useConnection(),
-    access = useProjectAccess(ticket.projectId),
+  const access = useProjectAccess(ticket.projectId),
     navigation = useAppNavigation();
-  const current = useQuery(
-    api.query("get_ticket", { projectId: ticket.projectId, ticketId: ticket.id }),
-  );
-  const update = useOperation("update_ticket"),
-    duplicate = useOperation("duplicate_ticket"),
-    remove = useOperation("delete_ticket"),
-    follow = useOperation("set_subscription"),
-    move = useOperation("move_ticket");
   const [relocating, setRelocating] = useState(false);
-  const pending = update.isPending || duplicate.isPending || remove.isPending || move.isPending;
+  const shared = useTicketActions({
+    projectId: ticket.projectId,
+    ticket,
+    detail,
+    onDone: onClose,
+    onRelocate: () => setRelocating(true),
+  });
+  const { update } = shared,
+    move = useOperation("move_ticket");
+  const pending = shared.pending || move.isPending;
   function change(fields: PropertyFields) {
     void update
       .mutateAsync({
@@ -67,33 +241,24 @@ export function TicketActions({
       .then(onClose)
       .catch(() => {});
   }
-  function place(where: "up" | "down" | "first" | "last") {
+  function place(where: "up" | "down") {
     if (!order) return;
     const index = order.findIndex((item) => item.id === ticket.id);
-    const neighbor =
-      where === "up"
-        ? order[index - 1]
-        : where === "down"
-          ? order[index + 1]
-          : where === "first"
-            ? order[0]
-            : order.at(-1);
-    if (!neighbor || neighbor.id === ticket.id) return;
-    const placement =
-      where === "up" || where === "first" ? { before: neighbor.id } : { after: neighbor.id };
+    const neighbor = where === "up" ? order[index - 1] : order[index + 1];
+    if (!neighbor) return;
     void move
       .mutateAsync({
         projectId: ticket.projectId,
         ticketId: ticket.id,
         expectedVersion: ticket.version,
-        ...placement,
+        ...(where === "up" ? { before: neighbor.id } : { after: neighbor.id }),
       })
       .then(onClose)
       .catch(() => {});
   }
   if (relocating) return <Relocation ticket={ticket} detail={detail} onSaved={onClose} />;
   return (
-    <>
+    <Actions>
       {showOpen && (
         <Button
           title={t("ticket.menu.open")}
@@ -128,24 +293,6 @@ export function TicketActions({
             onChange={change}
             disabled={pending}
           />
-          <Button
-            title={t("ticket.menu.duplicate")}
-            disabled={pending}
-            onPress={() => {
-              void duplicate
-                .mutateAsync({ projectId: ticket.projectId, ticketId: ticket.id })
-                .then((copy) => {
-                  onClose();
-                  navigation.navigate("Ticket", { projectId: copy.projectId, ticketId: copy.id });
-                })
-                .catch(() => {});
-            }}
-          />
-          <Button
-            title={t("ticket.menu.moveToProject")}
-            disabled={pending}
-            onPress={() => setRelocating(true)}
-          />
           {order && (
             <Section title={t("ticket.menu.move")}>
               <Button
@@ -160,101 +307,36 @@ export function TicketActions({
               />
             </Section>
           )}
-          <Button
-            title={ticket.archived ? t("ticket.menu.unarchive") : t("ticket.menu.archive")}
-            disabled={pending}
-            onPress={() =>
-              Alert.alert(
-                ticket.archived ? t("ticket.menu.unarchive") : t("ticket.menu.archive"),
-                ticket.key,
-                [
-                  { text: t("common.action.cancel"), style: "cancel" },
-                  {
-                    text: t("common.action.confirm"),
-                    onPress: () => {
-                      void update
-                        .mutateAsync({
-                          projectId: ticket.projectId,
-                          ticketId: ticket.id,
-                          expectedVersion: ticket.version,
-                          changes: { archived: !ticket.archived },
-                        })
-                        .then(onClose)
-                        .catch(() => {});
-                    },
-                  },
-                ],
-              )
-            }
-          />
         </>
       )}
-      <Button
-        title={current.data?.subscribed ? t("ticket.menu.unfollow") : t("ticket.menu.follow")}
-        disabled={follow.isPending || !current.data}
-        onPress={() => {
-          void follow
-            .mutateAsync({
-              projectId: ticket.projectId,
-              ticketId: ticket.id,
-              enabled: !current.data?.subscribed,
-            })
-            .then(onClose)
-            .catch(() => {});
-        }}
-      />
-      <Button
-        title={t("native.detail.share")}
-        onPress={() => {
-          void Share.share({
-            message: `${ticket.key}: ${ticket.title}\n${baseUrl}/projects/${ticket.projectId}/tickets/${ticket.id}`,
-          });
-        }}
-      />
-      {access.canDelete && (
+      {shared.actions.map((action) => (
         <Button
-          title={t("ticket.menu.delete")}
-          danger
-          disabled={pending}
-          onPress={() =>
-            Alert.alert(
-              t("ticket.menu.delete"),
-              t("ticket.menu.deleteConfirm", { key: ticket.key }),
-              [
-                { text: t("common.action.cancel"), style: "cancel" },
-                {
-                  text: t("common.action.delete"),
-                  style: "destructive",
-                  onPress: () => {
-                    void remove
-                      .mutateAsync({
-                        projectId: ticket.projectId,
-                        ticketId: ticket.id,
-                        expectedVersion: ticket.version,
-                      })
-                      .then(() => {
-                        onClose();
-                        if (detail) navigation.goBack();
-                      })
-                      .catch(() => {});
-                  },
-                },
-              ],
-            )
-          }
+          key={action.label}
+          title={action.label}
+          onPress={action.onPress}
+          disabled={!!action.disabled}
+          danger={!!action.danger}
         />
-      )}
-      <ErrorNotice
-        error={
-          current.error ??
-          update.error ??
-          duplicate.error ??
-          remove.error ??
-          follow.error ??
-          move.error
-        }
-      />
-    </>
+      ))}
+      <ErrorNotice error={shared.error ?? move.error} />
+    </Actions>
+  );
+}
+
+// A ticket's bar menu has no sheet of its own, so moving to another project opens this one.
+export function RelocationSheet({
+  ticket,
+  detail = false,
+  onClose,
+}: {
+  ticket: Ticket | undefined;
+  detail?: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet title={t("ticket.menu.moveToProject")} open={!!ticket} onClose={onClose}>
+      {ticket && <Relocation ticket={ticket} detail={detail} onSaved={onClose} />}
+    </Sheet>
   );
 }
 

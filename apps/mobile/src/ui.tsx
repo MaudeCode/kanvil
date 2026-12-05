@@ -1,10 +1,11 @@
 import { MenuView, type MenuAction } from "@expo/ui/community/menu";
 import { nativeMenuSymbol } from "./native-menu-symbols.ts";
 import SegmentedControl from "@expo/ui/community/segmented-control";
-import { inlineItemCount } from "./pane-layout.ts";
+import { inlineItemCount, pinnedSection } from "./pane-layout.ts";
+import { markdownTokenizer } from "./markdown.ts";
 import { ticketScheduleText } from "@kanvil/contracts/schedule";
+import { tintedSurface } from "@kanvil/contracts/themes";
 import { LegendList, type LegendListProps, type LegendListRef } from "@legendapp/list/react-native";
-import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   lazy,
   Suspense,
@@ -46,7 +47,6 @@ import {
 import {
   ReservedRegionsProvider,
   useReservedRegions,
-  useReservedRegionsReady,
   type ReservedRegion,
 } from "react-native-reserved-regions";
 import { usableViewport } from "./pane-layout.ts";
@@ -80,6 +80,7 @@ import {
   TicketTag,
   TicketGlyph,
   useTicketCatalog,
+  useStatusTone,
   propertyDescription,
 } from "./ticket-values.tsx";
 export { PropertyValue, TicketGlyph, UserAvatar } from "./ticket-values.tsx";
@@ -97,8 +98,8 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Renderer, useMarkdown } from "react-native-marked";
 import { brandMark } from "@kanvil/contracts/theme";
 import { useQuery } from "@tanstack/react-query";
-import { useConnection, useWorkspace, useAllProjects, useNow, LiveStatus } from "./data.tsx";
-import { AfterSheet, useProjectNavigation } from "./navigation.ts";
+import { useConnection, useAllProjects, useNow, LiveStatus } from "./data.tsx";
+import { AfterSheet } from "./navigation.ts";
 import {
   errorMessage,
   ApiError,
@@ -129,9 +130,10 @@ const FormAction = createContext<((action: ButtonAction | undefined) => void) | 
 const InsetsConsumed = createContext(false);
 const PaddedContent = createContext(false);
 const ScrollingHeader = createContext<ReactNode>(null);
-export const GroupedSurface = createContext(false);
-const InsideGroupedSection = createContext(false);
 const ScrollEdgeAttachment = createContext<(() => void) | null>(null);
+// A tab's first screen names itself in its content, where the title scrolls away with the list;
+// its bar keeps only actions.
+export const ScreenTitle = createContext<string | null>(null);
 const ScrollHeaderInset = createContext(0);
 const SidebarSurface = createContext(false);
 export const ManualScrollInsets = createContext(false);
@@ -259,9 +261,10 @@ function ViewportContent({
   bounds: { width: number; height: number };
   allowDivision: boolean;
 }) {
-  const regions = useReservedRegions(),
-    ready = useReservedRegionsReady();
-  if (!ready || !bounds.width || !bounds.height) return <Loading />;
+  // Regions report only once the view is in a window. Waiting for them would leave every tab
+  // blank until its first visit; the first report re-renders synchronously, before that frame draws.
+  const regions = useReservedRegions();
+  if (!bounds.width || !bounds.height) return <Loading />;
   const rect = allowDivision ? { x: 0, y: 0, ...bounds } : usableViewport(bounds, regions);
   const localRegions = regions.map((region) => ({
     ...region,
@@ -311,30 +314,50 @@ function ContentArea({
   enabled = true,
   allowDivision,
   scrollInsets,
+  inheritedHeaderInset,
 }: {
   children: ReactNode;
   enabled?: boolean;
   allowDivision: boolean;
   scrollInsets: boolean;
+  inheritedHeaderInset: number | undefined;
 }) {
   const consumed = useContext(InsetsConsumed);
   return (
     <SafeAreaProvider style={{ flex: 1 }}>
-      <SafeAreaView
-        edges={
-          enabled && !consumed
-            ? scrollInsets
-              ? ["left", "right"]
-              : ["left", "right", "top", "bottom"]
-            : []
-        }
-        style={{ flex: 1 }}
-      >
-        <InsetsConsumed value={consumed || enabled}>
-          <MeasuredViewport allowDivision={allowDivision}>{children}</MeasuredViewport>
-        </InsetsConsumed>
-      </SafeAreaView>
+      <BarInset inherited={inheritedHeaderInset} scrollInsets={scrollInsets}>
+        <SafeAreaView
+          edges={
+            enabled && !consumed
+              ? scrollInsets
+                ? ["left", "right"]
+                : ["left", "right", "top", "bottom"]
+              : []
+          }
+          style={{ flex: 1 }}
+        >
+          <InsetsConsumed value={consumed || enabled}>
+            <MeasuredViewport allowDivision={allowDivision}>{children}</MeasuredViewport>
+          </InsetsConsumed>
+        </SafeAreaView>
+      </BarInset>
     </SafeAreaProvider>
+  );
+}
+// What the bars cover at the top of this screen, as UIKit reports it. The navigator's header height
+// is wrong on an open iPhone Duo, where the bar stands at the side and covers no top edge.
+function BarInset({
+  children,
+  inherited,
+  scrollInsets,
+}: {
+  children: ReactNode;
+  inherited: number | undefined;
+  scrollInsets: boolean;
+}) {
+  const top = useSafeAreaInsets().top;
+  return (
+    <ScrollHeaderInset value={inherited ?? (scrollInsets ? top : 0)}>{children}</ScrollHeaderInset>
   );
 }
 
@@ -431,7 +454,6 @@ export function Menu({
   fill?: boolean;
 }) {
   const [width, setWidth] = useState(0);
-  const grouped = useContext(InsideGroupedSection);
   const handlers = new Map<string, () => void>();
   function actions(entries: NativeStackHeaderItemMenu["menu"]["items"], prefix = ""): MenuAction[] {
     return entries.map((item, index) => {
@@ -476,7 +498,7 @@ export function Menu({
   // SwiftUI measures menu labels intrinsically; form rows take their measured RN container width.
   return fill ? (
     <View
-      style={{ alignSelf: "stretch", minHeight: grouped ? 52 : 44 }}
+      style={{ alignSelf: "stretch", minHeight: 44 }}
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
     >
       {width > 0 && menu}
@@ -505,6 +527,17 @@ export function Brand() {
     </View>
   );
 }
+// Actions offered together in a sheet read as a menu: full-width rows, label at the start.
+const ActionList = createContext(false);
+export function Actions({ children }: { children: ReactNode }) {
+  return (
+    <ActionList value>
+      <View>{children}</View>
+    </ActionList>
+  );
+}
+// One button for every action. Filled accent for the screen's main action, a neutral fill for
+// the rest, text alone for inline actions; colour is kept for the main action and for danger.
 export function Button({
   title,
   onPress,
@@ -535,7 +568,8 @@ export function Button({
   dismissKeyboard?: boolean;
 }) {
   const color = usePalette();
-  const formAction = useContext(FormAction);
+  const formAction = useContext(FormAction),
+    listed = useContext(ActionList) && !primary && !compact;
   useEffect(() => {
     if (!primary || !formAction) return undefined;
     formAction({ title, onPress, disabled });
@@ -552,65 +586,83 @@ export function Button({
         onPress();
       }}
       disabled={disabled}
+      hitSlop={compact ? 5 : undefined}
       style={({ pressed }) => [
         styles.button,
-        {
-          borderWidth: 0,
-          borderColor: primary ? color.accent : color.line,
-          backgroundColor: primary
-            ? color.accent
-            : pressed
-              ? color.accentSurface
-              : compact && !plain
-                ? color.background
-                : "transparent",
-          alignItems: primary ? "center" : "flex-start",
-          opacity: disabled ? 0.45 : 1,
-          paddingHorizontal: primary ? 16 : 0,
+        primary
+          ? { alignSelf: "stretch", minHeight: 50, borderRadius: 14, backgroundColor: color.accent }
+          : plain
+            ? { alignSelf: "flex-start", paddingHorizontal: 0 }
+            : { alignSelf: "flex-start", backgroundColor: color.background },
+        compact && {
+          minHeight: 34,
+          minWidth: 34,
+          paddingHorizontal: plain ? 8 : 10,
+          paddingVertical: 6,
+          borderRadius: 8,
         },
-        compact && { paddingHorizontal: 9, paddingVertical: 7 },
-        !!(disclosure || leading || trailing) && {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
+        listed && {
+          alignSelf: "stretch",
+          alignItems: "flex-start",
+          minHeight: 48,
+          paddingHorizontal: 0,
+          borderRadius: 0,
+          backgroundColor: "transparent",
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: color.line,
         },
-        disclosure && { justifyContent: "space-between" },
+        { opacity: disabled ? 0.4 : pressed ? 0.6 : 1 },
+        !!(disclosure || leading || trailing) && { flexDirection: "row", gap: 6 },
+        disclosure && { alignSelf: "stretch", justifyContent: "space-between" },
       ]}
     >
       {leading}
-      {children ?? (
-        <Text
-          style={{
-            color: danger
-              ? color.danger
-              : primary
-                ? color.accentForeground
-                : compact
-                  ? color.foreground
-                  : color.accent,
-            fontWeight: primary || plain ? "600" : "500",
-            fontSize: 15,
-            flexShrink: 1,
-          }}
-        >
-          {title}
-        </Text>
-      )}
+      {children ??
+        (title ? (
+          <Text
+            style={{
+              color: danger
+                ? color.danger
+                : primary
+                  ? color.accentForeground
+                  : plain
+                    ? color.accent
+                    : color.foreground,
+              fontWeight: primary ? "600" : listed ? "400" : "500",
+              fontSize: primary || listed ? 17 : compact ? 14 : 15,
+              flexShrink: 1,
+            }}
+          >
+            {title}
+          </Text>
+        ) : null)}
       {trailing}
-      {disclosure && <DecorativeIcon name="chevron-down" size={16} color={color.muted} />}
+      {disclosure && <DecorativeIcon name="chevron-expand" size={15} color={color.muted} />}
     </Pressable>
   );
 }
 export function Field({
   label,
   variant = "standard",
-  labelHidden = false,
-  ...props
+  labelHidden = variant === "search",
+  ...input
 }: ComponentProps<typeof TextInput> & {
   label: string;
   variant?: "standard" | "title" | "search";
   labelHidden?: boolean;
 }) {
+  // A search box names itself in its placeholder and never corrects what is typed.
+  const props: typeof input =
+    variant === "search"
+      ? {
+          placeholder: label,
+          autoCorrect: false,
+          autoCapitalize: "none",
+          clearButtonMode: "while-editing",
+          returnKeyType: "search",
+          ...input,
+        }
+      : input;
   const color = usePalette(),
     [focused, setFocused] = useState(false);
   const colorScheme = useColorScheme();
@@ -620,30 +672,31 @@ export function Field({
   return (
     <View
       style={
-        variant === "standard" && !props.multiline && !labelHidden
+        readOnly && !props.multiline && !labelHidden
           ? {
               flexDirection: "row",
               alignItems: "center",
-              minHeight: 52,
+              minHeight: 44,
               gap: 12,
               borderBottomWidth: StyleSheet.hairlineWidth,
-              borderBottomColor: focused ? color.accent : color.line,
+              borderBottomColor: color.line,
             }
-          : [styles.field, props.multiline && variant === "standard" && { paddingVertical: 12 }]
+          : styles.field
       }
     >
       {!labelHidden && (
         <Text
           style={[
             styles.label,
-            { color: props.multiline ? color.muted : color.foreground },
-            !props.multiline &&
-              variant === "standard" && {
+            { color: color.muted },
+            readOnly &&
+              !props.multiline && {
                 maxWidth: "50%",
                 flexShrink: 1,
                 fontSize: 16,
                 lineHeight: 22,
                 fontWeight: "400",
+                color: color.foreground,
               },
           ]}
         >
@@ -651,23 +704,14 @@ export function Field({
         </Text>
       )}
       {readOnly ? (
-        <View
-          style={
-            !props.multiline && !labelHidden && variant === "standard"
-              ? { flex: 1, minWidth: 0 }
-              : undefined
-          }
-        >
+        <View style={!props.multiline && !labelHidden ? { flex: 1, minWidth: 0 } : undefined}>
           <Text
             selectable
             accessibilityLabel={t("native.labelValue", { label, value: staticValue })}
             style={[
-              { color: color.foreground, fontSize: 16, lineHeight: 24, paddingVertical: 10 },
+              { color: color.muted, fontSize: 16, lineHeight: 24, paddingVertical: 10 },
               !props.multiline &&
-                !labelHidden &&
-                variant === "standard" && {
-                  textAlign: I18nManager.isRTL ? "left" : "right",
-                },
+                !labelHidden && { textAlign: I18nManager.isRTL ? "left" : "right" },
               props.style,
             ]}
           >
@@ -694,17 +738,12 @@ export function Field({
             styles.input,
             {
               color: color.foreground,
-              borderColor: focused ? color.accent : color.line,
-              backgroundColor: "transparent",
-              ...(!props.multiline && !labelHidden && variant === "standard"
-                ? { flex: 1, minWidth: 0, textAlign: I18nManager.isRTL ? "left" : "right" }
-                : {}),
-              ...(variant === "search"
-                ? { paddingHorizontal: 12, backgroundColor: color.background, borderRadius: 10 }
-                : {}),
+              borderColor: focused ? color.accent : "transparent",
+              backgroundColor: color.background,
             },
             props.multiline && {
-              minHeight: variant === "title" ? 42 : 88,
+              minHeight: variant === "title" ? 42 : 96,
+              paddingTop: 12,
               textAlignVertical: "top",
             },
             variant === "title" && {
@@ -714,7 +753,7 @@ export function Field({
               backgroundColor: "transparent",
               fontSize: 24,
               lineHeight: 30,
-              fontWeight: "600",
+              fontWeight: "700",
               letterSpacing: -0.4,
             },
             props.style,
@@ -943,12 +982,12 @@ export function Sheet({
     [close],
   );
   const dark = useColorScheme() === "dark";
+  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(leaving.current), []);
   useEffect(() => {
     if (!open && presented && navigation.isReady() && navigation.canGoBack()) navigation.goBack();
   }, [open, presented, navigation]);
   if (!open && !presented) return null;
-  // Full-screen native presentation keeps one touch surface and gives the presenting screen
-  // an appearance event after dismissal, so its temporary navigator can be removed safely.
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <NavigationIndependentTree>
@@ -958,7 +997,21 @@ export function Sheet({
           theme={dark ? DarkTheme : DefaultTheme}
           initialState={{ index: 1, routes: [{ name: "Hidden" }, { name: "Sheet" }] }}
           onStateChange={(state) => {
-            if (state?.routes[state.index]?.name === "Hidden") onClose();
+            if (state?.routes[state.index]?.name !== "Hidden") return;
+            onClose();
+            // ponytail: a sheet sends no event once it has left the screen, so the temporary
+            // navigator outlives the dismissal by a fixed half second. Use the screen's
+            // disappear event if react-native-screens starts reporting one for sheets.
+            leaving.current = setTimeout(() => {
+              setPresented(false);
+              const action = pending.current;
+              pending.current = undefined;
+              onDismissed?.();
+              if (action) {
+                if (parentAfterSheet) parentAfterSheet(action);
+                else action();
+              }
+            }, 500);
           }}
         >
           <SheetStack.Navigator
@@ -973,28 +1026,16 @@ export function Sheet({
             <SheetStack.Screen
               name="Hidden"
               options={{ headerShown: false, contentStyle: { backgroundColor: "transparent" } }}
-              listeners={{
-                transitionEnd: (event) => {
-                  if (!open && !event.data.closing) {
-                    setPresented(false);
-                    const action = pending.current;
-                    pending.current = undefined;
-                    onDismissed?.();
-                    if (action) {
-                      if (parentAfterSheet) parentAfterSheet(action);
-                      else action();
-                    }
-                  }
-                },
-              }}
             >
               {() => null}
             </SheetStack.Screen>
             <SheetStack.Screen
               name="Sheet"
               options={{
-                presentation: "fullScreenModal",
-                gestureEnabled: false,
+                presentation: "formSheet",
+                sheetAllowedDetents: [0.62, 1],
+                sheetGrabberVisible: true,
+                sheetCornerRadius: 24,
                 title,
                 headerLeft: SheetCloseButton,
                 headerRight: createHeaderFallback(submit, color.accent),
@@ -1013,7 +1054,7 @@ export function Sheet({
                             submit.onPress,
                             { type: "sfSymbol", name: "checkmark" },
                             submit.disabled,
-                            { visibilityPriority: "high", identifier: "sheet-submit" },
+                            { identifier: "sheet-submit" },
                           ),
                           variant: "done",
                         },
@@ -1028,7 +1069,9 @@ export function Sheet({
                       <SafeAreaProvider style={{ backgroundColor: color.surface }}>
                         <FormAction value={setSubmit}>
                           <AfterSheet value={afterSheet}>
-                            <Screen scroll={scroll}>{children}</Screen>
+                            <ScreenTitle value={null}>
+                              <Screen scroll={scroll}>{children}</Screen>
+                            </ScreenTitle>
                           </AfterSheet>
                         </FormAction>
                       </SafeAreaProvider>
@@ -1127,7 +1170,6 @@ export function Choice({
   const trigger = compact ? (
     <Button
       compact
-      plain
       disclosure={disclosure}
       title={selected?.length === 0 && emptyLabel === t("ticket.field.noValue") ? label : current}
       disabled={disabled}
@@ -1164,7 +1206,7 @@ export function Choice({
                 : current}
             </Text>
           )}
-          <DecorativeIcon name="chevron-down" color={color.muted} size={14} accessible={false} />
+          <DecorativeIcon name="chevron-expand" color={color.muted} size={14} accessible={false} />
         </View>
       }
     />
@@ -1275,7 +1317,7 @@ export function Check({
           gap: 12,
           borderBottomWidth: StyleSheet.hairlineWidth,
           borderBottomColor: color.line,
-          backgroundColor: pressed ? color.accentSurface : "transparent",
+          opacity: pressed ? 0.6 : 1,
         })}
       >
         {leading}
@@ -1545,28 +1587,27 @@ export function EmptyState({
     <View
       style={{
         paddingHorizontal: 24,
-        paddingVertical: 48,
-        gap: 16,
+        paddingVertical: 56,
+        gap: 12,
         alignItems: "center",
         maxWidth: 420,
         width: "100%",
         alignSelf: "center",
       }}
     >
-      <View
-        accessible={false}
+      <TicketGlyph name={icon} size={34} color={color.muted} weight={1.5} />
+      <Text
+        accessibilityRole="header"
         style={{
-          width: 60,
-          height: 60,
-          borderRadius: 18,
-          backgroundColor: color.accentSurface,
-          alignItems: "center",
-          justifyContent: "center",
+          color: color.foreground,
+          fontSize: 17,
+          lineHeight: 22,
+          fontWeight: "600",
+          textAlign: "center",
         }}
       >
-        <TicketGlyph name={icon} size={30} color={color.accent} weight={1.5} />
-      </View>
-      <Heading align="center">{title}</Heading>
+        {title}
+      </Text>
       {children}
     </View>
   );
@@ -1588,7 +1629,7 @@ export function Body({
       accessibilityLabel={accessibilityLabel}
       style={{
         color: muted ? color.muted : color.foreground,
-        lineHeight: small ? 20 : 24,
+        lineHeight: small ? 18 : 24,
         fontSize: small ? 13 : 16,
       }}
     >
@@ -1603,6 +1644,7 @@ export function Heading({
   leading,
   count,
   sticky = false,
+  tint,
   align = "auto",
 }: {
   children: ReactNode;
@@ -1610,6 +1652,8 @@ export function Heading({
   leading?: ReactNode;
   count?: number;
   sticky?: boolean;
+  // A color the section belongs to, such as its status: the heading becomes a band in it.
+  tint?: string | undefined;
   align?: "auto" | "center";
   disclosure?: {
     expanded: boolean;
@@ -1650,24 +1694,26 @@ export function Heading({
       onPress={disclosure.onPress}
       style={({ pressed }) => ({
         minHeight: 44,
-        paddingHorizontal: padded ? 0 : 20,
+        paddingHorizontal: padded ? 0 : 16,
         paddingVertical: 10,
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
         backgroundColor: pressed
-          ? color.accentSurface
-          : sticky
-            ? sidebar
-              ? color.sidebar
-              : color.surface
-            : "transparent",
+          ? color.selection
+          : tint
+            ? tintedSurface(sidebar ? color.sidebar : color.surface, color.foreground, tint, 0.1)
+            : sticky
+              ? sidebar
+                ? color.sidebar
+                : color.surface
+              : "transparent",
       })}
     >
       {disclosure.leading}
       <View style={{ flexShrink: 1, minWidth: 0 }}>{title}</View>
       {disclosure.count !== undefined && (
-        <Text style={{ color: color.muted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+        <Text style={{ color: color.muted, fontSize: 13, fontVariant: ["tabular-nums"] }}>
           {formatNumber(disclosure.count)}
         </Text>
       )}
@@ -1701,6 +1747,64 @@ export function Heading({
     title
   );
 }
+// A section of one status: the shared heading as a band in that status's color.
+export function StatusHeading({
+  projectId,
+  status,
+  stateId,
+  disclosure,
+  children,
+}: {
+  projectId: string;
+  status: Ticket["status"];
+  stateId: string;
+  disclosure: Omit<NonNullable<ComponentProps<typeof Heading>["disclosure"]>, "leading">;
+  children: ReactNode;
+}) {
+  return (
+    <Heading
+      compact
+      sticky
+      tint={useStatusTone(projectId, status, stateId)}
+      disclosure={{
+        ...disclosure,
+        leading: (
+          <PropertyValue
+            projectId={projectId}
+            property="status"
+            value={status}
+            stateId={stateId}
+            iconOnly
+          />
+        ),
+      }}
+    >
+      {children}
+    </Heading>
+  );
+}
+// A screen names itself in its content, where the name scrolls away with the list.
+export function TitleRow({ title, inset = false }: { title: string; inset?: boolean }) {
+  const color = usePalette();
+  return (
+    <Text
+      accessibilityRole="header"
+      style={{
+        color: color.foreground,
+        fontSize: 32,
+        lineHeight: 38,
+        fontWeight: "700",
+        letterSpacing: -0.4,
+        paddingHorizontal: inset ? 16 : 0,
+        // Clears the bar's soft scroll edge, which blurs whatever sits directly under it.
+        paddingTop: 12,
+        paddingBottom: 6,
+      }}
+    >
+      {title}
+    </Text>
+  );
+}
 export function Section({
   title,
   children,
@@ -1721,17 +1825,8 @@ export function Section({
   summary?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(initiallyOpen);
-  const color = usePalette(),
-    groupedSurface = useContext(GroupedSurface),
-    insideGroup = useContext(InsideGroupedSection),
-    grouped = groupedSurface && !insideGroup;
   return (
-    <View
-      style={{
-        paddingTop: insideGroup ? 8 : 12,
-        gap: 8,
-      }}
-    >
+    <View style={{ paddingTop: 12, gap: 4 }}>
       {title && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -1760,24 +1855,7 @@ export function Section({
         </View>
       )}
       {(!title || !collapsible || expanded || !!summary) && (
-        <InsideGroupedSection value={grouped || insideGroup}>
-          <View
-            style={
-              grouped
-                ? {
-                    backgroundColor: color.surface,
-                    borderRadius: 12,
-                    paddingHorizontal: 14,
-                    paddingVertical: 0,
-                    gap: 0,
-                    overflow: "hidden",
-                  }
-                : { gap: 8 }
-            }
-          >
-            {!collapsible || expanded ? children : summary}
-          </View>
-        </InsideGroupedSection>
+        <View style={{ gap: 8 }}>{!collapsible || expanded ? children : summary}</View>
       )}
     </View>
   );
@@ -1793,7 +1871,6 @@ export function Screen({
   scrollRef,
   header,
   scrollInsets = scroll,
-  grouped,
   connectionStatus = true,
 }: {
   children: ReactNode;
@@ -1806,7 +1883,6 @@ export function Screen({
   scrollRef?: ComponentProps<typeof ScrollView>["ref"];
   header?: ReactNode;
   scrollInsets?: boolean;
-  grouped?: boolean;
   connectionStatus?: boolean;
 }) {
   const color = usePalette(),
@@ -1814,13 +1890,10 @@ export function Screen({
     boundary = !useContext(InsetsConsumed),
     sidebarSurface = useContext(SidebarSurface);
   const navigation = useContext(NavigationContext),
-    headerHeight = useContext(HeaderHeightContext) ?? 0,
     inheritedScrollInset = useContext(ScrollHeaderInset),
     inheritedHeader = useContext(ScrollingHeader),
     inheritedEdges = useContext(ScrollEdgeAttachment),
-    inheritedGroup = useContext(InsideGroupedSection),
-    inheritedGrouped = useContext(GroupedSurface),
-    groupedSurface = grouped ?? inheritedGrouped;
+    title = useContext(ScreenTitle);
   const ios = Platform.OS === "ios",
     modern = ios && Number.parseInt(String(Platform.Version), 10) >= 26;
   const nativeScroll = !!navigation && ios && (allowDivision || (scrollInsets && !background));
@@ -1859,9 +1932,10 @@ export function Screen({
       </View>
     ) : null;
   const top =
-    status || header || (!boundary && inheritedHeader) ? (
+    status || header || (boundary ? title : inheritedHeader) ? (
       <>
         {!boundary && inheritedHeader}
+        {boundary && title && <TitleRow title={title} inset={!scroll} />}
         {status}
         {header}
       </>
@@ -1872,11 +1946,7 @@ export function Screen({
       style={[
         {
           flex: 1,
-          backgroundColor: sidebarSurface
-            ? color.sidebar
-            : groupedSurface
-              ? color.background
-              : color.surface,
+          backgroundColor: sidebarSurface ? color.sidebar : color.surface,
         },
         style,
       ]}
@@ -1884,46 +1954,39 @@ export function Screen({
       {background && (
         <AccountImage uri={background} style={[StyleSheet.absoluteFill, { opacity: 0.08 }]} />
       )}
-      <ScrollHeaderInset
-        value={boundary ? (nativeScroll ? headerHeight : 0) : inheritedScrollInset}
+      <ContentArea
+        enabled={!!navigation && safeArea}
+        allowDivision={allowDivision}
+        scrollInsets={nativeScroll}
+        inheritedHeaderInset={boundary ? undefined : inheritedScrollInset}
       >
-        <ContentArea
-          enabled={!!navigation && safeArea}
-          allowDivision={allowDivision}
-          scrollInsets={nativeScroll}
-        >
-          <InsideGroupedSection value={boundary ? false : inheritedGroup}>
-            <GroupedSurface value={groupedSurface}>
-              <ScrollEdgeAttachment value={boundary ? attachEdges : inheritedEdges}>
-                <ScrollingHeader value={top}>
-                  <PaddedContent value={scroll}>
-                    {scroll ? (
-                      <Scroll
-                        ref={scrollRef}
-                        keyboardShouldPersistTaps="handled"
-                        keyboardDismissMode="interactive"
-                        contentContainerStyle={{
-                          paddingHorizontal: 16,
-                          paddingTop: 12,
-                          paddingBottom: 40,
-                          gap: 12,
-                          width: "100%",
-                          maxWidth: navigation ? 720 : 560,
-                          alignSelf: "center",
-                        }}
-                      >
-                        {children}
-                      </Scroll>
-                    ) : (
-                      children
-                    )}
-                  </PaddedContent>
-                </ScrollingHeader>
-              </ScrollEdgeAttachment>
-            </GroupedSurface>
-          </InsideGroupedSection>
-        </ContentArea>
-      </ScrollHeaderInset>
+        <ScrollEdgeAttachment value={boundary ? attachEdges : inheritedEdges}>
+          <ScrollingHeader value={top}>
+            <PaddedContent value={scroll}>
+              {scroll ? (
+                <Scroll
+                  ref={scrollRef}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="interactive"
+                  contentContainerStyle={{
+                    paddingHorizontal: 16,
+                    paddingTop: 12,
+                    paddingBottom: 40,
+                    gap: 12,
+                    width: "100%",
+                    maxWidth: navigation ? 720 : 560,
+                    alignSelf: "center",
+                  }}
+                >
+                  {children}
+                </Scroll>
+              ) : (
+                children
+              )}
+            </PaddedContent>
+          </ScrollingHeader>
+        </ScrollEdgeAttachment>
+      </ContentArea>
     </View>
   );
   return form ? <NativeForm>{content}</NativeForm> : content;
@@ -1967,7 +2030,7 @@ function NativeForm({ children }: { children: ReactNode }) {
                   submit.onPress,
                   { type: "sfSymbol", name: "checkmark" },
                   submit.disabled,
-                  { visibilityPriority: "high", identifier: "form-submit" },
+                  { identifier: "form-submit" },
                 ),
                 variant: "done",
               },
@@ -2035,6 +2098,8 @@ export function List<T>({
   const onLayout = useScrollEdgeAttachment(props.onLayout);
   const headerInset = useContext(ScrollHeaderInset);
   const insets = useScrollInsets(props.horizontal);
+  const color = usePalette(),
+    sidebar = useContext(SidebarSurface);
   const list = useRef<LegendListRef>(null),
     resetFrame = useRef<number | undefined>(undefined),
     interacted = useRef(false),
@@ -2071,19 +2136,45 @@ export function List<T>({
     },
     [],
   );
-  // Legend starts its animated offset at zero before UIKit supplies the adjusted inset.
-  // Attach sticky positioning after native scrolling begins so it cannot cover initial rows.
-  const [stickyReady, setStickyReady] = useState(false);
+  // The section whose heading has passed the bars' edge is drawn pinned there, over the list.
+  // Legend's own pinning runs on the native driver, and React Native ignores a new position for a
+  // view the driver has moved until the next scroll event: collapsing a section left headings
+  // over rows.
+  const pins = props.stickyHeaderIndices,
+    scrollY = useRef(insets.manual ? 0 : -headerInset),
+    lead = useRef(0),
+    told = useRef(0);
+  const [pin, setPin] = useState({ index: -1, shift: 0 });
+  function place() {
+    const state = list.current?.getState();
+    const next =
+      state && pins?.length
+        ? pinnedSection(
+            pins,
+            scrollY.current + headerInset - lead.current,
+            state.positionAtIndex,
+            state.sizeAtIndex,
+          )
+        : { index: -1, shift: 0 };
+    setPin((current) =>
+      current.index === next.index && current.shift === next.shift ? current : next,
+    );
+  }
   const [refreshing, setRefreshing] = useState(false),
     header = useContext(ScrollingHeader);
   const original = props.ListHeaderComponent;
   const listHeader =
-    header || insets.top > 0 ? (
-      <>
+    header || insets.top > 0 || pins?.length ? (
+      <View
+        onLayout={(event) => {
+          lead.current = event.nativeEvent.layout.height;
+          place();
+        }}
+      >
         {insets.top > 0 && <View style={{ height: insets.top }} />}
         {header}
         {isValidElement(original) ? original : original ? createElement(original) : null}
-      </>
+      </View>
     ) : (
       original
     );
@@ -2098,8 +2189,48 @@ export function List<T>({
       setRefreshing(false);
     }
   }
+  // Where no bar covers the band above the pinned section, as on an open iPhone Duo whose bar
+  // stands at the side, rows would show above it, so the band is closed.
+  const band = insets.manual && !!pins?.length ? headerInset : 0;
+  const pinned = pin.index >= 0 ? props.data?.[pin.index] : undefined;
   return (
     <ScrollingHeader value={null}>
+      {band > 0 && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            zIndex: 1,
+            top: 0,
+            start: 0,
+            end: 0,
+            height: band,
+            backgroundColor: sidebar ? color.sidebar : color.surface,
+          }}
+        />
+      )}
+      {pinned !== undefined && props.data && props.renderItem && (
+        <View
+          style={{
+            position: "absolute",
+            zIndex: 1,
+            top: headerInset,
+            start: 0,
+            end: 0,
+            overflow: "hidden",
+          }}
+        >
+          <View style={{ transform: [{ translateY: pin.shift }] }}>
+            {props.renderItem({
+              data: props.data,
+              extraData: props.extraData,
+              index: pin.index,
+              item: pinned,
+              type: undefined,
+            })}
+          </View>
+        </View>
+      )}
       <LegendList
         recycleItems
         keyboardDismissMode="interactive"
@@ -2114,26 +2245,24 @@ export function List<T>({
         }
         onContentSizeChange={(width, height) => {
           resetCollectionScroll();
+          place();
           props.onContentSizeChange?.(width, height);
         }}
-        stickyHeaderIndices={stickyReady ? (props.stickyHeaderIndices ?? []) : []}
+        stickyHeaderIndices={[]}
+        {...(pins?.length ? { scrollEventThrottle: 16 } : {})}
         onScrollBeginDrag={(event) => {
           interacted.current = true;
-          setStickyReady(true);
           props.onScrollBeginDrag?.(event);
         }}
         onScroll={(event) => {
-          if (event.nativeEvent.contentOffset.y > 0) setStickyReady(true);
+          scrollY.current = event.nativeEvent.contentOffset.y;
+          place();
+          // The pinned section follows every frame; the owner keeps the rate it asked for.
+          const now = Date.now();
+          if (now - told.current < (props.scrollEventThrottle ?? 0)) return;
+          told.current = now;
           props.onScroll?.(event);
         }}
-        {...(props.stickyHeaderIndices?.length
-          ? {
-              stickyHeaderConfig: {
-                ...props.stickyHeaderConfig,
-                offset: props.stickyHeaderConfig?.offset ?? headerInset,
-              },
-            }
-          : {})}
         onLayout={onLayout}
         ListHeaderComponent={listHeader}
         // Recycled rows memoize data; renderer state also owns selection and active styling.
@@ -2170,6 +2299,8 @@ export function Row({
   emphasized = false,
   captionLines,
   sidebar = false,
+  subdued = false,
+  struck = false,
 }: {
   title: string;
   caption?: string;
@@ -2190,14 +2321,15 @@ export function Row({
   emphasized?: boolean;
   captionLines?: number;
   sidebar?: boolean;
+  subdued?: boolean;
+  struck?: boolean;
 }) {
   const color = usePalette();
   const suppliedPadding = StyleSheet.flatten(style)?.paddingVertical;
   const verticalPadding =
     typeof suppliedPadding === "number" ? suppliedPadding : compact || dense ? 10 : 12;
-  const padded = useContext(PaddedContent),
-    grouped = useContext(InsideGroupedSection);
-  const highlightInset = sidebar ? 0 : grouped ? -6 : padded || compact ? -8 : 6;
+  const padded = useContext(PaddedContent);
+  const highlightInset = sidebar ? 0 : padded || compact ? -8 : 8;
   return (
     <Pressable
       accessibilityRole="button"
@@ -2217,7 +2349,7 @@ export function Row({
         {
           flexDirection: "row",
           alignItems: "center",
-          minHeight: grouped ? 52 : 44,
+          minHeight: 44,
           paddingVertical: verticalPadding,
           paddingHorizontal: sidebar ? 12 : compact || padded ? 0 : 16,
           gap: 12,
@@ -2234,29 +2366,22 @@ export function Row({
               position: "absolute",
               start: highlightInset,
               end: highlightInset,
-              top: 3,
-              bottom: 3,
+              top: 2,
+              bottom: 2,
               borderRadius: 10,
-              backgroundColor: sidebar
-                ? active
-                  ? color.accentSurface
-                  : pressed
-                    ? color.selection
-                    : "transparent"
-                : selected || active || pressed
-                  ? color.accentSurface
-                  : "transparent",
+              backgroundColor: active || pressed ? color.selection : "transparent",
             }}
           />
           {leading}
           <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-            {!sidebar && !active && !selected && (
+            {!sidebar && !active && (
               <View
                 pointerEvents="none"
                 style={{
                   position: "absolute",
                   start: 0,
-                  end: 0,
+                  // Runs from the text to the edge of whatever clips the list, past the trailing item.
+                  end: -1000,
                   bottom: -verticalPadding,
                   height: StyleSheet.hairlineWidth,
                   backgroundColor: color.line,
@@ -2277,10 +2402,11 @@ export function Row({
             )}
             <Text
               style={{
-                color: sidebar ? color.sidebarForeground : color.foreground,
-                fontSize: compact && !grouped ? 15 : 16,
-                fontWeight: emphasized || active || selected ? "600" : grouped ? "400" : "500",
-                lineHeight: grouped ? 22 : 23,
+                color: subdued ? color.muted : sidebar ? color.sidebarForeground : color.foreground,
+                textDecorationLine: struck ? "line-through" : "none",
+                fontSize: compact ? 15 : dense ? 16 : 17,
+                fontWeight: emphasized ? "600" : dense ? "500" : "400",
+                lineHeight: 22,
                 letterSpacing: -0.2,
               }}
             >
@@ -2308,7 +2434,7 @@ export function Row({
                 name={
                   selected ? "checkmark" : I18nManager.isRTL ? "chevron-back" : "chevron-forward"
                 }
-                size={16}
+                size={selected ? 18 : 15}
                 color={selected ? color.accent : color.muted}
                 accessible={false}
                 accessibilityElementsHidden
@@ -2326,7 +2452,6 @@ export function TicketRow({
   onLongPress,
   selected,
   active = false,
-  showStatus = true,
   selecting = false,
   showProject = false,
   density = "compact",
@@ -2336,7 +2461,6 @@ export function TicketRow({
   onLongPress?: (() => void) | undefined;
   selected?: boolean | undefined;
   active?: boolean;
-  showStatus?: boolean;
   selecting?: boolean;
   showProject?: boolean;
   density?: "standard" | "compact" | "schedule";
@@ -2395,20 +2519,20 @@ export function TicketRow({
       title={ticket.title}
       accessibilityLabel={spoken}
       dense
+      subdued={ticket.status === "done" || ticket.status === "cancelled"}
+      struck={ticket.status === "cancelled"}
       style={schedule ? { paddingVertical: 8, paddingHorizontal: 12 } : undefined}
       active={active}
       leading={
-        !showStatus ? (
-          <View style={{ alignSelf: "flex-start", paddingTop: 3 }}>
-            <PropertyValue
-              projectId={ticket.projectId}
-              property="status"
-              value={ticket.status}
-              stateId={ticket.stateId ?? null}
-              iconOnly
-            />
-          </View>
-        ) : undefined
+        <View style={{ alignSelf: "flex-start", paddingTop: 3 }}>
+          <PropertyValue
+            projectId={ticket.projectId}
+            property="status"
+            value={ticket.status}
+            stateId={ticket.stateId ?? null}
+            iconOnly
+          />
+        </View>
       }
       trailing={
         selecting ? (
@@ -2417,6 +2541,15 @@ export function TicketRow({
             size={22}
             color={selected ? color.accent : color.muted}
           />
+        ) : ticket.assigneeId ? (
+          <View style={{ alignSelf: "flex-start", paddingTop: 1 }}>
+            <PropertyValue
+              projectId={ticket.projectId}
+              property="assignee"
+              value={ticket.assigneeId}
+              iconOnly
+            />
+          </View>
         ) : (
           false
         )
@@ -2425,18 +2558,10 @@ export function TicketRow({
         <TicketTags
           projectId={ticket.projectId}
           tags={ticket.labels ?? []}
-          scopes={ticket.scopes ?? []}
+          scopes={density === "standard" ? (ticket.scopes ?? []) : []}
           preview={density !== "standard"}
           prefix={
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                alignItems: "center",
-                columnGap: schedule ? 6 : 10,
-                rowGap: 4,
-              }}
-            >
+            <>
               {project && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                   <ProjectIcon project={project} size={14} />
@@ -2445,24 +2570,18 @@ export function TicketRow({
                   </Body>
                 </View>
               )}
-              <Body muted small>
+              <Text style={{ color: color.muted, fontSize: 13, fontVariant: ["tabular-nums"] }}>
                 {ticket.key}
-              </Body>
-              {showStatus && (
-                <PropertyValue
-                  projectId={ticket.projectId}
-                  property="status"
-                  value={ticket.status}
-                  stateId={ticket.stateId ?? null}
-                  iconOnly
-                />
-              )}
+              </Text>
               {ticket.priority !== undefined && ticket.priority !== "none" && (
                 <PropertyValue
                   projectId={ticket.projectId}
                   property="priority"
                   value={ticket.priority}
-                  iconOnly
+                  // What needs attention first says so in words; the rest stay a glyph.
+                  {...(ticket.priority === "urgent" || ticket.priority === "high"
+                    ? { pill: true }
+                    : { iconOnly: true })}
                 />
               )}
               {!schedule && ticket.kind !== undefined && (
@@ -2481,38 +2600,39 @@ export function TicketRow({
                   iconOnly
                 />
               )}
-              {ticket.assigneeId && (
-                <PropertyValue
-                  projectId={ticket.projectId}
-                  property="assignee"
-                  value={ticket.assigneeId ?? null}
-                  iconOnly
-                />
-              )}
               {!schedule && (ticket.dueAt || ticket.startAt) && (
-                <View
-                  accessible
+                <Text
                   accessibilityLabel={
                     ticket.dueAt
                       ? t("native.ticket.due", { date: formatDate(ticket.dueAt) })
                       : t("native.ticket.starts", { date: formatDate(ticket.startAt ?? "") })
                   }
-                  style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+                  style={{
+                    color: overdue ? color.foreground : color.muted,
+                    fontSize: 13,
+                    lineHeight: 18,
+                    ...(overdue
+                      ? {
+                          backgroundColor: tintedSurface(
+                            color.surface,
+                            color.foreground,
+                            color.danger,
+                          ),
+                          paddingHorizontal: 7,
+                          paddingVertical: 2,
+                          borderRadius: 5,
+                          overflow: "hidden",
+                        }
+                      : {}),
+                  }}
                 >
-                  <TicketGlyph
-                    name="calendar-clock"
-                    color={overdue ? color.danger : color.muted}
-                    size={14}
-                  />
-                  <Text style={{ color: overdue ? color.danger : color.muted, fontSize: 12 }}>
-                    {formatDate(ticket.dueAt ?? ticket.startAt ?? "", {
-                      month: "short",
-                      day: "numeric",
-                    })}
-                  </Text>
-                </View>
+                  {formatDate(ticket.dueAt ?? ticket.startAt ?? "", {
+                    month: "short",
+                    day: "numeric",
+                  })}
+                </Text>
               )}
-            </View>
+            </>
           }
         />
       }
@@ -2544,6 +2664,7 @@ export function TicketTags({
     ...api.query("list_project_labels", { projectId }),
     enabled: tags.length > 0,
   });
+  const gap = 6;
   const [available, setAvailable] = useState(0),
     [prefixWidth, setPrefixWidth] = useState(0),
     [widths, setWidths] = useState<Record<string, number>>({});
@@ -2560,8 +2681,9 @@ export function TicketTags({
     : measured
       ? inlineItemCount(
           items.map((item) => widths[keyOf(item)] ?? 0),
-          Math.max(0, available - (prefix ? prefixWidth + 5 : 0)),
+          Math.max(0, available - (prefix ? prefixWidth + gap : 0)),
           widths[overflowKey] ?? 0,
+          gap,
         )
       : 0;
   const label = formatList([
@@ -2580,7 +2702,6 @@ export function TicketTags({
       key={keyOf(item)}
       tag={item.tag}
       kind={item.kind}
-      plain={preview}
       color={catalog.data?.find((entry) => entry.name === item.tag)?.color ?? "gray"}
       {...(measuring
         ? { onLayout: (event) => measure(keyOf(item), event.nativeEvent.layout.width) }
@@ -2594,17 +2715,19 @@ export function TicketTags({
       accessibilityLabel={label}
       onLayout={preview ? (event) => setAvailable(event.nativeEvent.layout.width) : undefined}
       style={[
-        { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 },
+        { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: gap, rowGap: 4 },
         preview && { width: "100%", minHeight: 22 },
       ]}
     >
+      {prefix}
       {prefix && (
+        // Marks where the leading items end on their line; the labels get the rest of it. The
+        // items wrap in this row itself: a nested row is laid out in a width rounded a float's
+        // error below its own content, which sent its last item to a second line.
         <View
-          style={{ maxWidth: "100%" }}
-          onLayout={(event) => setPrefixWidth(event.nativeEvent.layout.width)}
-        >
-          {prefix}
-        </View>
+          style={{ width: 0, height: 0, marginStart: -gap }}
+          onLayout={(event) => setPrefixWidth(event.nativeEvent.layout.x)}
+        />
       )}
       {items.slice(0, count).map((item) => chip(item))}
       {count < items.length && (
@@ -2625,7 +2748,7 @@ export function TicketTags({
             width: "100%",
             flexDirection: "row",
             flexWrap: "wrap",
-            gap: 5,
+            gap,
             opacity: 0,
           }}
         >
@@ -2640,6 +2763,7 @@ export function TicketTags({
   );
 }
 
+// What narrows a list: a search, a filter, a saved view. Tapping the chip removes it.
 export function RemovableSummary({
   value,
   label,
@@ -2653,17 +2777,12 @@ export function RemovableSummary({
 }) {
   const color = usePalette();
   return value.trim() ? (
-    <Row
+    <Button
+      compact
       title={value}
-      dense
-      accessibilityLabel={t("native.labelValue", {
-        label,
-        value,
-      })}
-      leading={<DecorativeIcon name={icon} size={16} color={color.muted} accessible={false} />}
-      trailing={
-        <DecorativeIcon name="close-circle" size={18} color={color.muted} accessible={false} />
-      }
+      accessibilityLabel={t("native.labelValue", { label, value })}
+      leading={<DecorativeIcon name={icon} size={14} color={color.muted} />}
+      trailing={<DecorativeIcon name="close" size={14} color={color.muted} />}
       onPress={onClear}
     />
   ) : null;
@@ -2675,39 +2794,15 @@ export function ContextBar({ children }: { children: ReactNode }) {
     <View
       style={{
         paddingHorizontal: padded ? 0 : 16,
-        paddingVertical: 4,
+        paddingVertical: 6,
         flexDirection: "row",
         flexWrap: "wrap",
         alignItems: "center",
-        gap: 4,
+        gap: 8,
       }}
     >
       {children}
     </View>
-  );
-}
-export function WorkspaceScope({ children }: { children?: ReactNode }) {
-  const { active, workspaces } = useWorkspace(),
-    { selectWorkspace } = useProjectNavigation(),
-    color = usePalette();
-  return (
-    <ContextBar>
-      <Choice
-        compact
-        disclosure
-        label={t("shell.workspace.switch")}
-        value={active?.id ?? ""}
-        emptyLabel={t("shell.app.noWorkspaceSelected")}
-        options={workspaces.map((space) => ({
-          value: space.id,
-          label: space.name,
-          leading: <TicketGlyph name="building-2" size={16} color={color.muted} />,
-          symbol: "building-2",
-        }))}
-        onChange={selectWorkspace}
-      />
-      {children}
-    </ContextBar>
   );
 }
 // Compatibility entrypoint for relationships and schedules, using the common property renderer.
@@ -2730,6 +2825,7 @@ class MarkdownRenderer extends Renderer {
   }
 }
 const markdownRenderer = new MarkdownRenderer();
+const monospace = { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 14 };
 export function Markdown({ children }: { children: string }) {
   const colorScheme = useColorScheme(),
     color = usePalette();
@@ -2739,21 +2835,32 @@ export function Markdown({ children }: { children: string }) {
         text: color.foreground,
         link: color.accent,
         border: color.line,
-        code: color.surface,
+        code: color.background,
       },
     }),
     [color],
   );
   const elements = useMarkdown(children, {
+    tokenizer: markdownTokenizer,
     colorScheme: colorScheme === "dark" ? "dark" : "light",
     theme,
     renderer: markdownRenderer,
     styles: {
       text: { fontSize: 16, lineHeight: 24 },
-      h1: { fontSize: 22, lineHeight: 29 },
-      h2: { fontSize: 20, lineHeight: 27 },
-      h3: { fontSize: 18, lineHeight: 25 },
-      h4: { fontSize: 16, lineHeight: 23 },
+      h1: { fontSize: 22, lineHeight: 28, fontWeight: "700", borderBottomWidth: 0 },
+      h2: { fontSize: 19, lineHeight: 25, fontWeight: "600", borderBottomWidth: 0 },
+      h3: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
+      h4: { fontSize: 16, lineHeight: 22, fontWeight: "600" },
+      code: { backgroundColor: color.background, borderRadius: 10, padding: 12 },
+      codespan: { ...monospace, fontStyle: "normal", backgroundColor: color.background },
+      codeText: { ...monospace, color: color.foreground, lineHeight: 20 },
+      blockquote: {
+        borderLeftWidth: 3,
+        borderLeftColor: color.line,
+        paddingLeft: 12,
+        marginVertical: 4,
+        opacity: 1,
+      },
     },
   });
   return <View>{elements}</View>;
@@ -2762,24 +2869,23 @@ export const styles = StyleSheet.create({
   button: {
     minHeight: 44,
     minWidth: 44,
-    borderWidth: 0,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
     alignItems: "center",
     justifyContent: "center",
   },
-  field: { gap: 8 },
+  field: { gap: 6 },
   label: { fontSize: 13, fontWeight: "500" },
   input: {
-    borderWidth: 0,
-    borderRadius: 0,
+    borderWidth: 1,
+    borderRadius: 10,
     paddingVertical: 10,
-    paddingHorizontal: 0,
-    minHeight: 48,
+    paddingHorizontal: 12,
+    minHeight: 46,
     fontSize: 16,
   },
-  heading: { fontSize: 21, lineHeight: 28, fontWeight: "600", letterSpacing: -0.4 },
+  heading: { fontSize: 22, lineHeight: 28, fontWeight: "700", letterSpacing: -0.4 },
   check: { minHeight: 46, flexDirection: "row", alignItems: "center", gap: 10 },
   modal: { flex: 1, justifyContent: "flex-end" },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 10 },

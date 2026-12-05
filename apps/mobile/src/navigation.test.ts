@@ -1,5 +1,10 @@
 import { expect, it } from "vite-plus/test";
-import { createProjectContexts, createSearchBarHandle, settingsRouteId } from "./navigation.ts";
+import {
+  createProjectContexts,
+  createSearchBarHandle,
+  linkTarget,
+  settingsRouteId,
+} from "./navigation.ts";
 import { ticketFilter } from "@kanvil/contracts";
 
 it("isolates settings pages by section and entity, including implicit General routes", () => {
@@ -139,4 +144,38 @@ it("focuses a requested native search after its control mounts, after restoring 
     },
   };
   expect(calls).toEqual(["retained", "focus"]);
+});
+
+it("reads instance pages, kanvil:// paths, bare keys and previews as the same destinations", () => {
+  const ticket = { tab: "Projects", projectId: "KAN", ticketId: "KAN-12" };
+  for (const url of [
+    "https://kanvil.example.com/projects/KAN/tickets/KAN-12",
+    "kanvil://projects/KAN/tickets/KAN-12",
+    "kanvil://kanvil.example.com/projects/KAN/tickets/KAN-12",
+    "kanvil://KAN-12",
+    "kanvil://tickets/KAN-12",
+    "https://kanvil.example.com/inbox?peek=KAN-12",
+    "https://kanvil.example.com/projects/OPS?peek=KAN-12&peekProject=KAN#comment-4",
+  ])
+    expect(linkTarget(url), url).toEqual(ticket);
+  expect(linkTarget("https://kanvil.example.com/projects/OPS?peek=5f1c")).toEqual({
+    tab: "Projects",
+    projectId: "OPS",
+    ticketId: "5f1c",
+  });
+  expect(linkTarget("http://localhost:5180/projects/KAN/planning")).toEqual({
+    tab: "Projects",
+    projectId: "KAN",
+    collection: "planning",
+  });
+  expect(linkTarget("kanvil://my-work")).toEqual({ tab: "Work" });
+  expect(linkTarget("https://kanvil.example.com/")).toEqual({ tab: "Projects" });
+  for (const url of [
+    "kanvil://auth/callback?code=1",
+    "https://kanvil.example.com/api/v1/info",
+    "https://kanvil.example.com/invite/token",
+    "https://kanvil.example.com/inbox?peek=5f1c",
+    "exp+kanvil://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081",
+  ])
+    expect(linkTarget(url), url).toBeNull();
 });

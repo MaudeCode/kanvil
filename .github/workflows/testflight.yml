@@ -46,6 +46,9 @@ jobs:
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
       KANVIL_IOS_VERSION: ${{ inputs.version }}
+      # Hosts whose https links the build opens. Empty builds without associated domains; a host
+      # needs the Associated Domains capability on the App ID before it is set.
+      KANVIL_LINK_HOSTS: ${{ vars.KANVIL_LINK_HOSTS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

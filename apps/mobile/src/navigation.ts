@@ -40,6 +40,64 @@ export type TabRoutes = {
   Search: NavigatorScreenParams<Routes>;
   Settings: NavigatorScreenParams<Routes>;
 };
+// Every link the app accepts reads the same way: an instance page (https), the same path after
+// kanvil://, a bare ticket key, and the web preview parameter. Sign-in callbacks are not pages.
+export type LinkTarget =
+  | { tab: "Projects"; projectId?: string; ticketId?: string; collection?: "planning" }
+  | { tab: "Work" | "Inbox" | "Search" | "Settings" };
+const ticketKey = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+const linkTabs: Partial<Record<string, "Work" | "Inbox" | "Search" | "Settings">> = {
+  inbox: "Inbox",
+  "my-work": "Work",
+  search: "Search",
+  settings: "Settings",
+};
+function decoded(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+export function linkTarget(url: string): LinkTarget | null {
+  const match = /^(kanvil|https?):\/\/([^?#]*)(?:\?([^#]*))?/i.exec(url.trim());
+  if (!match) return null;
+  const segments = (match[2] ?? "").split("/").filter(Boolean).map(decoded);
+  // A web address, and kanvil://host/..., name the instance before the page.
+  if (match[1]?.toLowerCase() !== "kanvil" || segments[0]?.includes(".")) segments.shift();
+  const query = new Map(
+    (match[3] ?? "")
+      .split("&")
+      .filter(Boolean)
+      .map((pair) => {
+        const [name = "", value = ""] = pair.split("=");
+        return [decoded(name), decoded(value)];
+      }),
+  );
+  const [first, second, third, fourth] = segments;
+  const ticket = (ticketId: string, projectId?: string): LinkTarget | null => {
+    const owner =
+      projectId ?? (ticketKey.test(ticketId) ? ticketId.slice(0, ticketId.lastIndexOf("-")) : "");
+    return owner ? { tab: "Projects", projectId: owner, ticketId } : null;
+  };
+  const project = first === "projects" ? second : undefined;
+  const peek = query.get("peek");
+  if (peek) return ticket(peek, query.get("peekProject") || project);
+  if (project)
+    return third === "tickets" && fourth
+      ? ticket(fourth, project)
+      : {
+          tab: "Projects",
+          projectId: project,
+          ...(third === "planning" ? { collection: "planning" } : {}),
+        };
+  if ((first === "tickets" || first === "ticket") && second && ticketKey.test(second))
+    return ticket(second);
+  if (first && segments.length === 1 && ticketKey.test(first)) return ticket(first);
+  if (!first) return { tab: "Projects" };
+  const tab = linkTabs[first];
+  return tab ? { tab } : null;
+}
 export function projectSettingsSections(access: { canManage: boolean; canShare: boolean }) {
   return projectSections.filter(
     (section) =>
@@ -139,7 +197,9 @@ export function createProjectContexts() {
 }
 export const ProjectNavigation = createContext<{
   currentProjectId: string | undefined;
-  showPicker: () => void;
+  // The project this account last had open; undefined until the device has answered.
+  storedProjectId: string | null | undefined;
+  showProjects: () => void;
   selectProject: (projectId: string, settings?: boolean) => void;
   selectWorkspace: (workspaceId: string, options?: { reset?: boolean }) => void;
   workspaceSettings: (workspaceId: string) => void;

@@ -1,0 +1,15 @@
+diff --git a/ios/Fabric/RNCSafeAreaProviderComponentView.mm b/ios/Fabric/RNCSafeAreaProviderComponentView.mm
+index f315ccda83ea81b1ce24ca2c33dad2513e299b17..1a4d797f36c7c5caa5f2d354b5374cf3a28ed736 100644
+--- a/ios/Fabric/RNCSafeAreaProviderComponentView.mm
++++ b/ios/Fabric/RNCSafeAreaProviderComponentView.mm
+@@ -73,7 +73,9 @@ - (void)safeAreaInsetsDidChange
+ 
+ - (void)invalidateSafeAreaInsets
+ {
+-  if (self.superview == nil) {
++  // Outside a window safeAreaInsets reads zero. Reporting that would undo the insets a hidden
++  // screen (an unselected tab, a covered stack screen) measured while it was shown.
++  if (self.superview == nil || self.window == nil) {
+     return;
+   }
+   // This gets called before the view size is set by react-native so

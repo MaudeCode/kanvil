@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { View } from "react-native";
-import { PropertyValue, propertyOption } from "./ticket-values.tsx";
+import { propertyOption } from "./ticket-values.tsx";
 import { useQuery } from "@tanstack/react-query";
 import {
   difficulties,
@@ -61,16 +61,6 @@ export function TicketProperties({
         {leading}
         <Choice
           label={t("common.filterField.status")}
-          summary={
-            compact && value.status && !(mixed && value.stateId === undefined) ? (
-              <PropertyValue
-                projectId={projectId}
-                property="status"
-                value={value.status}
-                stateId={stateId ?? null}
-              />
-            ) : undefined
-          }
           disabled={disabled}
           compact={compact}
           value={

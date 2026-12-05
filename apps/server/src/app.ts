@@ -292,6 +292,9 @@ async function initializeApplication(
       { status: 404 },
     ),
   );
+  app.get("/.well-known/apple-app-site-association", (c) =>
+    config.appSiteAssociation ? c.json(config.appSiteAssociation) : c.notFound(),
+  );
   app.on(["GET", "POST"], ["/api/auth/*", "/.well-known/*"], (c) => accounts.handleAuth(c.req.raw));
   // Credentials are limited by the auth layer; sessions and MCP OAuth clients get a write budget.
   const writes = createWriteLimiter(config.KANVIL_SESSION_WRITE_LIMIT);

@@ -1,5 +1,5 @@
 import { dueWindows, dueWindow, dueWindowLabel } from "@kanvil/contracts/schedule";
-import { createHeaderMenu } from "./navigation-actions.tsx";
+import { createHeaderMenu, filterHeaderItem } from "./navigation-actions.tsx";
 import { sectionEntries, sectionHeaderIndices } from "./ticket-sections.ts";
 import { ProjectIcon } from "./project-icon.tsx";
 import { ProjectRow } from "./lists.tsx";
@@ -22,7 +22,9 @@ import {
   Row,
   Screen,
   RemovableSummary,
-  WorkspaceScope,
+  ContextBar,
+  Choice,
+  Field,
   nativeHeaderOptions,
   Heading,
 } from "./ui.tsx";
@@ -52,53 +54,18 @@ export function MyWork() {
     `${workspace.active?.id}:${byProject ? "project" : "due"}`,
   );
   const projects = useAllProjects();
-  const {
-    options: searchOptions,
-    setText: changeQuery,
-    searching,
-    open: openSearch,
-  } = useHeaderSearch(query, onQuery, t("native.tickets.searchPlaceholder"));
+  const changeQuery = onQuery;
+  const [filtering, setFiltering] = useState(false);
   useLayoutEffect(
     () =>
       navigation.setOptions(
         nativeHeaderOptions({
-          headerSearchBarOptions: searchOptions,
           unstable_headerRightItems: () => [
-            createHeaderMenu(
-              t("ticket.list.views"),
-              { type: "sfSymbol", name: "rectangle.3.group" },
-              [
-                {
-                  type: "action",
-                  label: query.trim()
-                    ? t("ticket.filter.searchChip", { query })
-                    : t("ticket.filter.searchTickets"),
-                  icon: { type: "sfSymbol", name: "magnifyingglass" },
-                  onPress: openSearch,
-                },
-                {
-                  type: "action",
-                  label: t("ticket.display.dueDate"),
-                  state: byProject ? "off" : "on",
-                  onPress: () => setByProject(false),
-                },
-                {
-                  type: "action",
-                  label: t("ticket.project.label"),
-                  state: byProject ? "on" : "off",
-                  onPress: () => setByProject(true),
-                },
-              ],
-              {
-                visibilityPriority: "default",
-                identifier: "work-grouping",
-                ...(query.trim() ? { badge: { value: 1 } } : {}),
-              },
-            ),
+            filterHeaderItem(() => setFiltering(true), query.trim() ? 1 : 0),
           ],
         }),
       ),
-    [navigation, searchOptions, byProject, openSearch, query],
+    [navigation, query],
   );
   const q = useDeferredValue(query);
   const input = { workspaceId: workspace.active?.id, q, sort: "due" as const, limit: 50 };
@@ -136,13 +103,14 @@ export function MyWork() {
       scrollInsets
       header={
         <>
-          <WorkspaceScope />
-          {!searching && (
-            <RemovableSummary
-              label={t("shell.app.clearSearch")}
-              value={query}
-              onClear={() => changeQuery("")}
-            />
+          {!!query.trim() && (
+            <ContextBar>
+              <RemovableSummary
+                label={t("shell.app.clearSearch")}
+                value={query}
+                onClear={() => changeQuery("")}
+              />
+            </ContextBar>
           )}
           <ErrorNotice error={work.error ?? workspace.error} background={!!work.data} />
         </>
@@ -218,6 +186,27 @@ export function MyWork() {
           )
         }
       />
+      <Sheet
+        title={t("ticket.filter.filters")}
+        open={filtering}
+        onClose={() => setFiltering(false)}
+      >
+        <Field
+          variant="search"
+          label={t("native.tickets.searchPlaceholder")}
+          value={query}
+          onChangeText={changeQuery}
+        />
+        <Choice
+          label={t("ticket.display.groupBy")}
+          value={byProject ? "project" : "due"}
+          options={[
+            { value: "due", label: t("ticket.display.dueDate") },
+            { value: "project", label: t("ticket.project.label") },
+          ]}
+          onChange={(value) => setByProject(value === "project")}
+        />
+      </Sheet>
     </Screen>
   );
 }
@@ -298,7 +287,6 @@ export function Search() {
       scrollInsets
       header={
         <>
-          <WorkspaceScope />
           <ErrorNotice error={results.error} background={!!results.data} />
         </>
       }
@@ -309,7 +297,7 @@ export function Search() {
         ListHeaderComponent={
           !q && suggestions.length > 0 ? (
             <View style={{ paddingTop: 12 }}>
-              <View style={{ paddingHorizontal: 20 }}>
+              <View style={{ paddingHorizontal: 16 }}>
                 <Heading compact>
                   {t(recent.length ? "native.navigation.recentProjects" : "shell.page.projects")}
                 </Heading>
@@ -318,9 +306,6 @@ export function Search() {
                 <ProjectRow
                   key={project.id}
                   project={project}
-                  picker={false}
-                  compact
-                  selected={false}
                   onPress={() => selectProject(project.id)}
                 />
               ))}

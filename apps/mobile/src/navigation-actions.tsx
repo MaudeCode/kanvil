@@ -4,8 +4,8 @@ import type {
   NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
 import { Button, type ColorValue } from "react-native";
-import { useCallback } from "react";
-import { useWorkspace } from "./data.tsx";
+import { useCallback, useMemo } from "react";
+import { useAllProjects, useWorkspace } from "./data.tsx";
 import { useProjectNavigation } from "./navigation.ts";
 import { t } from "@kanvil/contracts/i18n";
 
@@ -40,10 +40,7 @@ export function createHeaderAction(
   onPress: () => void,
   icon: NativeStackHeaderItemButton["icon"],
   disabled = false,
-  policy: Pick<
-    NativeStackHeaderItemButton,
-    "visibilityPriority" | "identifier" | "variant" | "sharesBackground"
-  > = {},
+  policy: Pick<NativeStackHeaderItemButton, "identifier" | "variant" | "sharesBackground"> = {},
 ): NativeStackHeaderItemButton {
   return {
     type: "button",
@@ -65,10 +62,7 @@ export function sidebarHeaderItem(onPress: () => void) {
     onPress,
     { type: "sfSymbol", name: "sidebar.left" },
     false,
-    {
-      identifier: "sidebar-toggle",
-      visibilityPriority: "high",
-    },
+    { identifier: "sidebar-toggle" },
   );
 }
 
@@ -79,12 +73,13 @@ export function paneNavigationOptions(
   return { headerMinimizationEnabled: minimize, gestureEnabled: allowBack };
 }
 
-// Menus need their own semantic symbol; UIKit reserves ellipsis for system overflow.
+// Every rail item is high priority: UIKit then never moves one into an overflow of its own, so a
+// screen shows the same rail each time and the tab bar is what gives way on an open iPhone Duo.
 export function createHeaderMenu(
   title: string,
   icon: NonNullable<NativeStackHeaderItemMenu["icon"]>,
   items: NativeStackHeaderItemMenu["menu"]["items"],
-  policy: Pick<NativeStackHeaderItemMenu, "visibilityPriority" | "identifier" | "badge"> = {},
+  policy: Pick<NativeStackHeaderItemMenu, "identifier" | "badge"> = {},
 ): NativeStackHeaderItemMenu {
   return {
     type: "menu",
@@ -94,13 +89,28 @@ export function createHeaderMenu(
     icon,
     menu: { items },
     sharesBackground: true,
-    visibilityPriority: "low",
+    visibilityPriority: "high",
     ...policy,
   };
 }
 
+// A screen's remaining actions sit behind one ellipsis, the last item of its rail.
+export function moreHeaderMenu(
+  title: string,
+  items: NativeStackHeaderItemMenu["menu"]["items"],
+  identifier: string,
+  // Beside a list's own ellipsis, a split ticket's menu takes the ticket symbol.
+  symbol: "ellipsis" | "ticket" = "ellipsis",
+) {
+  return createHeaderMenu(title, { type: "sfSymbol", name: symbol }, items, { identifier });
+}
+
 // Route placeholders and loaded ticket panes use the same native item identities.
-export function ticketHeaderItems(edit: HeaderAction | undefined, more?: HeaderAction) {
+export function ticketHeaderItems(
+  edit: HeaderAction | undefined,
+  more: NativeStackHeaderItemMenu["menu"]["items"],
+  split = false,
+) {
   return [
     ...(edit
       ? [
@@ -113,67 +123,146 @@ export function ticketHeaderItems(edit: HeaderAction | undefined, more?: HeaderA
           ),
         ]
       : []),
-    ...(more
-      ? [
-          createHeaderAction(
-            more.title,
-            more.onPress,
-            { type: "sfSymbol", name: "ticket" },
-            more.disabled,
-            { identifier: "ticket-actions", visibilityPriority: "low", sharesBackground: true },
-          ),
-        ]
-      : []),
+    moreHeaderMenu(
+      t("ticket.selection.more"),
+      more,
+      "ticket-actions",
+      split ? "ticket" : "ellipsis",
+    ),
   ];
 }
 
-// All browsing headers share the same picker, including headers that replace Back for a Split.
-export function projectHeaderItems(
-  showPicker: () => void,
-  title: string,
-  back?: HeaderAction,
-  projectName?: string,
-  workspaceName?: string,
-) {
-  const scope = workspaceName
-    ? projectName
-      ? t("native.labelValue", { label: workspaceName, value: projectName })
-      : workspaceName
-    : projectName;
-  const picker = createHeaderAction(
-    scope ? t("native.navigation.projectButton", { project: scope }) : title,
-    showPicker,
-    scope ? undefined : { type: "sfSymbol", name: "square.stack.3d.up" },
-    false,
-    { identifier: "switch-project", visibilityPriority: "high", sharesBackground: false },
-  );
-  if (scope) picker.accessibilityLabel = t("native.labelValue", { label: title, value: scope });
-  return [
-    ...(back
-      ? [
-          createHeaderAction(back.title, back.onPress, {
-            type: "sfSymbol",
-            name: "chevron.backward",
-          }),
-        ]
-      : []),
-    picker,
-  ];
+// Every list narrows through this one control: its popup holds the search and the pickers, and
+// the badge counts what is narrowing the list.
+export function filterHeaderItem(onPress: () => void, active = 0): NativeStackHeaderItemButton {
+  return {
+    ...createHeaderAction(
+      t("ticket.filter.filters"),
+      onPress,
+      { type: "sfSymbol", name: "line.3.horizontal.decrease" },
+      false,
+      { identifier: "list-filter" },
+    ),
+    ...(active ? { badge: { value: active } } : {}),
+  };
 }
 
-// Bind workspace scope once for every browsing header, including pane-specific overrides.
-export function useProjectHeaderItems() {
-  const { active } = useWorkspace();
-  const { showPicker } = useProjectNavigation();
+// A tab's first screen switches workspace from one menu. Only Projects, which lists what a
+// workspace holds, also manages it and so shows the menu when there is a single workspace.
+export function useWorkspaceHeaderItems(manage: boolean) {
+  const { active, workspaces } = useWorkspace();
+  const { selectWorkspace, workspaceSettings, createWorkspace } = useProjectNavigation();
   return useCallback(
-    (back?: HeaderAction, projectName?: string) =>
-      projectHeaderItems(
-        showPicker,
+    () =>
+      !manage && workspaces.length < 2
+        ? []
+        : [
+            createHeaderMenu(
+              t("shell.workspace.switch"),
+              { type: "sfSymbol", name: "building.2" },
+              [
+                {
+                  type: "submenu",
+                  label: "",
+                  inline: true,
+                  items: workspaces.map((space) => ({
+                    type: "action" as const,
+                    label: space.name,
+                    state: space.id === active?.id ? ("on" as const) : ("off" as const),
+                    onPress: () => selectWorkspace(space.id),
+                  })),
+                },
+                ...(manage
+                  ? [
+                      ...(active
+                        ? [
+                            {
+                              type: "action" as const,
+                              label: t("shell.workspace.settings"),
+                              icon: { type: "sfSymbol" as const, name: "gearshape" as const },
+                              onPress: () => workspaceSettings(active.id),
+                            },
+                          ]
+                        : []),
+                      {
+                        type: "action" as const,
+                        label: t("shell.workspace.new"),
+                        icon: { type: "sfSymbol" as const, name: "plus" as const },
+                        onPress: createWorkspace,
+                      },
+                    ]
+                  : []),
+              ],
+              { identifier: "workspace" },
+            ),
+          ],
+    [manage, workspaces, active, selectWorkspace, workspaceSettings, createWorkspace],
+  );
+}
+
+// The project tab stays on one project. This menu is the way to another: the workspace's
+// projects, the full list, and the other workspaces.
+export function useProjectSwitchItems() {
+  const { active, workspaces } = useWorkspace(),
+    all = useAllProjects().data;
+  const { currentProjectId, selectProject, selectWorkspace, showProjects } = useProjectNavigation();
+  const projects = useMemo(
+    () =>
+      (all ?? [])
+        .filter((project) => project.workspaceId === active?.id && !project.archivedAt)
+        .slice(0, 12),
+    [all, active?.id],
+  );
+  return useCallback(
+    () => [
+      createHeaderMenu(
         t("native.navigation.switchProject"),
-        back,
-        projectName,
-        active?.name,
+        { type: "sfSymbol", name: "square.stack.3d.up" },
+        [
+          {
+            type: "submenu",
+            label: "",
+            inline: true,
+            items: projects.map((project) => ({
+              type: "action" as const,
+              label: project.name,
+              state: project.id === currentProjectId ? ("on" as const) : ("off" as const),
+              onPress: () => selectProject(project.id),
+            })),
+          },
+          {
+            type: "action",
+            label: t("shell.page.projects"),
+            icon: { type: "sfSymbol", name: "folder" },
+            onPress: showProjects,
+          },
+          ...(workspaces.length > 1
+            ? [
+                {
+                  type: "submenu" as const,
+                  label: t("shell.workspace.switch"),
+                  icon: { type: "sfSymbol" as const, name: "building.2" as const },
+                  items: workspaces.map((space) => ({
+                    type: "action" as const,
+                    label: space.name,
+                    state: space.id === active?.id ? ("on" as const) : ("off" as const),
+                    onPress: () => selectWorkspace(space.id),
+                  })),
+                },
+              ]
+            : []),
+        ],
+        { identifier: "project-switch" },
       ),
-    [showPicker, active?.name],
+    ],
+    [
+      projects,
+      workspaces,
+      active?.id,
+      currentProjectId,
+      selectProject,
+      selectWorkspace,
+      showProjects,
+    ],
   );
 }

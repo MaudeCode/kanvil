@@ -163,13 +163,32 @@ export function propertyDescription(
   });
 }
 
+// The color a status draws in: its state's catalog color, else its category's.
+export function useStatusTone(projectId: string, status: Ticket["status"], stateId: string | null) {
+  const color = useNativePalette(),
+    mode = useColorScheme() === "dark" ? "dark" : "light";
+  const catalog = useTicketCatalog(projectId, stateId);
+  return nativeStatusColor(
+    status,
+    catalog.states?.find((entry) => entry.id === stateId)?.color,
+    mode,
+    color,
+  );
+}
+
 // Read-only sibling of TicketProperties. Every native ticket value shares its symbol and wording.
 export function PropertyValue({
   projectId,
   stateId,
   iconOnly = false,
+  pill = false,
   ...props
-}: Property & { projectId: string; stateId?: string | null; iconOnly?: boolean }) {
+}: Property & {
+  projectId: string;
+  stateId?: string | null;
+  iconOnly?: boolean;
+  pill?: boolean;
+}) {
   const color = useNativePalette(),
     mode = useColorScheme() === "dark" ? "dark" : "light";
   const catalog = useTicketCatalog(
@@ -241,7 +260,7 @@ export function PropertyValue({
         gap: 5,
         flexShrink: 1,
         minWidth: 0,
-        ...(!iconOnly && props.property === "status"
+        ...(!iconOnly && (pill || props.property === "status")
           ? {
               backgroundColor: tintedSurface(color.surface, color.foreground, tone),
               paddingHorizontal: 7,
@@ -255,7 +274,7 @@ export function PropertyValue({
       {!iconOnly && (
         <Text
           style={{
-            color: props.property === "status" ? color.foreground : tone,
+            color: pill || props.property === "status" ? color.foreground : tone,
             fontSize: 13,
             lineHeight: 18,
             flexShrink: 1,
@@ -293,14 +312,12 @@ export function TicketTag({
   color: labelColor = "gray",
   kind = "label",
   indicatorOnly = false,
-  plain = false,
   onLayout,
 }: {
   tag: string;
   color?: LabelColor;
   kind?: "label" | "scope";
   indicatorOnly?: boolean;
-  plain?: boolean;
   onLayout?: ComponentProps<typeof View>["onLayout"];
 }) {
   const color = useNativePalette(),
@@ -325,13 +342,13 @@ export function TicketTag({
         flexDirection: "row",
         alignItems: "center",
         gap: 5,
-        paddingHorizontal: plain ? 0 : 7,
-        paddingVertical: plain ? 0 : 2,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
         borderRadius: 5,
-        borderWidth: !plain && kind === "scope" ? 0.5 : 0,
+        borderWidth: kind === "scope" ? 0.5 : 0,
         borderColor: color.line,
         backgroundColor:
-          !plain && kind === "label"
+          kind === "label"
             ? tintedSurface(
                 color.surface,
                 color.foreground,
@@ -355,7 +372,7 @@ export function TicketTag({
       {kind === "scope" && <TicketGlyph name="hash" color={color.muted} size={11} />}
       <Text
         style={{
-          color: plain ? color.muted : color.foreground,
+          color: color.foreground,
           fontSize: 12,
           lineHeight: 18,
           flexShrink: 1,
