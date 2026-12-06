@@ -222,8 +222,12 @@ export const families: readonly Family[] = [
     layer: "unit",
     boundaries: ["process"],
     property:
-      "Runs the npm publisher against a stand-in npm and the CLI dispatcher as processes, proving actual command dispatch and exit codes.",
-    cases: { "scripts/publish-npm.test.ts": 1, "scripts/kanvil.test.ts": 1 },
+      "Runs the npm publisher, CLI dispatcher, and TestFlight shell steps with test-owned command fixtures to prove actual command dispatch and exit codes.",
+    cases: {
+      "scripts/publish-npm.test.ts": 1,
+      "scripts/kanvil.test.ts": 1,
+      "scripts/testflight.test.ts": 7,
+    },
   },
   {
     name: "RabbitMQ wakeups",
