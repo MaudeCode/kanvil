@@ -98,11 +98,13 @@ function findOperation({
   };
 }
 
-const reply = async (name: string, work: () => unknown): Promise<CallToolResult> => {
+// The text block repeats the result for clients that read only `content` (MCP 2025-06-18).
+const reply = async (work: () => unknown): Promise<CallToolResult> => {
   try {
+    const result = await work();
     return {
-      content: [{ type: "text", text: `${name} completed.` }],
-      structuredContent: { result: await work() },
+      content: [{ type: "text", text: JSON.stringify({ result }) }],
+      structuredContent: { result },
     };
   } catch (error) {
     return {
@@ -136,7 +138,7 @@ export function createMcp(
     };
     // Separate tools, so a client permission rule can allow reads without allowing deletes.
     const runner = (write: boolean) => (args: { name: string; input: Record<string, unknown> }) =>
-      reply(args.name, () => {
+      reply(() => {
         const name = known(args.name);
         if ((operations[name].method !== "GET") !== write)
           throw new ApiError(
@@ -167,7 +169,7 @@ export function createMcp(
                 openWorldHint: false,
               },
             },
-            (input: Record<string, unknown>) => reply(name, () => execute(name, input)),
+            (input: Record<string, unknown>) => reply(() => execute(name, input)),
           );
         }
         server.registerTool(
@@ -181,7 +183,7 @@ export function createMcp(
             },
             annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
           },
-          (input) => reply("find_operation", () => findOperation(input)),
+          (input) => reply(() => findOperation(input)),
         );
         server.registerTool(
           "read_operation",

@@ -24,6 +24,11 @@ const writeLimit = 2;
 
 const resultOf = (response: Awaited<ReturnType<Client["callTool"]>>) => {
   expect(response.isError, JSON.stringify(response.content)).toBeFalsy();
+  // Clients that read only `content` get the same result as `structuredContent`.
+  const content = z.array(z.object({ type: z.literal("text"), text: z.string() }));
+  const [text] = content.length(1).parse(response.content);
+  expect(text!.text).not.toMatch(/completed\.$/);
+  expect(JSON.parse(text!.text)).toEqual(response.structuredContent);
   return z.object({ result: z.unknown() }).parse(response.structuredContent).result;
 };
 const errorOf = (response: Awaited<ReturnType<Client["callTool"]>>) => {
