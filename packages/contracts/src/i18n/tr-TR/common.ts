@@ -309,6 +309,10 @@ export default {
       idempotency_conflict: "Bu istek başka bir değişiklik için zaten kullanıldı.",
       duplicate_repository: "Bu çalışma alanındaki başka bir proje bu depoyu zaten bağlıyor.",
       project_archived: "Değiştirmeden önce arşivlenmiş projeyi geri yükleyin.",
+      epic_spans_workspaces_one:
+        "Başka bir çalışma alanından {{count, number}} talep bu epiğe ait. Önce onu epikten çıkarın.",
+      epic_spans_workspaces_other:
+        "Başka çalışma alanlarından {{count, number}} talep bu epiğe ait. Önce onları epikten çıkarın.",
       rate_limited: "Kısa sürede çok fazla değişiklik. Bekleyip yeniden deneyin.",
       snapshot_required: "Canlı akış geride kaldı. Devam etmek için yeniden yükleyin.",
       request_failed: "İstek tamamlanamadı",

@@ -282,6 +282,8 @@ export default {
       idempotency_conflict: "이 요청은 이미 다른 변경에 사용되었습니다.",
       duplicate_repository: "이 워크스페이스의 다른 프로젝트가 이미 이 저장소를 연결했습니다.",
       project_archived: "변경하기 전에 보관된 프로젝트를 복원하세요.",
+      epic_spans_workspaces_other:
+        "다른 워크스페이스의 티켓 {{count, number}}개가 이 에픽에 속해 있습니다. 먼저 에픽에서 제거하세요.",
       rate_limited: "짧은 시간에 변경이 너무 많습니다. 잠시 후 다시 시도하세요.",
       snapshot_required: "실시간 피드가 뒤처졌습니다. 계속하려면 새로고침하세요.",
       request_failed: "요청을 완료할 수 없습니다",

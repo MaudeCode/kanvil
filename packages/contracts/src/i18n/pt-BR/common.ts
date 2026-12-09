@@ -309,6 +309,12 @@ export default {
       idempotency_conflict: "Esta solicitação já foi usada para outra alteração.",
       duplicate_repository: "Outro projeto deste espaço de trabalho já vincula este repositório.",
       project_archived: "Restaure o projeto arquivado antes de alterá-lo.",
+      epic_spans_workspaces_one:
+        "{{count, number}} ticket de outro espaço de trabalho pertence a este épico. Remova-o do épico primeiro.",
+      epic_spans_workspaces_many:
+        "{{count, number}} tickets de outros espaços de trabalho pertencem a este épico. Remova-os do épico primeiro.",
+      epic_spans_workspaces_other:
+        "{{count, number}} tickets de outros espaços de trabalho pertencem a este épico. Remova-os do épico primeiro.",
       rate_limited: "Muitas alterações em pouco tempo. Aguarde e tente novamente.",
       snapshot_required: "O feed ao vivo ficou para trás. Recarregue para continuar.",
       request_failed: "Não foi possível concluir a solicitação",

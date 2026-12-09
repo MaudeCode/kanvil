@@ -164,25 +164,27 @@ const epicLabel = (epic: EpicOption | undefined) =>
     : epic?.title;
 // Every Epic of a project's workspace, archived ones included so a ticket's Epic keeps its title,
 // then those of the caller's other workspaces that allow tickets from them, named with their
-// workspace. Only workspace members read them: a direct project member outside the workspace has none.
+// workspace. Each workspace's Epics need membership of that workspace: a direct project member
+// outside the project's workspace reads only the other workspaces' Epics.
 function useEpics(projectId: string, enabled = true) {
   const workspaceId = useProject(projectId).data?.workspaceId ?? "",
     workspaces = useWorkspaces().data ?? [],
-    readable = !!workspaces.find((workspace) => workspace.id === workspaceId)?.role,
+    member = !!workspaces.find((workspace) => workspace.id === workspaceId)?.role,
     others = workspaces.filter((workspace) => workspace.role && workspace.id !== workspaceId);
-  const own = useWorkspaceEpics(workspaceId, enabled && readable),
+  const own = useWorkspaceEpics(workspaceId, enabled && member),
     foreign = useQueries({
-      queries: others.map((workspace) => workspaceEpics(workspace.id, enabled && readable)),
+      queries: others.map((workspace) => workspaceEpics(workspace.id, enabled && !!workspaceId)),
     });
+  const visiting = others.flatMap((workspace, index) =>
+    (foreign[index]?.data ?? [])
+      .filter((epic) => epic.allowOtherWorkspaces)
+      .map((epic) => ({ ...epic, workspaceName: workspace.name })),
+  );
   const epics: (Output<"list_epics">["items"][number] & { workspaceName?: string })[] = [
     ...(own.data ?? []),
-    ...others.flatMap((workspace, index) =>
-      (foreign[index]?.data ?? [])
-        .filter((epic) => epic.allowOtherWorkspaces)
-        .map((epic) => ({ ...epic, workspaceName: workspace.name })),
-    ),
+    ...visiting,
   ];
-  return { readable, epics };
+  return { readable: member || visiting.length > 0, epics };
 }
 export function useWorkspaceEpics(workspaceId: string, enabled = true) {
   return useQuery(workspaceEpics(workspaceId, enabled));
@@ -489,12 +491,14 @@ export function TicketProperty<P extends PropertyName>({
     </Popover>
   );
 }
-// A ticket's Epic, for those who can read its workspace's Epics.
+// A ticket's Epic, for those who can read its workspace's Epics or another workspace's that allow it.
 export function EpicProperty({
   projectId,
   ...props
 }: Omit<Parameters<typeof TicketProperty<"epic">>[0], "property">) {
-  const { readable, epics } = useEpics(projectId ?? "", !!props.value),
+  // Enabled even without a value: Epics of other workspaces decide whether a direct project member
+  // outside this workspace sees the property at all.
+  const { readable, epics } = useEpics(projectId ?? ""),
     projectWorkspaceId = useProject(projectId ?? "").data?.workspaceId;
   // An Epic of another workspace opens there.
   const workspaceId =

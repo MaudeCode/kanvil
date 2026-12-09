@@ -299,6 +299,8 @@ export default {
       duplicate_repository:
         "このワークスペースの別のプロジェクトがこのリポジトリをすでにリンクしています。",
       project_archived: "変更する前にアーカイブ済みのプロジェクトを復元してください。",
+      epic_spans_workspaces_other:
+        "他のワークスペースのチケット{{count, number}}件がこのエピックに含まれています。先にエピックから外してください。",
       rate_limited: "短時間に変更が多すぎます。しばらく待ってから再試行してください。",
       snapshot_required: "ライブフィードが遅れています。再読み込みして続行してください。",
       request_failed: "リクエストを完了できませんでした",

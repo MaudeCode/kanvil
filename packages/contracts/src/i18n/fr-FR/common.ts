@@ -310,6 +310,12 @@ export default {
       idempotency_conflict: "Cette requête a déjà servi à une autre modification.",
       duplicate_repository: "Un autre projet de cet espace de travail est déjà lié à ce dépôt.",
       project_archived: "Restaurez le projet archivé avant de le modifier.",
+      epic_spans_workspaces_one:
+        "{{count, number}} ticket d’un autre espace de travail appartient à cette épopée. Retirez-le d’abord de l’épopée.",
+      epic_spans_workspaces_many:
+        "{{count, number}} tickets d’autres espaces de travail appartiennent à cette épopée. Retirez-les d’abord de l’épopée.",
+      epic_spans_workspaces_other:
+        "{{count, number}} tickets d’autres espaces de travail appartiennent à cette épopée. Retirez-les d’abord de l’épopée.",
       rate_limited: "Trop de modifications en peu de temps. Patientez et réessayez.",
       snapshot_required: "Le flux en direct a pris du retard. Rechargez pour continuer.",
       request_failed: "La requête n’a pas pu aboutir",

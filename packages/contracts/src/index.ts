@@ -4114,13 +4114,16 @@ export function errorMessage(error: unknown): string {
         .map((issue) => `${issue.path || t("common.error.input")}: ${issue.message}`)
         .join("; ");
   }
-  // The server explains in English; other languages read the code's own wording.
+  // The server explains in English; other languages read the code's own wording, with the count
+  // the error's details carry.
   if (
     error instanceof ApiError &&
     activeLocale() !== defaultLocale &&
     isTranslatedError(error.code)
-  )
-    return t(`common.error.code.${error.code}`);
+  ) {
+    const counted = z.object({ count: z.number() }).safeParse(error.details).data;
+    return t(`common.error.code.${error.code}`, counted ? { count: counted.count } : {});
+  }
   return error instanceof Error
     ? error.message
     : typeof error === "string"
@@ -4141,6 +4144,7 @@ const translatedErrors = [
   "idempotency_conflict",
   "project_archived",
   "duplicate_repository",
+  "epic_spans_workspaces",
   "rate_limited",
   "snapshot_required",
   "request_failed",

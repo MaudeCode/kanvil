@@ -306,6 +306,10 @@ export default {
       idempotency_conflict: "Bu sorğu artıq başqa dəyişiklik üçün istifadə edilib.",
       duplicate_repository: "Bu iş sahəsindəki başqa layihə bu repozitoriyaya bağlıdır.",
       project_archived: "Dəyişməzdən əvvəl arxivləşdirilmiş layihəni bərpa edin.",
+      epic_spans_workspaces_one:
+        "Bu epikə başqa iş sahəsindən {{count, number}} tiket aiddir. Əvvəlcə onu epikdən çıxarın.",
+      epic_spans_workspaces_other:
+        "Bu epikə başqa iş sahələrindən {{count, number}} tiket aiddir. Əvvəlcə onları epikdən çıxarın.",
       rate_limited: "Qısa müddətdə həddən artıq dəyişiklik. Gözləyib yenidən cəhd edin.",
       snapshot_required: "Canlı lent geri qaldı. Davam etmək üçün yenidən yükləyin.",
       request_failed: "Sorğu tamamlana bilmədi",

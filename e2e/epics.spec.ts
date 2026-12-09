@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { projectSchema } from "../packages/contracts/src/index.ts";
-import { signIn } from "./auth.ts";
+import { signIn, useEmailLogin } from "./auth.ts";
 import { choose } from "./controls.ts";
 import { expect, test } from "./test.ts";
 
 test("the composer and detail page set a ticket's Epic and leave archived Epics out of the choices", async ({
   page,
+  browser,
 }) => {
   await signIn(page);
   const project = projectSchema
@@ -107,6 +108,51 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
     page.getByText("1 ticket from another workspace belongs to this Epic.", { exact: false }),
   ).toBeVisible();
   await expect(allow).toBeChecked();
+
+  // A direct writer of the project outside its workspace still adds it to an Epic of their own.
+  const origin = new URL(page.url()).origin,
+    email = "dana@epics.test",
+    password = "Epic guest password 234!";
+  expect(
+    (
+      await page.request.post("/api/auth/admin/create-user", {
+        headers: { Origin: origin },
+        data: { email, password, name: "Dana Guest", role: "user" },
+      })
+    ).ok(),
+  ).toBe(true);
+  await page.request.post(`/api/v1/workspaces/${project.workspaceId}/members`, {
+    data: { email, role: "reader" },
+  });
+  await page.request.post(`/api/v1/projects/${visitor.id}/members`, {
+    data: { email, role: "writer" },
+  });
+  const second = z.object({ id: z.uuid() }).parse(
+    await (
+      await page.request.post(`/api/v1/projects/${visitor.id}/tickets`, {
+        data: { title: "Visit as a guest" },
+      })
+    ).json(),
+  );
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    const dana = await context.newPage();
+    await dana.goto("/login");
+    await useEmailLogin(dana);
+    await dana.getByLabel("Email", { exact: true }).fill(email);
+    await dana.getByLabel("Password", { exact: true }).fill(password);
+    await dana.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(dana.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+    await dana.goto(`/projects/${visitor.id}/tickets/${second.id}`);
+    const property = dana
+      .getByRole("region", { name: "Properties", exact: true })
+      .getByRole("combobox", { name: "Epic", exact: true });
+    await expect(property).toBeVisible();
+    await choose(dana, "Epic", offered);
+    await expect(property).toContainText(offered);
+  } finally {
+    await context.close();
+  }
 });
 
 test("opens and edits a workspace Epic with discussion while member tickets use the ticket preview", async ({

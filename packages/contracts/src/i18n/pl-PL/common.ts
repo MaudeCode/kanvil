@@ -321,6 +321,14 @@ export default {
       duplicate_repository:
         "Inny projekt w tej przestrzeni roboczej ma już połączone to repozytorium.",
       project_archived: "Przywróć zarchiwizowany projekt, zanim go zmienisz.",
+      epic_spans_workspaces_one:
+        "{{count, number}} zgłoszenie z innej przestrzeni roboczej należy do tego epiku. Najpierw usuń je z epiku.",
+      epic_spans_workspaces_few:
+        "{{count, number}} zgłoszenia z innych przestrzeni roboczych należą do tego epiku. Najpierw usuń je z epiku.",
+      epic_spans_workspaces_many:
+        "{{count, number}} zgłoszeń z innych przestrzeni roboczych należy do tego epiku. Najpierw usuń je z epiku.",
+      epic_spans_workspaces_other:
+        "{{count, number}} zgłoszenia z innych przestrzeni roboczych należy do tego epiku. Najpierw usuń je z epiku.",
       rate_limited: "Zbyt wiele zmian w krótkim czasie. Odczekaj i spróbuj ponownie.",
       snapshot_required: "Kanał na żywo jest opóźniony. Odśwież, aby kontynuować.",
       request_failed: "Nie udało się wykonać żądania",

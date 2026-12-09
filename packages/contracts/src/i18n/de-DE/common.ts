@@ -308,6 +308,10 @@ export default {
       duplicate_repository:
         "Ein anderes Projekt in diesem Workspace verknüpft dieses Repository bereits.",
       project_archived: "Stellen Sie das archivierte Projekt wieder her, bevor Sie es ändern.",
+      epic_spans_workspaces_one:
+        "{{count, number}} Ticket aus einem anderen Arbeitsbereich gehört zu diesem Epic. Entfernen Sie es zuerst aus dem Epic.",
+      epic_spans_workspaces_other:
+        "{{count, number}} Tickets aus anderen Arbeitsbereichen gehören zu diesem Epic. Entfernen Sie sie zuerst aus dem Epic.",
       rate_limited: "Zu viele Änderungen in kurzer Zeit. Warten Sie und versuchen Sie es erneut.",
       snapshot_required: "Der Live-Feed ist zurückgefallen. Laden Sie neu, um fortzufahren.",
       request_failed: "Die Anfrage konnte nicht abgeschlossen werden",
