@@ -23,7 +23,7 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
         })
       ).json(),
     );
-  await newEpic("Launch");
+  const launch = await newEpic("Launch");
   await newEpic("Migration");
   const archived = await newEpic("Finished");
   await page.request.patch(`/api/v1/workspaces/${project.workspaceId}/epics/${archived.id}`, {
@@ -56,6 +56,57 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
   await expect(row).toContainText("Migration");
   await choose(page, "Epic", "No epic");
   await expect(row).toContainText("No epic");
+
+  // An Epic that allows other workspaces is offered there under its workspace's name.
+  const home = z
+    .array(z.object({ id: z.uuid(), name: z.string() }))
+    .parse(await (await page.request.get("/api/v1/workspaces")).json())
+    .find((workspace) => workspace.id === project.workspaceId);
+  const away = z.object({ id: z.uuid() }).parse(
+    await (
+      await page.request.post("/api/v1/workspaces", {
+        data: { name: "Away workspace", slug: "away-workspace" },
+      })
+    ).json(),
+  );
+  const visitor = projectSchema.pick({ id: true }).parse(
+    await (
+      await page.request.post("/api/v1/projects", {
+        data: { workspaceId: away.id, key: "AWAY", name: "Away work" },
+      })
+    ).json(),
+  );
+  const guest = z.object({ id: z.uuid() }).parse(
+    await (
+      await page.request.post(`/api/v1/projects/${visitor.id}/tickets`, {
+        data: { title: "Visit the launch" },
+      })
+    ).json(),
+  );
+  const offered = `${home?.name} / Launch`;
+  await page.goto(`/projects/${visitor.id}/tickets/${guest.id}`);
+  await row.click();
+  await expect(page.getByRole("option", { name: offered, exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.goto(`/workspaces/${project.workspaceId}/epics/${launch.id}`);
+  const allow = page.getByRole("switch", {
+    name: "Allow tickets from other workspaces",
+    exact: true,
+  });
+  await expect(allow).not.toBeChecked();
+  await allow.click();
+  await expect(allow).toBeChecked();
+  await page.goto(`/projects/${visitor.id}/tickets/${guest.id}`);
+  await choose(page, "Epic", offered);
+  await expect(row).toContainText("Launch");
+  await page.getByRole("link", { name: "Open epic", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Launch", exact: true })).toBeVisible();
+  // The member keeps the setting on until it leaves.
+  await allow.click();
+  await expect(
+    page.getByText("1 ticket from another workspace belongs to this Epic.", { exact: false }),
+  ).toBeVisible();
+  await expect(allow).toBeChecked();
 });
 
 test("opens and edits a workspace Epic with discussion while member tickets use the ticket preview", async ({

@@ -9,6 +9,8 @@ export default {
     noTickets: "チケットなし",
     progress: "完了 {{closed, number}} / {{total, number}}",
     restricted: "アクセス制限のあるチケット: {{total}}",
+    allowOtherWorkspaces: "他のワークスペースのチケットを許可",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "タイトル",

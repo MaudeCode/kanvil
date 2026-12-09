@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import {
   hasAdminRole,
@@ -162,8 +162,33 @@ async function recordAudience(ctx: Context, event: { id: bigint }, userIds: stri
       .insert(eventAudiences)
       .values(userIds.map((userId) => ({ eventId: event.id, userId })));
 }
-const inEpic = (projectId: string) =>
-  and(eq(tickets.projectId, projectId), isNotNull(tickets.epicId));
+// The project's tickets in an Epic that keeps members to its own workspace.
+const inEpic = (ctx: Context, projectId: string) =>
+  and(
+    eq(tickets.projectId, projectId),
+    inArray(
+      tickets.epicId,
+      ctx.db.select({ id: epics.id }).from(epics).where(eq(epics.allowOtherWorkspaces, false)),
+    ),
+  );
+// Each ticket that leaves its Epic hears it in its own project's feed, without notifying followers.
+async function leaveEpics(ctx: Context, where: SQL | undefined) {
+  const detached = await ctx.db
+    .update(tickets)
+    .set({ epicId: null, version: sql`${tickets.version} + 1`, updatedAt: new Date() })
+    .where(where)
+    .returning({ id: tickets.id, projectId: tickets.projectId, version: tickets.version });
+  await publishMany(
+    ctx,
+    detached.map((ticket) => ({
+      type: "ticket.updated",
+      ticketId: ticket.id,
+      projectId: ticket.projectId,
+      data: { version: ticket.version, changedFields: ["epicId"], epicId: null },
+    })),
+    false,
+  );
+}
 async function transferImpact(ctx: Context, workspaceId: string) {
   const current = project(ctx),
     affected = await projectPeople(ctx, workspaceId);
@@ -222,7 +247,7 @@ async function transferImpact(ctx: Context, workspaceId: string) {
     mergedLabels: [...inherited, ...own].filter((name) => destination.includes(name)).toSorted(),
     subscriptions: follows?.count ?? 0,
     invitations: invited?.count ?? 0,
-    epicTickets: await ctx.db.$count(tickets, inEpic(current.id)),
+    epicTickets: await ctx.db.$count(tickets, inEpic(ctx, current.id)),
   };
 }
 async function projectImpact(ctx: Context, workspaceId?: string): Promise<ProjectImpact> {
@@ -434,22 +459,8 @@ export const lifecycleHandlers: Pick<
       );
     await dropProjectFromInvitations(ctx, current);
     const moved = { ...ctx, project: toProject(row) };
-    // Epics stay in the source workspace, so their tickets here leave them.
-    const detached = await ctx.db
-      .update(tickets)
-      .set({ epicId: null, version: sql`${tickets.version} + 1`, updatedAt: new Date() })
-      .where(inEpic(current.id))
-      .returning({ id: tickets.id, version: tickets.version });
-    await publishMany(
-      moved,
-      detached.map((ticket) => ({
-        type: "ticket.updated",
-        ticketId: ticket.id,
-        data: { version: ticket.version, changedFields: ["epicId"], epicId: null },
-      })),
-      // A side effect of the move, which nobody following a ticket asked to hear about.
-      false,
-    );
+    // Epics stay in the source workspace, so their tickets here leave the ones that keep to it.
+    await leaveEpics(moved, inEpic(ctx, current.id));
     const event = await publish(moved, "project.transferred", null, {
       version: row.version,
       fromWorkspaceId: current.workspaceId,
@@ -490,6 +501,14 @@ export const lifecycleHandlers: Pick<
     for (const inner of scoped) await removeProject(inner);
     await ctx.db.delete(invitations).where(eq(invitations.workspaceId, current.id));
     await ctx.db.delete(workspaceLabels).where(eq(workspaceLabels.workspaceId, current.id));
+    // Tickets of other workspaces leave its Epics; its own went with its projects.
+    await leaveEpics(
+      ctx,
+      inArray(
+        tickets.epicId,
+        ctx.db.select({ id: epics.id }).from(epics).where(eq(epics.workspaceId, current.id)),
+      ),
+    );
     await ctx.db.delete(epics).where(eq(epics.workspaceId, current.id));
     await ctx.db.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, current.id));
     await ctx.db

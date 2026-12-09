@@ -9,6 +9,8 @@ export default {
     noTickets: "Tidak ada tiket",
     progress: "{{closed, number}} / {{total, number}} ditutup",
     restricted: "Tiket terbatas: {{total}}",
+    allowOtherWorkspaces: "Izinkan tiket dari ruang kerja lain",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Judul",

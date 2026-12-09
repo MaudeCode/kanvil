@@ -30,6 +30,7 @@ import {
   SectionHeading,
   reportError,
 } from "./ui.tsx";
+import { Switch } from "@/components/ui/switch";
 
 // TicketDetail owns project workflows and claims. Epics use workspace authorization and reuse
 // its property, Markdown, discussion and ticket-reference components instead of fabricating a ticket.
@@ -178,6 +179,15 @@ export function EpicDetail() {
           disabled={!access.canWrite || update.isPending}
           onChange={(assigneeId) => change({ assigneeId })}
         />
+        <label className="flex items-center gap-2 px-2 text-xs text-muted-foreground">
+          <Switch
+            size="sm"
+            checked={epic.allowOtherWorkspaces}
+            disabled={!access.canWrite || update.isPending}
+            onCheckedChange={(allowOtherWorkspaces) => change({ allowOtherWorkspaces })}
+          />
+          {t("detail.epic.allowOtherWorkspaces")}
+        </label>
         {epic.archived && (
           <span className="text-xs text-muted-foreground">{t("detail.page.archived")}</span>
         )}

@@ -190,7 +190,8 @@ export const workspaceLabels = pgTable(
   },
   (table) => [unique("workspace_label_name").on(table.workspaceId, table.name)],
 );
-// A workspace's group of tickets from any of its projects; a ticket names its one Epic in epic_id.
+// A workspace's group of tickets from any of its projects, or from any workspace when
+// allow_other_workspaces is set; a ticket names its one Epic in epic_id.
 export const epics = pgTable(
   "epics",
   {
@@ -204,6 +205,7 @@ export const epics = pgTable(
     status: text("status").notNull().default("todo"),
     priority: text("priority").notNull().default("none"),
     assigneeId: text("assignee_id").references(() => user.id, { onDelete: "set null" }),
+    allowOtherWorkspaces: boolean("allow_other_workspaces").notNull().default(false),
     archived: boolean("archived").notNull().default(false),
     createdBy: text("created_by")
       .notNull()

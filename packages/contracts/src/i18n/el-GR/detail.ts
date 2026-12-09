@@ -9,6 +9,8 @@ export default {
     noTickets: "Δεν υπάρχουν δελτία",
     progress: "Κλειστά {{closed, number}} / {{total, number}}",
     restricted: "Δελτία με περιορισμένη πρόσβαση: {{total}}",
+    allowOtherWorkspaces: "Να επιτρέπονται δελτία από άλλους χώρους εργασίας",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Τίτλος",

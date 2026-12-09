@@ -11,6 +11,8 @@ export default {
     noTickets: "No tickets",
     progress: "{{closed, number}} / {{total, number}} closed",
     restricted: "Restricted tickets: {{total}}",
+    allowOtherWorkspaces: "Allow tickets from other workspaces",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   // Ticket fields named on the page and in the composer.
   field: {

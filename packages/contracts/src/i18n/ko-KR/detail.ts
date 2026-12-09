@@ -9,6 +9,8 @@ export default {
     noTickets: "티켓 없음",
     progress: "종료 {{closed, number}} / {{total, number}}",
     restricted: "접근이 제한된 티켓: {{total}}",
+    allowOtherWorkspaces: "다른 워크스페이스의 티켓 허용",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "제목",

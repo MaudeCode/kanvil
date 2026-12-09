@@ -9,6 +9,8 @@ export default {
     noTickets: "Talep yok",
     progress: "{{closed, number}} / {{total, number}} kapalı",
     restricted: "Kısıtlı talepler: {{total}}",
+    allowOtherWorkspaces: "Diğer çalışma alanlarından taleplere izin ver",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Başlık",

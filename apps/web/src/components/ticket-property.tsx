@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bug,
   CalendarDays,
@@ -156,18 +156,40 @@ function DifficultyBars({ level, className }: { level: Ticket["difficulty"]; cla
   );
 }
 
-// Every Epic of a project's workspace, archived ones included so a ticket's Epic keeps its title.
-// Only workspace members read them: a direct project member outside the workspace has none.
+type EpicOption = Pick<Epic, "id" | "title" | "archived"> & { workspaceName?: string };
+// An Epic of another workspace leads with its workspace, which a long title would otherwise truncate.
+const epicLabel = (epic: EpicOption | undefined) =>
+  epic?.workspaceName
+    ? t("detail.epic.inWorkspace", { title: epic.title, workspace: epic.workspaceName })
+    : epic?.title;
+// Every Epic of a project's workspace, archived ones included so a ticket's Epic keeps its title,
+// then those of the caller's other workspaces that allow tickets from them, named with their
+// workspace. Only workspace members read them: a direct project member outside the workspace has none.
 function useEpics(projectId: string, enabled = true) {
   const workspaceId = useProject(projectId).data?.workspaceId ?? "",
-    workspaces = useWorkspaces().data,
-    readable = !!workspaces?.find((workspace) => workspace.id === workspaceId)?.role;
-  const epics = useWorkspaceEpics(workspaceId, enabled && readable);
-  return { readable, epics: epics.data ?? [] };
+    workspaces = useWorkspaces().data ?? [],
+    readable = !!workspaces.find((workspace) => workspace.id === workspaceId)?.role,
+    others = workspaces.filter((workspace) => workspace.role && workspace.id !== workspaceId);
+  const own = useWorkspaceEpics(workspaceId, enabled && readable),
+    foreign = useQueries({
+      queries: others.map((workspace) => workspaceEpics(workspace.id, enabled && readable)),
+    });
+  const epics: (Output<"list_epics">["items"][number] & { workspaceName?: string })[] = [
+    ...(own.data ?? []),
+    ...others.flatMap((workspace, index) =>
+      (foreign[index]?.data ?? [])
+        .filter((epic) => epic.allowOtherWorkspaces)
+        .map((epic) => ({ ...epic, workspaceName: workspace.name })),
+    ),
+  ];
+  return { readable, epics };
 }
 export function useWorkspaceEpics(workspaceId: string, enabled = true) {
+  return useQuery(workspaceEpics(workspaceId, enabled));
+}
+function workspaceEpics(workspaceId: string, enabled: boolean) {
   const { queryKey } = api.query("list_epics", { workspaceId, archived: "include" });
-  return useQuery({
+  return queryOptions({
     queryKey,
     enabled: enabled && !!workspaceId,
     queryFn: async ({ signal }) => {
@@ -195,7 +217,7 @@ function EpicValue({
   iconOnly: boolean;
 }) {
   const { epics } = useEpics(projectId, !!value),
-    title = epics.find((epic) => epic.id === value)?.title;
+    title = epicLabel(epics.find((epic) => epic.id === value));
   return (
     <span
       className={cn("inline-flex min-w-0 items-center gap-1.5", !value && "text-muted-foreground")}
@@ -301,7 +323,7 @@ const optionsFor: {
   [P in PropertyName]: (
     members: Member[],
     workflow: Output<"list_workflow_states">,
-    epics: Pick<Epic, "id" | "title" | "archived">[],
+    epics: EpicOption[],
   ) => Option<PropertyValues[P]>[];
 } = {
   // A server without workflows offers the categories themselves.
@@ -335,7 +357,7 @@ const optionsFor: {
     { value: null, label: t("ticket.property.noEpic") },
     ...epics
       .filter((epic) => !epic.archived)
-      .map((epic) => ({ value: epic.id, label: epic.title })),
+      .map((epic) => ({ value: epic.id, label: epicLabel(epic) ?? epic.title })),
   ],
 };
 export function usePropertyOptions<P extends PropertyName>(
@@ -472,8 +494,11 @@ export function EpicProperty({
   projectId,
   ...props
 }: Omit<Parameters<typeof TicketProperty<"epic">>[0], "property">) {
-  const { readable } = useEpics(projectId ?? "", false);
-  const workspaceId = useProject(projectId ?? "").data?.workspaceId;
+  const { readable, epics } = useEpics(projectId ?? "", !!props.value),
+    projectWorkspaceId = useProject(projectId ?? "").data?.workspaceId;
+  // An Epic of another workspace opens there.
+  const workspaceId =
+    epics.find((epic) => epic.id === props.value)?.workspaceId ?? projectWorkspaceId;
   if (!readable) return null;
   return (
     <div className="flex min-w-0 items-center gap-1">

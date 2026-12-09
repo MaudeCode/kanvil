@@ -9,6 +9,8 @@ export default {
     noTickets: "Geen tickets",
     progress: "{{closed, number}} / {{total, number}} gesloten",
     restricted: "Afgeschermde tickets: {{total}}",
+    allowOtherWorkspaces: "Tickets uit andere werkruimtes toestaan",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Titel",

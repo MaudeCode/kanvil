@@ -9,6 +9,8 @@ export default {
     noTickets: "Нет тикетов",
     progress: "Закрыто: {{closed, number}} / {{total, number}}",
     restricted: "Тикеты с ограниченным доступом: {{total}}",
+    allowOtherWorkspaces: "Разрешить тикеты из других рабочих пространств",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Название",

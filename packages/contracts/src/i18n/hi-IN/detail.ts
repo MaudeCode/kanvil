@@ -9,6 +9,8 @@ export default {
     noTickets: "कोई टिकट नहीं",
     progress: "बंद {{closed, number}} / {{total, number}}",
     restricted: "प्रतिबंधित टिकट: {{total}}",
+    allowOtherWorkspaces: "दूसरे वर्कस्पेस के टिकट की अनुमति दें",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "शीर्षक",
