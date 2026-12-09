@@ -9,6 +9,8 @@ export default {
     noTickets: "没有工单",
     progress: "已关闭 {{closed, number}} / {{total, number}}",
     restricted: "受限工单：{{total}}",
+    allowOtherWorkspaces: "允许来自其他工作区的工单",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "标题",

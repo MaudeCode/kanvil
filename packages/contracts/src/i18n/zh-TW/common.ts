@@ -281,6 +281,8 @@ export default {
       idempotency_conflict: "此要求已用於另一項變更。",
       duplicate_repository: "此工作區的另一個專案已連結此存放庫。",
       project_archived: "請先還原已封存的專案再進行變更。",
+      epic_spans_workspaces_other:
+        "來自其他工作區的 {{count, number}} 張工單屬於此史詩。請先將其從史詩中移除。",
       rate_limited: "短時間內變更過多。請稍候再試。",
       snapshot_required: "即時動態已落後。請重新載入以繼續。",
       request_failed: "無法完成要求",

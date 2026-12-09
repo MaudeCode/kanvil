@@ -11,6 +11,8 @@ export default {
     noTickets: "Brak zgłoszeń",
     progress: "{{closed, number}} / {{total, number}} zamkniętych",
     restricted: "Zgłoszenia z ograniczonym dostępem: {{total}}",
+    allowOtherWorkspaces: "Zezwalaj na zgłoszenia z innych przestrzeni roboczych",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   // Ticket fields named on the page and in the composer.
   field: {

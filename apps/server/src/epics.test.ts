@@ -505,6 +505,129 @@ describe("Epics", () => {
     ).rejects.toMatchObject({ status: 403, code: "forbidden" });
   });
 
+  it("adds tickets from other workspaces only to an Epic that allows them, for its workspace's members", async () => {
+    const home = await newWorkspace(),
+      away = await newWorkspace(),
+      shared = await newProject(away),
+      hidden = await newProject(away, "private"),
+      epic = await newEpic(home);
+    expect(epic.allowOtherWorkspaces).toBe(false);
+    const notFound = { status: 404, code: "not_found" };
+    const join = (actor: Actor, ticket: { id: string; projectId: string; version: number }) =>
+      execute(
+        "update_ticket",
+        {
+          projectId: ticket.projectId,
+          ticketId: ticket.id,
+          expectedVersion: ticket.version,
+          changes: { epicId: epic.id },
+        },
+        actor,
+      );
+    const joined = await newTicket(shared.id),
+      later = await newTicket(shared.id);
+    await expect(join(owner, joined)).rejects.toMatchObject(notFound);
+    await expect(newTicket(shared.id, epic.id)).rejects.toMatchObject(notFound);
+    const open = await execute(
+      "update_epic",
+      {
+        workspaceId: home.id,
+        epicId: epic.id,
+        expectedVersion: epic.version,
+        allowOtherWorkspaces: true,
+      },
+      owner,
+    );
+    expect(open).toMatchObject({ allowOtherWorkspaces: true, version: epic.version + 1 });
+    expect((await join(owner, joined)).epicId).toBe(epic.id);
+    const born = await newTicket(shared.id, epic.id),
+      secret = await newTicket(hidden.id, epic.id, { title: "Secret title" });
+    // A writer of the ticket's project outside the Epic's workspace cannot see the Epic.
+    await execute(
+      "set_workspace_member",
+      { workspaceId: away.id, email: colleagueEmail, role: "writer" },
+      owner,
+    );
+    await expect(join(colleague, later)).rejects.toMatchObject(notFound);
+    // Nor can a credential bound to the ticket's project.
+    const bound = await application.domain.actor(owner.id, {
+      ownerId: "bound",
+      scopes: ["write"],
+      projectIds: [shared.id],
+    });
+    await expect(join(bound, later)).rejects.toMatchObject(notFound);
+    // Membership of the Epic's workspace with write on the ticket is enough.
+    await execute(
+      "set_workspace_member",
+      { workspaceId: home.id, email: colleagueEmail, role: "reader" },
+      owner,
+    );
+    expect((await join(colleague, later)).epicId).toBe(epic.id);
+    // Reads cover every workspace, and members of projects the caller cannot read stay unnamed.
+    const scope = { workspaceId: home.id, epicId: epic.id };
+    const seen = await execute("list_epic_tickets", scope, colleague);
+    expect(seen.items.map((row) => row.id).toSorted()).toEqual(
+      [joined.id, born.id, later.id].toSorted(),
+    );
+    expect(seen).toMatchObject({ total: 3, restrictedCount: 1 });
+    expect(JSON.stringify(seen)).not.toContain("Secret title");
+    expect(await execute("get_epic", scope, colleague)).toMatchObject({ openTickets: 3 });
+    expect(
+      (await execute("list_epics", { workspaceId: home.id }, owner)).items.find(
+        (row) => row.id === epic.id,
+      ),
+    ).toMatchObject({ openTickets: 4 });
+    expect(await execute("list_epic_tickets", scope, owner)).toMatchObject({
+      total: 4,
+      restrictedCount: 0,
+    });
+    expect(secret.epicId).toBe(epic.id);
+  });
+
+  it("refuses to stop allowing other workspaces while their tickets remain members", async () => {
+    const home = await newWorkspace(),
+      local = await newProject(home),
+      away = await newProject(await newWorkspace()),
+      epic = await execute(
+        "create_epic",
+        { workspaceId: home.id, title: "Open", allowOtherWorkspaces: true },
+        owner,
+      );
+    expect(epic.allowOtherWorkspaces).toBe(true);
+    await newTicket(local.id, epic.id);
+    const visitors = [await newTicket(away.id, epic.id), await newTicket(away.id, epic.id)];
+    const close = (expectedVersion: number) =>
+      execute(
+        "update_epic",
+        { workspaceId: home.id, epicId: epic.id, expectedVersion, allowOtherWorkspaces: false },
+        owner,
+      );
+    await expect(close(epic.version)).rejects.toMatchObject({
+      status: 409,
+      code: "epic_spans_workspaces",
+      details: { count: 2 },
+      message: expect.stringContaining("2 tickets"),
+    });
+    expect(
+      await execute("get_epic", { workspaceId: home.id, epicId: epic.id }, owner),
+    ).toMatchObject({ allowOtherWorkspaces: true, version: epic.version });
+    for (const visitor of visitors)
+      await execute(
+        "update_ticket",
+        {
+          projectId: away.id,
+          ticketId: visitor.id,
+          expectedVersion: visitor.version,
+          changes: { epicId: null },
+        },
+        owner,
+      );
+    expect(await close(epic.version)).toMatchObject({
+      allowOtherWorkspaces: false,
+      version: epic.version + 1,
+    });
+  });
+
   it("keeps an archived Epic's members and refuses new ones", async () => {
     const workspace = await newWorkspace(),
       project = await newProject(workspace),
@@ -653,9 +776,15 @@ describe("Epics", () => {
       destination = await newWorkspace(),
       project = await newProject(workspace),
       neighbor = await newProject(workspace),
-      epic = await newEpic(workspace);
+      epic = await newEpic(workspace),
+      open = await execute(
+        "create_epic",
+        { workspaceId: workspace.id, title: "Open", allowOtherWorkspaces: true },
+        owner,
+      );
     const staying = await newTicket(project.id, epic.id),
-      outside = await newTicket(project.id);
+      outside = await newTicket(project.id),
+      keeping = await newTicket(project.id, open.id);
     const copy = await execute(
       "duplicate_ticket",
       { projectId: project.id, ticketId: staying.id },
@@ -692,11 +821,17 @@ describe("Epics", () => {
       owner,
     );
     expect(after.ticket).toMatchObject({ epicId: null, version: staying.version + 1 });
-    // A ticket that held no Epic is not touched.
+    // A ticket that held no Epic, or one that allows other workspaces, is not touched.
+    for (const untouched of [outside, keeping])
+      expect(
+        (await execute("get_ticket", { projectId: project.id, ticketId: untouched.id }, owner))
+          .ticket,
+      ).toMatchObject({ epicId: untouched.epicId, version: untouched.version });
     expect(
-      (await execute("get_ticket", { projectId: project.id, ticketId: outside.id }, owner)).ticket
-        .version,
-    ).toBe(outside.version);
+      (
+        await execute("list_epic_tickets", { workspaceId: workspace.id, epicId: open.id }, owner)
+      ).items.map((row) => row.id),
+    ).toEqual([keeping.id]);
     expect((await events(project.id, "ticket.updated")).at(-1)).toMatchObject({
       data: { changedFields: ["epicId"], epicId: null },
     });
@@ -712,7 +847,13 @@ describe("Epics", () => {
     const workspace = await newWorkspace(),
       project = await newProject(workspace),
       epic = await newEpic(workspace),
-      other = await newEpic(workspace, "Other");
+      other = await execute(
+        "create_epic",
+        { workspaceId: workspace.id, title: "Other", allowOtherWorkspaces: true },
+        owner,
+      ),
+      away = await newProject(await newWorkspace()),
+      visitor = await newTicket(away.id, other.id);
     await newTicket(project.id, epic.id);
     await newTicket(project.id, epic.id);
     await newTicket(project.id, other.id);
@@ -735,6 +876,14 @@ describe("Epics", () => {
       [workspace.id],
     );
     expect(rows).toEqual([]);
+    // A member from another workspace leaves the Epic with a version and an event of its own.
+    expect(
+      (await execute("get_ticket", { projectId: away.id, ticketId: visitor.id }, owner)).ticket,
+    ).toMatchObject({ epicId: null, version: visitor.version + 1 });
+    expect((await events(away.id, "ticket.updated")).at(-1)).toMatchObject({
+      ticket_id: visitor.id,
+      data: { changedFields: ["epicId"], epicId: null, version: visitor.version + 1 },
+    });
   });
 
   it("leaves readiness, eligibility, and claims unchanged", async () => {

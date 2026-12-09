@@ -1,0 +1,1 @@
+ALTER TABLE "epics" ADD COLUMN "allow_other_workspaces" boolean DEFAULT false NOT NULL;

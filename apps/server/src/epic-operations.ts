@@ -1,25 +1,28 @@
 import {
   and,
   asc,
+  count,
   eq,
   getTableColumns,
   inArray,
   isNotNull,
   isNull,
+  ne,
   not,
   sql,
   type SQL,
 } from "drizzle-orm";
-import { epics, epicComments, tickets, workspaceMembers } from "./schema.ts";
+import { epics, epicComments, projects, tickets, workspaceMembers } from "./schema.ts";
 import { assertVersion, can, fail, one, workspace, type Context, type Handlers } from "./domain.ts";
 import { accessibleProjectRows } from "./project-access.ts";
 import { labelOrder, openTicket, pageOf, summarize } from "./ticket-operations.ts";
 import { user } from "./auth-schema.ts";
 import { publishWorkspace } from "./workspace-operations.ts";
 
-// Tickets of the projects the caller can read in the context workspace.
+// Tickets of the projects the caller can read in any workspace. An Epic that does not allow other
+// workspaces has members only in its own, since membership and project transfers never break that.
 async function inReadableProjects(ctx: Context) {
-  const readable = await accessibleProjectRows(ctx.db, ctx.actor, workspace(ctx).id);
+  const readable = await accessibleProjectRows(ctx.db, ctx.actor);
   return readable.length
     ? inArray(
         tickets.projectId,
@@ -147,6 +150,7 @@ export const epicHandlers: Pick<
           status: input.status,
           priority: input.priority,
           assigneeId: input.assigneeId,
+          allowOtherWorkspaces: input.allowOtherWorkspaces,
           createdBy: ctx.actor.id,
         })
         .returning(),
@@ -162,6 +166,22 @@ export const epicHandlers: Pick<
     const current = one(await ctx.db.select().from(epics).where(ownEpic(ctx, input.epicId)));
     assertVersion(current, input.expectedVersion, "Epic");
     await validateAssignee(ctx, input.assigneeId);
+    if (input.allowOtherWorkspaces === false && current.allowOtherWorkspaces) {
+      const [outside] = await ctx.db
+        .select({ count: count() })
+        .from(tickets)
+        .innerJoin(projects, eq(projects.id, tickets.projectId))
+        .where(and(eq(tickets.epicId, current.id), ne(projects.workspaceId, current.workspaceId)));
+      if (outside?.count)
+        fail(
+          409,
+          "epic_spans_workspaces",
+          outside.count === 1
+            ? "1 ticket from another workspace belongs to this Epic. Remove it from the Epic first."
+            : `${outside.count} tickets from other workspaces belong to this Epic. Remove them from the Epic first.`,
+          { count: outside.count },
+        );
+    }
     const {
       workspaceId: _workspaceId,
       epicId: _epicId,

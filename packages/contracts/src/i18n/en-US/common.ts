@@ -287,6 +287,10 @@ export default {
       idempotency_conflict: "This request was already used for another change.",
       duplicate_repository: "Another project in this workspace links this repository.",
       project_archived: "Restore the archived project before changing it.",
+      epic_spans_workspaces_one:
+        "{{count, number}} ticket from another workspace belongs to this epic. Remove it from the epic first.",
+      epic_spans_workspaces_other:
+        "{{count, number}} tickets from other workspaces belong to this epic. Remove them from the epic first.",
       rate_limited: "Too many changes in a short time. Wait and retry.",
       snapshot_required: "The live feed fell behind. Reload to continue.",
       request_failed: "The request could not be completed",

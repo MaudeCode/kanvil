@@ -297,6 +297,8 @@ export default {
       idempotency_conflict: "Permintaan ini sudah digunakan untuk perubahan lain.",
       duplicate_repository: "Proyek lain di ruang kerja ini sudah menautkan repositori ini.",
       project_archived: "Pulihkan proyek yang diarsipkan sebelum mengubahnya.",
+      epic_spans_workspaces_other:
+        "{{count, number}} tiket dari ruang kerja lain termasuk dalam epic ini. Keluarkan dulu dari epic.",
       rate_limited: "Terlalu banyak perubahan dalam waktu singkat. Tunggu dan coba lagi.",
       snapshot_required: "Feed langsung tertinggal. Muat ulang untuk melanjutkan.",
       request_failed: "Permintaan tidak dapat diselesaikan",

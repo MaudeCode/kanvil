@@ -9,6 +9,8 @@ export default {
     noTickets: "Không có phiếu",
     progress: "Đã đóng {{closed, number}} / {{total, number}}",
     restricted: "Phiếu bị hạn chế: {{total}}",
+    allowOtherWorkspaces: "Cho phép phiếu từ không gian làm việc khác",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Tiêu đề",

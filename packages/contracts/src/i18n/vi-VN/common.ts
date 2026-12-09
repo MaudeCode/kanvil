@@ -302,6 +302,10 @@ export default {
       duplicate_repository:
         "Một dự án khác trong không gian làm việc này đã liên kết kho lưu trữ này.",
       project_archived: "Khôi phục dự án đã lưu trữ trước khi thay đổi.",
+      epic_spans_workspaces_one:
+        "{{count, number}} phiếu từ không gian làm việc khác thuộc epic này. Hãy gỡ phiếu đó khỏi epic trước.",
+      epic_spans_workspaces_other:
+        "{{count, number}} phiếu từ không gian làm việc khác thuộc epic này. Hãy gỡ các phiếu đó khỏi epic trước.",
       rate_limited: "Quá nhiều thay đổi trong thời gian ngắn. Hãy chờ rồi thử lại.",
       snapshot_required: "Luồng trực tiếp bị chậm. Tải lại để tiếp tục.",
       request_failed: "Không thể hoàn tất yêu cầu",

@@ -9,6 +9,8 @@ export default {
     noTickets: "Немає тікетів",
     progress: "Закрито: {{closed, number}} / {{total, number}}",
     restricted: "Тікети з обмеженим доступом: {{total}}",
+    allowOtherWorkspaces: "Дозволити тікети з інших робочих просторів",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Назва",

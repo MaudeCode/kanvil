@@ -9,6 +9,8 @@ export default {
     noTickets: "Tiket yoxdur",
     progress: "Bağlı: {{closed, number}} / {{total, number}}",
     restricted: "Məhdud girişli tiketlər: {{total}}",
+    allowOtherWorkspaces: "Digər iş sahələrindən tiketlərə icazə ver",
+    inWorkspace: "{{workspace}} / {{title}}",
   },
   field: {
     title: "Başlıq",

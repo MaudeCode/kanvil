@@ -308,6 +308,10 @@ export default {
       idempotency_conflict: "Dit verzoek is al voor een andere wijziging gebruikt.",
       duplicate_repository: "Een ander project in deze workspace koppelt deze repository al.",
       project_archived: "Herstel het gearchiveerde project voordat je het wijzigt.",
+      epic_spans_workspaces_one:
+        "{{count, number}} ticket uit een andere werkruimte hoort bij deze epic. Haal het eerst uit de epic.",
+      epic_spans_workspaces_other:
+        "{{count, number}} tickets uit andere werkruimtes horen bij deze epic. Haal ze eerst uit de epic.",
       rate_limited: "Te veel wijzigingen in korte tijd. Wacht even en probeer het opnieuw.",
       snapshot_required: "De live feed loopt achter. Laad opnieuw om door te gaan.",
       request_failed: "Het verzoek kon niet worden voltooid",

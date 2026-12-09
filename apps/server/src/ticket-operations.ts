@@ -234,8 +234,9 @@ async function registerLabels(ctx: Context, labels: readonly string[] | undefine
       .values(own.map((name) => ({ projectId: project(ctx).id, name })))
       .onConflictDoNothing();
 }
-// An Epic of the project's workspace that the caller can read. Direct project members outside the
-// workspace and project-bound credentials read none, as they cannot read list_epics.
+// An Epic the caller can read, of the project's workspace or of another one when the Epic allows
+// other workspaces. Non-members of the Epic's workspace and project-bound credentials read none,
+// as they cannot read list_epics.
 async function readableEpic(ctx: Context, epicId: string) {
   if (ctx.actor.projectIds) return undefined;
   const [epic] = await ctx.db
@@ -244,7 +245,7 @@ async function readableEpic(ctx: Context, epicId: string) {
     .where(
       and(
         eq(epics.id, epicId),
-        eq(epics.workspaceId, project(ctx).workspaceId),
+        or(eq(epics.workspaceId, project(ctx).workspaceId), eq(epics.allowOtherWorkspaces, true)),
         ctx.actor.admin
           ? undefined
           : exists(

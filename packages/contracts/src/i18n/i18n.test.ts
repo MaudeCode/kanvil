@@ -191,6 +191,16 @@ describe("presentation in another language", () => {
     expect(
       errorMessage(new ApiError(403, "forbidden", "Only the workspace owner can do this")),
     ).toBe(leaves(german).get("common.error.code.forbidden"));
+    // A count in the error's details picks the plural.
+    expect(
+      errorMessage(
+        new ApiError(409, "epic_spans_workspaces", "2 tickets from other workspaces", { count: 2 }),
+      ),
+    ).toBe(
+      leaves(german)
+        .get("common.error.code.epic_spans_workspaces_other")
+        ?.replace("{{count, number}}", "2"),
+    );
     // Unknown codes keep the server's message.
     expect(errorMessage(new ApiError(409, "duplicate_label", "That label exists"))).toBe(
       "That label exists",

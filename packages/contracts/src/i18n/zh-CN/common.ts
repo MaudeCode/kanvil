@@ -281,6 +281,8 @@ export default {
       idempotency_conflict: "此请求已用于另一项更改。",
       duplicate_repository: "此工作区的另一个项目已关联此仓库。",
       project_archived: "请先恢复已归档的项目再进行更改。",
+      epic_spans_workspaces_other:
+        "来自其他工作区的 {{count, number}} 个工单属于此史诗。请先将其从史诗中移除。",
       rate_limited: "短时间内更改过多。请稍后重试。",
       snapshot_required: "实时数据流已落后。请重新加载以继续。",
       request_failed: "无法完成请求",
