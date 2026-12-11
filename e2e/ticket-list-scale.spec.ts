@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import type {
   TestInfo,
   Locator,
@@ -7,9 +8,11 @@ import type {
   Response as BrowserResponse,
 } from "@playwright/test";
 import { z } from "zod";
-import { setLayout, signOut, holdRequests, openSearch } from "./controls.ts";
+import { setLayout, setProperty, signOut, holdRequests, openSearch } from "./controls.ts";
 import { expect, test } from "./test.ts";
 import { signIn } from "./auth.ts";
+
+const benchmark = process.env.KANVIL_SCALE_BENCHMARK === "1";
 
 async function record(testInfo: TestInfo, name: string, value: unknown) {
   const path = testInfo.outputPath(name);
@@ -44,7 +47,7 @@ async function recordKeyboard(testInfo: TestInfo, name: string, page: Page, inpu
       ),
   );
   await record(testInfo, name, {
-    trusted: process.env.KANVIL_SCALE_BENCHMARK === "1",
+    trusted: benchmark,
     inputs,
     supported: await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes("event")),
     durations: await page.evaluate(() =>
@@ -53,7 +56,56 @@ async function recordKeyboard(testInfo: TestInfo, name: string, page: Page, inpu
   });
 }
 
-async function monitor(page: Page) {
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
+
+// Count completed API responses started inside the action window. Exclude the long-lived feed.
+function traffic(page: Page, since = 0) {
+  return page.evaluate((start) => {
+    const totals = { requests: 0, encodedBytes: 0, decodedBytes: 0 };
+    for (const entry of performance.getEntriesByType("resource")) {
+      if (!(entry instanceof PerformanceResourceTiming) || entry.startTime < start) continue;
+      const path = new URL(entry.name).pathname;
+      if (!path.startsWith("/api/v1/") || path === "/api/v1/events") continue;
+      totals.requests++;
+      totals.encodedBytes += entry.encodedBodySize;
+      totals.decodedBytes += entry.decodedBodySize;
+    }
+    return totals;
+  }, since);
+}
+
+async function monitor(page: Page, measure: "load" | "actions" | "lists" = "lists") {
+  if (benchmark)
+    await page.addInitScript((measureLoad) => {
+      performance.setResourceTimingBufferSize(10000);
+      if (!measureLoad) return;
+      // Observe the page itself so automation round trips do not dominate first-row timing.
+      let first = false;
+      const observe = () => {
+        if (document.querySelector(".ticket-board")) return;
+        if (!first)
+          for (const title of Array.from(
+            document.querySelectorAll(".ticket-row a.ticket-title[href]"),
+          )) {
+            const rect = title.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            );
+            if (rect.width && rect.height && title.contains(hit) && !title.closest("[inert]")) {
+              performance.mark("scale-first-row");
+              first = true;
+              break;
+            }
+          }
+        if (first && document.querySelector('[aria-rowcount="10007"]')) {
+          performance.mark("scale-complete");
+          return;
+        }
+        requestAnimationFrame(observe);
+      };
+      requestAnimationFrame(observe);
+    }, measure === "load");
   await page.addInitScript(() => {
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries())
@@ -73,7 +125,11 @@ async function monitor(page: Page) {
   const inFlight = new Map<BrowserRequest, { done: Promise<void>; finish: () => void }>();
   const lists = /\/api\/v1\/(?:projects\/[^/]+\/tickets|my-work)\?/;
   page.on("request", (request) => {
-    if (!lists.test(request.url())) return;
+    // Preview requests from the keyboard walk do not belong to a later layout sample.
+    if (measure === "actions") {
+      const path = new URL(request.url()).pathname;
+      if (!path.startsWith("/api/v1/") || path === "/api/v1/events") return;
+    } else if (!lists.test(request.url())) return;
     let finish: () => void;
     const done = new Promise<void>((resolve) => {
       finish = resolve;
@@ -88,10 +144,7 @@ async function monitor(page: Page) {
   };
   page.on("requestfinished", settled);
   page.on("requestfailed", settled);
-  const cdp =
-    process.env.KANVIL_SCALE_BENCHMARK === "1"
-      ? await page.context().newCDPSession(page)
-      : undefined;
+  const cdp = benchmark ? await page.context().newCDPSession(page) : undefined;
   if (cdp) await cdp.send("Performance.enable");
   return {
     reload: async () => {
@@ -102,12 +155,12 @@ async function monitor(page: Page) {
     },
     sample: async (scenario: string) => {
       // A realtime burst can queue a follow-up refetch after the visible row updates.
-      while (inFlight.size) {
+      do {
         await Promise.all([...inFlight.values()].map(({ done }) => done));
         await page.evaluate(
           () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
         );
-      }
+      } while (inFlight.size);
       await expect
         .poll(
           () =>
@@ -160,7 +213,7 @@ async function monitor(page: Page) {
 // CI exercises every real DOM transition in one browser call; the opt-in timing run uses trusted keys.
 async function walkTickets(page: Page, keys: string[], preview = false) {
   const selector = preview ? '[data-slot="sheet-content"]' : ".ticket-row[data-active=true]";
-  if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
+  if (benchmark) {
     for (const key of keys) {
       await page.keyboard.press("j");
       await expect(page.locator(selector)).toContainText(key);
@@ -240,10 +293,10 @@ test("loads all 10,000 tickets while bounding mounted rows", async ({ page }, te
   };
   page.on("response", capture);
   const crashed = page.waitForEvent("crash").then(() => "crashed");
-  const performanceRun = await monitor(page);
+  const performanceRun = await monitor(page, "load");
   const samples = [];
   const browser = page.context().browser();
-  if (process.env.KANVIL_SCALE_BENCHMARK === "1" && browser)
+  if (benchmark && browser)
     await browser.startTracing(page, {
       path: testInfo.outputPath("performance-trace.json"),
       categories: ["devtools.timeline", "v8.execute", "disabled-by-default-v8.cpu_profiler"],
@@ -275,11 +328,27 @@ test("loads all 10,000 tickets while bounding mounted rows", async ({ page }, te
     "aria-rowcount",
     "10007",
   );
-  for (let i = 0; i < (process.env.KANVIL_SCALE_BENCHMARK === "1" ? 5 : 1); i++) {
+  for (let i = 0; i < (benchmark ? 5 : 1); i++) {
     if (i) await performanceRun.reload();
-    samples.push(await performanceRun.sample(i ? "warm reload" : "initial load"));
+    if (benchmark)
+      await page.waitForFunction(() => performance.getEntriesByName("scale-complete").length > 0);
+    const sample = await performanceRun.sample(i ? "warm reload" : "initial load");
+    samples.push(
+      benchmark
+        ? {
+            ...sample,
+            load: {
+              ...(await page.evaluate(() => ({
+                firstRowMs: performance.getEntriesByName("scale-first-row")[0]?.startTime,
+                completeMs: performance.getEntriesByName("scale-complete")[0]?.startTime,
+              }))),
+              traffic: await traffic(page),
+            },
+          }
+        : sample,
+    );
   }
-  if (process.env.KANVIL_SCALE_BENCHMARK === "1" && browser) await browser.stopTracing();
+  if (benchmark && browser) await browser.stopTracing();
   await record(testInfo, "initial-performance-samples.json", samples);
   const viewportCovered = () =>
     page.locator(".table-scroll").evaluate((owner) => {
@@ -426,7 +495,7 @@ test("loads all 10,000 tickets while bounding mounted rows", async ({ page }, te
     page.locator(".ticket-board .ticket-row").filter({ hasText: "SCALE-7000" }),
   ).toBeAttached();
   expect(await page.locator(".ticket-row").count()).toBeLessThanOrEqual(120);
-  if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
+  if (benchmark) {
     const boardSamples = [];
     for (let i = 0; i < 5; i++) {
       await performanceRun.reload();
@@ -513,7 +582,7 @@ for (const mode of ["planning", "work"] as const) {
     await scrollEnd(page, ".table-scroll", page.locator(".ticket-row").last());
     await expect(page.locator(".ticket-row").last()).toContainText(`${key}-10000`);
     expect(await page.locator(".ticket-row").count()).toBeLessThanOrEqual(120);
-    if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
+    if (benchmark) {
       const samples = [];
       for (let i = 0; i < 5; i++) {
         await performanceRun.reload();
@@ -524,21 +593,18 @@ for (const mode of ["planning", "work"] as const) {
   });
 }
 
-test("reconciles 10,000 tickets through failed pages, middle moves and realtime bursts", async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(120_000);
+async function stressProject(page: Page, key: "STRESS" | "ACTIONS") {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page);
-  const performanceRun = await monitor(page);
+  const performanceRun = await monitor(page, key === "ACTIONS" ? "actions" : "lists");
   const workspace = await (
     await page.request.post("/api/v1/workspaces", {
-      data: { name: "Scale stress", slug: "scale-stress" },
+      data: { name: `Scale ${key}`, slug: `scale-${key.toLowerCase()}` },
     })
   ).json();
   const project = await (
     await page.request.post("/api/v1/projects", {
-      data: { key: "STRESS", name: "Stress fixture", workspaceId: workspace.id },
+      data: { key, name: "Stress fixture", workspaceId: workspace.id },
     })
   ).json();
   const seed = await page.request.post("/_fixtures/ticket-scale", {
@@ -547,6 +613,14 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
   expect(seed.ok()).toBe(true);
   expect(z.object({ ids: z.array(z.string()) }).parse(await seed.json()).ids).toHaveLength(10_000);
   const path = `/api/v1/projects/${project.id}/tickets`;
+  return { workspace, project, path, performanceRun };
+}
+
+test("reconciles 10,000 tickets through failed pages, middle moves and realtime bursts", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const { workspace, project, path, performanceRun } = await stressProject(page, "STRESS");
   let failPage = true;
   await page.route(`**${path}?*`, async (route) => {
     if (failPage && new URL(route.request().url()).searchParams.get("offset") === "100")
@@ -650,7 +724,7 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
   await expect(row(outside.id)).toContainText("Changed outside the render window");
   expect(await mountedList.evaluate((node) => node.isConnected)).toBe(true);
   const bursts = [];
-  for (let i = 0; i < (process.env.KANVIL_SCALE_BENCHMARK === "1" ? 5 : 1); i++) {
+  for (let i = 0; i < (benchmark ? 5 : 1); i++) {
     await page.evaluate(() => {
       performance.clearMeasures("scale-long-task");
       performance.clearResourceTimings();
@@ -661,6 +735,7 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
         await (await page.request.get(`${path}?status=done&sort=number&order=asc&limit=50`)).json(),
       ).items;
     const priority = i % 2 ? "low" : "high";
+    const burstStart = performance.now();
     const response = await page.request.post(`${path}/bulk`, {
       data: {
         tickets: tickets.map((ticket) => ({
@@ -672,7 +747,8 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
     });
     expect(response.ok()).toBe(true);
     await expect(row(outside.id).locator(`[data-priority="${priority}"]`)).toBeVisible();
-    bursts.push(await performanceRun.sample("50-event realtime burst"));
+    const catchUpMs = performance.now() - burstStart;
+    bursts.push({ ...(await performanceRun.sample("50-event realtime burst")), catchUpMs });
   }
   await record(testInfo, "realtime-performance-samples.json", bursts);
   await page.getByRole("button", { name: "Collapse Done tickets", exact: true }).click();
@@ -711,6 +787,66 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
   await expect(page.locator("footer")).toHaveText("10,000 tickets");
   expect(await page.locator(".ticket-row").count()).toBeLessThanOrEqual(120);
 });
+
+if (benchmark) {
+  test("measures per-action traffic, search and concurrent writes", async ({ page }, testInfo) => {
+    test.setTimeout(90_000);
+    const { project, path, performanceRun } = await stressProject(page, "ACTIONS");
+    await page.goto(`/projects/${project.id}?sort=number&order=asc`);
+    await expect(page.locator("footer")).toHaveText("10,000 tickets", { timeout: 60_000 });
+    await performanceRun.sample("before inline edit");
+    const target = page.locator("tr.ticket-row").first();
+    const id = await target.getAttribute("data-id");
+    if (!id) throw new Error("No editable ticket for scale benchmark");
+    const ticket = page.locator(`tr.ticket-row[data-id="${id}"]`);
+    const editStart = await page.evaluate(() => performance.now());
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" && response.url().endsWith(`${path}/${id}`),
+    );
+    await setProperty(ticket, "Priority", "Urgent");
+    expect((await saved).ok()).toBe(true);
+    await expect(ticket.locator("[data-priority=urgent]")).toBeVisible();
+    await performanceRun.sample("inline edit");
+    const edit = await traffic(page, editStart);
+
+    await ticket.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Preview", exact: true }).click();
+    const sheet = page.locator('[data-slot="sheet-content"]');
+    const note = "Scale benchmark reply";
+    await sheet.getByRole("textbox", { name: "Comment", exact: true }).fill(note);
+    await performanceRun.sample("before comment");
+    const commentStart = await page.evaluate(() => performance.now());
+    await sheet.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect(sheet.getByText(note, { exact: true })).toBeVisible();
+    await performanceRun.sample("comment");
+    const comment = await traffic(page, commentStart);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+
+    const search = await openSearch(page, "Search tickets");
+    const key = "ACTIONS-9999";
+    const start = performance.now();
+    await search.fill(key);
+    await expect(page.locator("footer")).toHaveText("1 ticket");
+    await expect(page.locator("tr.ticket-row")).toContainText(key);
+    const searchMs = performance.now() - start;
+    const contention = await page.request.post("/_fixtures/write-contention");
+    expect(contention.ok()).toBe(true);
+    await record(testInfo, "workload.json", {
+      revision: git("rev-parse", "HEAD"),
+      dirty: !!git("status", "--porcelain", "--untracked-files=no"),
+      browser: page.context().browser()?.version(),
+      node: process.version,
+      build: "production",
+      fixture: "mixed-10000",
+      edit,
+      comment,
+      searchMs,
+      ...(await contention.json()),
+    });
+  });
+}
 
 test("settles scale sampling when a response is aborted after headers", async ({ page }) => {
   const performanceRun = await monitor(page);

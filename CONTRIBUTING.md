@@ -119,3 +119,16 @@ TicketList fetches every match on page load and keeps complete selection, order 
 Account query snapshots use coalesced IndexedDB structured-clone writes; preferences and drafts remain in localStorage. Sign-out awaits removal of the snapshot and fences outstanding writes. The previous localStorage snapshot is migrated once on restore. Storage failure leaves live reading available.
 
 `KANVIL_SCALE_BENCHMARK=1 pnpm exec playwright test e2e/ticket-list-scale.spec.ts` records five production-build samples per layout and realtime burst, a Chromium performance trace, trusted-key timings and desktop/mobile screenshots in the Playwright output directory. Run `pnpm build` first. The scale family uses isolated 10,000-ticket fixtures for the project, planning and My work; ordinary CI asserts collection completeness, bounded DOM and interactions through the real DOM handlers in one browser-side loop, rather than timing hundreds of automation round trips. Run `node scripts/verify-ticket-scale.ts <output-directory>` after the opt-in benchmark to enforce the recorded task, heap and keyboard budgets; Event Timing samples include the conservative 16 ms upper bound for faster unreported events.
+
+For comparable scale runs, use the same host, browser version, production build procedure and fixture. Run one benchmark at a time without other heavy workloads. Save each run outside the checkout, since Playwright clears its output directory on startup.
+
+```sh
+pnpm build
+out=$(mktemp -d)
+KANVIL_SCALE_BENCHMARK=1 pnpm exec playwright test e2e/ticket-list-scale.spec.ts --output="$out"
+node scripts/verify-ticket-scale.ts "$out" > "$out/summary.json"
+```
+
+Keep the raw artifacts alongside the summary. Compare the first navigation separately from the four warm reloads. The browser measures from navigation start to the first frame with a hit-testable ticket link and to the full table row count. The fixture also checks all 10,000 ticket IDs. Request counts and encoded and decoded body bytes cover completed v1 API responses started in each load, inline edit or comment window, excluding the long-lived event stream. Compare the same action between runs.
+
+The search interval starts at the scripted input and ends when the one matching ticket is shown. Each realtime interval starts before the 50-ticket bulk request and ends when the observed row reflects the change. Both include browser automation overhead. The test server separately measures concurrent ticket creation in two projects and in one shared project. Each write reports domain execution, the interval from BEGIN through transaction completion, and advisory lock acquisition including the database round trip and dispatch of the next statement. These are elapsed times, not database CPU times. Compare repeated runs using the recorded revision, working tree state, Node and browser versions. The new measurements are diagnostic. The existing local budgets still apply.
