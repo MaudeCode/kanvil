@@ -130,6 +130,10 @@ describe("MCP tool list", () => {
         );
     const annotations = new Map(tools.map((tool) => [tool.name, tool.annotations]));
     expect(annotations.get("find_operation")).toMatchObject({ readOnlyHint: true });
+    const description = tools.find((tool) => tool.name === "find_operation")?.description;
+    expect(description).toContain("15");
+    expect(description).toContain("total");
+    expect(description).toMatch(/narrow/i);
     expect(annotations.get("read_operation")).toMatchObject({
       readOnlyHint: true,
       idempotentHint: true,
@@ -335,14 +339,22 @@ describe("MCP tool list", () => {
     }
   });
 
+  const search = async (query: string) => {
+    const result = resultOf(await agent.callTool({ name: "find_operation", arguments: { query } }));
+    return z
+      .object({
+        operations: z.array(z.object({ name: z.string(), access: z.string() })),
+        total: z.number().optional(),
+      })
+      .parse(result);
+  };
+
   it("describes every operation through find_operation", async () => {
-    const found = z
-      .object({ operations: z.array(z.object({ name: z.string(), access: z.string() })) })
-      .parse(
-        resultOf(
-          await agent.callTool({ name: "find_operation", arguments: { query: "WORKFLOW state" } }),
-        ),
-      );
+    const setup = await search("workspace project list create");
+    expect(setup.operations).toHaveLength(15);
+    expect(setup.total).toBeGreaterThan(15);
+
+    const found = await search("WORKFLOW state");
     expect(found.operations).toContainEqual(
       expect.objectContaining({ name: "list_workflow_states", access: "read" }),
     );
