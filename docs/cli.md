@@ -33,7 +33,7 @@ kanvil comment list APP-12 --profile work
 kanvil task ready --profile work
 ```
 
-`task ready` returns eligibility with explicit reasons for each open ticket; callers must inspect readiness rather than assume every returned ticket is ready. `project create` takes `key`, `name`, and optional `workspaceId` through `--input`.
+`task ready` returns each open ticket's summary and all readiness reasons. Check `readiness.ready` before claiming work. Pass `--input '{"view":"full"}'` to include whole tickets. `project create` takes `key`, `name`, and optional `workspaceId` through `--input`.
 
 `--input JSON` accepts an operation input object. `--input -` reads the object from stdin, including Markdown and advanced fields without shell escaping. Names and schemas match the [HTTP API](api.md) and `/api/openapi.json`. Unknown input fields fail locally. A positional ticket key/ID and flags fill the corresponding fields; conflicting ticket or project identifiers fail. Explicit flags override the corresponding JSON fields. No data is read implicitly from stdin.
 

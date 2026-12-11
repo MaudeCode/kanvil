@@ -287,7 +287,7 @@ describe("agent write contracts", () => {
   });
 });
 
-it("keeps whole tickets unless a ticket list or search asks for summary rows", () => {
+it("defaults eligibility to summaries and other ticket lists and searches to whole tickets", () => {
   const ticket = ticketSchema.parse({
     title: "Whole ticket",
     description: "Body",
@@ -327,6 +327,17 @@ it("keeps whole tickets unless a ticket list or search asks for summary rows", (
   });
   const summary = ticketSummarySchema.parse(ticket);
   expect(summary).not.toHaveProperty("description");
+  const eligibility = operations.list_eligible_tickets;
+  expect(eligibility.input.parse({ projectId: "p" }).view).toBe("summary");
+  expect(eligibility.input.safeParse({ projectId: "p", view: "brief" }).success).toBe(false);
+  for (const [view, row] of [
+    ["summary", summary],
+    ["full", ticket],
+  ] as const) {
+    expect(eligibility.input.parse({ projectId: "p", view }).view).toBe(view);
+    const page = { items: [{ ticket: row, readiness: { ready: true, reasons: [] } }], total: 1 };
+    expect(eligibility.output.parse(page)).toEqual(page);
+  }
   expect(
     operations.search_tickets.output.parse({ items: [{ ticket: summary, project, snippet: "" }] })
       .items[0],
