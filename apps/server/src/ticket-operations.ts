@@ -286,13 +286,14 @@ async function validateReferences(
     fail(400, "invalid_assignee", "Assign a project member");
   if (changes.parentId) {
     await getTicket(ctx, changes.parentId);
-    await assertNoCycle(ctx, ticketId, changes.parentId);
+    await assertNoCycle(ctx, [ticketId], changes.parentId);
   }
 }
 // Parents and blockers form one dependency graph across every project. The new edge closes a
 // cycle when its source is already reachable from its target.
-export async function assertNoCycle(ctx: Context, sourceId: string, targetId: string) {
-  if (sourceId === targetId) fail(409, "dependency_cycle", "A ticket cannot depend on itself");
+export async function assertNoCycle(ctx: Context, sourceIds: string[], targetId: string) {
+  if (sourceIds.includes(targetId))
+    fail(409, "dependency_cycle", "A ticket cannot depend on itself");
   const { rows } = await ctx.db.execute(sql`WITH RECURSIVE reach(id) AS (
       SELECT ${targetId}::uuid
       UNION
@@ -302,7 +303,7 @@ export async function assertNoCycle(ctx: Context, sourceId: string, targetId: st
         SELECT id, parent_id FROM ${tickets} WHERE parent_id IS NOT NULL
       ) edge ON edge.id = reach.id
     )
-    SELECT 1 FROM reach WHERE id = ${sourceId}::uuid LIMIT 1`);
+    SELECT 1 FROM reach WHERE ${inArray(sql`id`, sourceIds)} LIMIT 1`);
   if (rows.length)
     fail(409, "dependency_cycle", "This relationship would create a dependency cycle");
 }
@@ -324,39 +325,56 @@ export async function assertMayConstrain(
   if (side && side.projectId !== project(ctx).id)
     await context(ctx.db, ctx.actor, "write", side.projectId);
 }
-// Relates a ticket of this project to one in any project the caller can read and returns the
-// edge with its events, so add_relation and create_ticket share one implementation.
-export async function addRelation(
+// Only incoming blockers can be added together. They share a target, so a single traversal
+// from it detects every possible cycle, and the caller only needs write access here.
+export async function addRelations(
   ctx: Context,
   current: typeof tickets.$inferSelect,
-  input: Pick<ParsedInput<"add_relation">, "targetId" | "type" | "direction">,
+  input:
+    | Pick<ParsedInput<"add_relation">, "targetId" | "type" | "direction">
+    | { blockedBy: string[] },
 ) {
-  const { ticket: other } = await readableTicket(ctx, input.targetId);
-  const [source, target] = input.direction === "incoming" ? [other, current] : [current, other];
-  if (source.id === target.id) fail(409, "invalid_relation", "Choose a different ticket");
-  await assertMayConstrain(ctx, { type: input.type, sourceId: source.id, targetId: target.id }, [
-    current,
-    other,
-  ]);
-  if (input.type === "blocks") await assertNoCycle(ctx, source.id, target.id);
-  const [sourceId, targetId] =
-    input.type === "related" ? [source.id, target.id].toSorted() : [source.id, target.id];
-  const row = one(
-    await ctx.db
-      .insert(relations)
-      .values({
-        projectId: project(ctx).id,
-        sourceId: requireRow(sourceId),
-        targetId: requireRow(targetId),
-        type: input.type,
-      })
-      .onConflictDoUpdate({
-        target: [relations.sourceId, relations.targetId, relations.type],
-        set: { type: input.type },
-      })
-      .returning(),
-  );
-  return { row, events: relationEvents("relation.added", row, [current, other]) };
+  const batch = "blockedBy" in input;
+  const identifiers = batch ? input.blockedBy : [input.targetId];
+  if (!identifiers.length) return [];
+  const type = batch ? "blocks" : input.type;
+  const incoming = batch || input.direction === "incoming";
+  const resolved = await relationSides(ctx, identifiers);
+  // A key and an ID for the same blocker make one edge and one pair of events.
+  const others = new Map(resolved.map((ticket) => [ticket.id, ticket]));
+  if (others.has(current.id)) fail(409, "invalid_relation", "Choose a different ticket");
+  const edges = [...others.keys()].map((id) => {
+    const pair = incoming ? [id, current.id] : [current.id, id];
+    const [sourceId, targetId] = type === "related" ? pair.toSorted() : pair;
+    return {
+      projectId: project(ctx).id,
+      sourceId: requireRow(sourceId),
+      targetId: requireRow(targetId),
+      type,
+    };
+  });
+  const sides = [current, ...others.values()];
+  await assertMayConstrain(ctx, one(edges), sides);
+  if (type === "blocks")
+    await assertNoCycle(
+      ctx,
+      edges.map((edge) => edge.sourceId),
+      one(edges).targetId,
+    );
+  const rows = await ctx.db
+    .insert(relations)
+    .values(edges)
+    .onConflictDoUpdate({
+      target: [relations.sourceId, relations.targetId, relations.type],
+      set: { type },
+    })
+    .returning();
+  // RETURNING need not preserve the request order used by the feed.
+  const bySource = new Map(rows.map((row) => [row.sourceId, row]));
+  return edges.map((edge) => {
+    const row = requireRow(bySource.get(edge.sourceId));
+    return { row, events: relationEvents("relation.added", row, sides) };
+  });
 }
 // Applies one update and returns its event so callers can publish singly or in a batch.
 export async function updateTicketRow(ctx: Context, input: ParsedInput<"update_ticket">) {
@@ -870,27 +888,45 @@ async function relocation(
     });
   return { target, blockers, fields };
 }
-// A ticket by ID or key in any project the caller can read; anything else reads as not found.
-export async function readableTicket(ctx: Context, identifier: string) {
+// One permission scope for direct lookups and historical keys, including relocated tickets.
+async function readableTicketLookup(ctx: Context) {
   const allowed = await accessibleProjectRows(ctx.db, ctx.actor);
-  const [ticket] = allowed.length
-    ? await ctx.db
-        .select()
-        .from(tickets)
-        .where(
-          and(
-            inArray(
-              tickets.projectId,
-              allowed.map((row) => row.id),
-            ),
-            ticketMatch(identifier),
-          ),
-        )
-        .limit(1)
-    : [];
-  const owner = allowed.find((row) => row.id === ticket?.projectId);
-  if (!ticket || !owner) fail(404, "not_found", "Ticket was not found");
-  return { ticket, project: owner };
+  const scope = inArray(
+    tickets.projectId,
+    allowed.map((row) => row.id),
+  );
+  const resolve = async (identifier: string) => {
+    const [ticket] = await ctx.db
+      .select()
+      .from(tickets)
+      .where(and(scope, ticketMatch(identifier)))
+      .limit(1);
+    const owner = allowed.find((row) => row.id === ticket?.projectId);
+    if (!ticket || !owner) fail(404, "not_found", "Ticket was not found");
+    return { ticket, project: owner };
+  };
+  return { scope, resolve };
+}
+// Fetch just the endpoints for a batch of current IDs and keys. Fall back to the full
+// resolver for aliases, and use it directly for single-ticket lookups.
+async function relationSides(ctx: Context, identifiers: string[]) {
+  const { scope, resolve } = await readableTicketLookup(ctx);
+  if (identifiers.length === 1) return [(await resolve(one(identifiers))).ticket];
+  const keys = identifiers.map((id) => id.toUpperCase());
+  const matches = or(inArray(sql`${tickets.id}::text`, identifiers), inArray(tickets.key, keys));
+  const rows = await ctx.db
+    .select({ id: tickets.id, key: tickets.key, projectId: tickets.projectId })
+    .from(tickets)
+    .where(and(scope, matches));
+  const byName = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    byName.set(row.id, row);
+    byName.set(row.key, row);
+  }
+  const resolved = [];
+  for (const id of identifiers)
+    resolved.push(byName.get(id) ?? byName.get(id.toUpperCase()) ?? (await resolve(id)).ticket);
+  return resolved;
 }
 export const ticketHandlers: Pick<
   Handlers,
@@ -1028,20 +1064,11 @@ export const ticketHandlers: Pick<
     }
     const { row, event } = await createTicketRow(ctx, input);
     // The ticket and its blockers commit together, so no reader sees it eligible without them.
-    // Two spellings of one blocker name one edge.
-    const blockers = new Map<string, PendingEvent[]>();
-    for (const targetId of input.blockedBy) {
-      const added = await addRelation(ctx, row, {
-        targetId,
-        type: "blocks",
-        direction: "incoming",
-      });
-      blockers.set(added.row.id, added.events);
-    }
+    const blockers = await addRelations(ctx, row, { blockedBy: input.blockedBy });
     const claimed = await claimStagedUploads(ctx, row.id, input.uploads);
     await publishMany(ctx, [
       event,
-      ...[...blockers.values()].flat(),
+      ...blockers.flatMap((blocker) => blocker.events),
       ...claimed.map((item) => ({
         type: "attachment.created",
         ticketId: row.id,
@@ -1209,7 +1236,8 @@ export const ticketHandlers: Pick<
     return row;
   },
   async resolve_ticket(ctx, input) {
-    const { ticket, project: owner } = await readableTicket(ctx, input.ticketId);
+    const { resolve } = await readableTicketLookup(ctx);
+    const { ticket, project: owner } = await resolve(input.ticketId);
     return { ticket, project: { id: owner.id, key: owner.key, name: owner.name } };
   },
   async bulk_update_tickets(ctx, input) {

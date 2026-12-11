@@ -123,6 +123,10 @@ describe("MCP tool list", () => {
     expect(tools.map((tool) => tool.name).toSorted()).toEqual([...core, ...discovery].toSorted());
     expect(tools.filter((tool) => tool.outputSchema).map((tool) => tool.name)).toEqual([]);
     expect(JSON.stringify(tools).length).toBeLessThan(25_000);
+    expect(tools.find((tool) => tool.name === "create_ticket")).toMatchObject({
+      description: expect.stringContaining("`blockedBy` lists up to 200"),
+      inputSchema: { properties: { blockedBy: { maxItems: 200 } } },
+    });
     for (const tool of tools)
       if (isOperation(tool.name))
         expect(Object.keys(tool.inputSchema.properties ?? {}), tool.name).toEqual(

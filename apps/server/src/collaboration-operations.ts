@@ -51,7 +51,7 @@ import {
 } from "./schema.ts";
 import { apikey } from "./auth-schema.ts";
 import { accessibleProjectRows } from "./project-access.ts";
-import { addRelation, assertMayConstrain } from "./ticket-operations.ts";
+import { addRelations, assertMayConstrain } from "./ticket-operations.ts";
 import { mentionedUserIds } from "./mentions.ts";
 import {
   assertVersion,
@@ -439,7 +439,7 @@ export const collaborationHandlers: Pick<
   },
   async add_relation(ctx, input) {
     // The other ticket may live in any project the caller can read.
-    const added = await addRelation(ctx, await getTicket(ctx, input.ticketId), input);
+    const added = one(await addRelations(ctx, await getTicket(ctx, input.ticketId), input));
     await publishMany(ctx, added.events);
     return added.row;
   },
