@@ -807,7 +807,8 @@ export const ticketSummarySchema = ticketSchema.pick({
 });
 export type TicketSummary = z.output<typeof ticketSummarySchema>;
 // `full` (the default) returns whole tickets; `summary` returns `ticketSummarySchema` rows.
-const ticketView = { view: z.enum(["summary", "full"]).default("full") };
+export const listView = z.enum(["summary", "full"]);
+const ticketView = { view: listView.default("full") };
 // A full ticket, or its summary when the request asked for `view: "summary"`.
 const ticketRow = z.union([ticketSchema, ticketSummarySchema]);
 // A workspace's group of tickets from any of its projects, or from projects in any workspace when
@@ -832,6 +833,10 @@ export const epicSchema = z.object({
 export type Epic = z.output<typeof epicSchema>;
 // An Epic with its unarchived tickets in the projects the caller can read.
 const epicRollupSchema = epicSchema.extend({ openTickets: count, closedTickets: count });
+const epicRow = z.union([
+  epicRollupSchema,
+  epicRollupSchema.omit({ description: true, acceptanceCriteria: true }),
+]);
 export type Project = z.output<typeof projectSchema>;
 export const snapshotSchema = z.object({
   project: projectSchema,
@@ -2178,13 +2183,14 @@ export const operations = {
     z.object({
       workspaceId: z.uuid(),
       archived: ticketFilter.shape.archived,
+      view: listView.default("summary"),
       ...pagination,
     }),
-    page(epicRollupSchema),
+    page(epicRow),
     "GET",
     "/workspaces/{workspaceId}/epics",
     "read",
-    "List the workspace's Epics by title, each with open and closed ticket counts from the projects you can read, leaving out archived tickets. Archived Epics are left out unless `archived` is `include` or `only`.",
+    'List the workspace\'s Epics by title with open and closed counts of unarchived tickets in projects you can read. The default `summary` view omits `description` and `acceptanceCriteria`. Pass `view: "full"` to include them. Archived Epics are left out unless `archived` is `include` or `only`.',
   ),
   get_epic: op(
     z.object({ workspaceId: z.uuid(), epicId: z.uuid() }),
@@ -4042,16 +4048,20 @@ type FullTickets<T> = T extends Ticket
 type ViewOperation = {
   [K in Operation]: "view" extends keyof ParsedInput<K> ? K : never;
 }[Operation];
-// What a request with input `I` returns: whole tickets unless it may ask for summaries.
-export type OutputOf<K extends Operation, I> = K extends ViewOperation
-  ? unknown extends I
-    ? Output<K>
-    : "view" extends keyof I
-      ? "summary" extends I["view" & keyof I]
-        ? Output<K>
+// Epic lists default to summaries. Ticket lists default to whole tickets.
+export type OutputOf<K extends Operation, I> = K extends "list_epics"
+  ? I extends { view: "full" }
+    ? { items: Output<"get_epic">[]; total: number }
+    : Output<K>
+  : K extends ViewOperation
+    ? unknown extends I
+      ? Output<K>
+      : "view" extends keyof I
+        ? "summary" extends I["view" & keyof I]
+          ? Output<K>
+          : FullTickets<Output<K>>
         : FullTickets<Output<K>>
-      : FullTickets<Output<K>>
-  : Output<K>;
+    : Output<K>;
 export function isOperation(name: string): name is Operation {
   return Object.hasOwn(operations, name);
 }
@@ -4082,7 +4092,7 @@ export class ApiError extends Error {
   }
 }
 
-// `I` is the request's input type, so a request without `view: "summary"` reads whole tickets.
+// `I` is the request's input type, including the requested view.
 export function parseOutput<K extends Operation, I = Input<K>>(
   name: K,
   value: unknown,

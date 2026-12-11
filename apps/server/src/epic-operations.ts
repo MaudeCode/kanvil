@@ -12,6 +12,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
+import type { ParsedInput } from "@kanvil/contracts";
 import { epics, epicComments, projects, tickets, workspaceMembers } from "./schema.ts";
 import { assertVersion, can, fail, one, workspace, type Context, type Handlers } from "./domain.ts";
 import { accessibleProjectRows } from "./project-access.ts";
@@ -35,7 +36,8 @@ const archivedFilter = (
   column: typeof epics.archived | typeof tickets.archived,
 ) => (archived === "include" ? undefined : eq(column, archived === "only"));
 // Epics with rollups of their unarchived tickets in the projects the caller can read.
-async function epicRollups(ctx: Context, where: SQL | undefined, limit = 1, offset = 0) {
+async function epicRollups(ctx: Context, where: SQL | undefined, list?: ParsedInput<"list_epics">) {
+  const { description, acceptanceCriteria, ...summary } = getTableColumns(epics);
   const rollup = ctx.db
     .select({
       epicId: tickets.epicId,
@@ -50,7 +52,8 @@ async function epicRollups(ctx: Context, where: SQL | undefined, limit = 1, offs
     .as("rollup");
   return ctx.db
     .select({
-      ...getTableColumns(epics),
+      ...summary,
+      ...(list?.view === "summary" ? {} : { description, acceptanceCriteria }),
       openTickets: sql<number>`coalesce(${rollup.open}, 0)`.mapWith(Number),
       closedTickets: sql<number>`coalesce(${rollup.closed}, 0)`.mapWith(Number),
     })
@@ -58,8 +61,8 @@ async function epicRollups(ctx: Context, where: SQL | undefined, limit = 1, offs
     .leftJoin(rollup, eq(epics.id, rollup.epicId))
     .where(where)
     .orderBy(...labelOrder(epics.title), asc(epics.id))
-    .limit(limit)
-    .offset(offset);
+    .limit(list?.limit ?? 1)
+    .offset(list?.offset ?? 0);
 }
 const ownEpic = (ctx: Context, epicId: string) =>
   and(eq(epics.id, epicId), eq(epics.workspaceId, workspace(ctx).id));
@@ -130,7 +133,7 @@ export const epicHandlers: Pick<
       archivedFilter(input.archived, epics.archived),
     );
     return {
-      items: await epicRollups(ctx, where, input.limit, input.offset),
+      items: await epicRollups(ctx, where, input),
       total: await ctx.db.$count(epics, where),
     };
   },

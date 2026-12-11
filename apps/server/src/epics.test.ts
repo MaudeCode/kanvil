@@ -93,6 +93,7 @@ describe("Epics", () => {
       status: "in_progress",
       priority: "high",
       assigneeId: owner.id,
+      description: "Coordinate the launch",
       acceptanceCriteria: "- [ ] Ship the whole outcome",
     };
     const epic = await execute(
@@ -100,14 +101,16 @@ describe("Epics", () => {
       { workspaceId: workspace.id, title: "A real outcome", ...fields },
       owner,
     );
-    expect(
-      await execute("get_epic", { workspaceId: workspace.id, epicId: epic.id }, owner),
-    ).toMatchObject(fields);
-    expect(
-      (await execute("list_epics", { workspaceId: workspace.id }, owner)).items.find(
+    const detail = await execute("get_epic", { workspaceId: workspace.id, epicId: epic.id }, owner);
+    const { description: _description, acceptanceCriteria: _criteria, ...summary } = detail;
+    expect(detail).toMatchObject({ ...epic, ...fields, openTickets: 0, closedTickets: 0 });
+    const list = async (options: { view?: "summary" | "full" } = {}) =>
+      (await execute("list_epics", { workspaceId: workspace.id, ...options }, owner)).items.find(
         (row) => row.id === epic.id,
-      ),
-    ).toMatchObject(fields);
+      );
+    expect(await list()).toStrictEqual(summary);
+    expect(await list({ view: "summary" })).toStrictEqual(summary);
+    expect(await list({ view: "full" })).toStrictEqual(detail);
     const changed = await execute(
       "update_epic",
       {
