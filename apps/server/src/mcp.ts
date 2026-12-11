@@ -1,7 +1,14 @@
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
-import { ApiError, operations, isOperation, scopes, type Operation } from "@kanvil/contracts";
+import {
+  ApiError,
+  operations,
+  isOperation,
+  listView,
+  scopes,
+  type Operation,
+} from "@kanvil/contracts";
 import { errorEnvelope, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -16,14 +23,12 @@ const coreNames = operationNames.filter((name) => operations[name].mcp === "core
 const instructions =
   "Ticket keys look like KAN-12, and a key's prefix or the project's linked git remote works as projectId. To work a ticket: claim_ticket, keep its status current with update_ticket, add_comment on what you did, add_evidence, then set status done and release_claim. Leave tickets with automationReady false to people. The core tools are listed. Reach every other operation with find_operation, then read_operation for reads or run_operation for writes. In replies, a missing key means null or empty; lists return summary rows unless view is full.";
 
-// MCP lists default to summary rows, unlike HTTP. A tool's parsed input already carries the default
+// MCP lists always default to summary rows. A tool's parsed input already carries the default
 // its schema names, so the override has to reach what the tool and find_operation advertise.
 const defaultView = "summary";
 const toolInput = (name: Operation): z.ZodObject => {
   const input: z.ZodObject = operations[name].input;
-  return "view" in input.shape
-    ? input.safeExtend({ view: z.enum([defaultView, "full"]).default(defaultView) })
-    : input;
+  return "view" in input.shape ? input.safeExtend({ view: listView.default(defaultView) }) : input;
 };
 
 // The ticket body fields an operation takes as input, which its reply need not repeat.
