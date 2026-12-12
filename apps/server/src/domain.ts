@@ -491,7 +491,8 @@ export async function subscribe(
       .onConflictDoNothing();
 }
 type NewEvent = Omit<typeof events.$inferInsert, "id" | "createdAt">;
-// Appends events with consecutive ids from the replay clock and wakes realtime readers on commit.
+// The clock row stays locked until commit. Concurrent projects can prepare in parallel,
+// but no later id can commit first, and a rollback returns the entire range to the clock.
 export async function appendEvents(db: Context["db"], pending: NewEvent[]) {
   const clock = one(
     await db
@@ -832,6 +833,28 @@ export async function assertDefinitionMigration(ctx: Context, affected: readonly
   if (claimed.length) fail(409, "claim_conflict", "A claimed ticket blocks this definition change");
 }
 
+// Opt in only handlers whose pre-publication changes stay in one project. Parent
+// edges participate in the cross-project blocker graph. Imports keep the broad gate.
+function projectLocal(name: Operation, input: ParsedInput<Operation>) {
+  return (
+    (name === "create_ticket" &&
+      "blockedBy" in input &&
+      !input.blockedBy.length &&
+      !input.parentId &&
+      !input.epicId &&
+      !input.uploads.length) ||
+    (name === "update_ticket" &&
+      "changes" in input &&
+      !("parentId" in input.changes) &&
+      !("epicId" in input.changes)) ||
+    name === "move_ticket" ||
+    name === "update_ticket_labels" ||
+    name === "add_comment" ||
+    name === "update_comment" ||
+    name === "delete_comment"
+  );
+}
+
 export function createDomain(
   database: Database,
   services: {
@@ -918,10 +941,15 @@ export function createDomain(
       ctx.claimMaxLeaseSeconds = services.claimMaxLeaseSeconds;
     return ctx;
   };
-  // Serializing writes is deliberate for a small self-hosted install: it also gives replay cursors commit order.
-  const locked = <T>(run: (tx: Transaction) => Promise<T>) =>
+  // Existing background writers take 7361080 exclusively. Local operations share that
+  // gate, then lock one receipt and one canonical project, in that order. Never upgrade.
+  const locked = <T>(run: (tx: Transaction) => Promise<T>, local = false) =>
     database.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(7361080)`);
+      await tx.execute(
+        local
+          ? sql`SELECT pg_advisory_xact_lock_shared(7361080)`
+          : sql`SELECT pg_advisory_xact_lock(7361080)`,
+      );
       return run(tx);
     });
   // A locked write that arrives outside the operation registry, such as a signed repository
@@ -1005,16 +1033,25 @@ export function createDomain(
         ),
         input,
       );
+    const local = !!projectId && !provenance && projectLocal(name, input);
+    const hash = requestId
+      ? createHash("sha256")
+          .update(
+            JSON.stringify({
+              name,
+              input: reader ? reader.receipt(input) : input,
+              ...(intakeOnly(actor) && { intakeCredential: actor.ownerId }),
+            }),
+          )
+          .digest("hex")
+      : "";
     const committed = await locked(async (tx) => {
-      const hash = createHash("sha256")
-        .update(
-          JSON.stringify({
-            name,
-            input: reader ? reader.receipt(input) : input,
-            ...(intakeOnly(actor) && { intakeCredential: actor.ownerId }),
-          }),
-        )
-        .digest("hex");
+      // Receipts are unique across projects for an actor. UUID case does not distinguish
+      // PostgreSQL keys. Two-int advisory keys never collide with the bigint gate.
+      if (local && requestId)
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(1, hashtext(${JSON.stringify([actor.id, requestId.toLowerCase()])}))`,
+        );
       const receipt = requestId
         ? (
             await tx
@@ -1072,6 +1109,10 @@ export function createDomain(
       }
       if (ctx.project?.archivedAt && !whileArchived.has(name))
         fail(409, "project_archived", "Restore this archived project before changing it");
+      // The shared gate stabilizes names and permissions. Resolve aliases before locking,
+      // then let the handler read current versions, positions and claims under that lock.
+      if (local)
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(2, hashtext(${project(ctx).id}))`);
       const result = await invoke(ctx);
       if (requestId)
         await tx.insert(receipts).values({
@@ -1083,7 +1124,7 @@ export function createDomain(
           projectId: ctx.project?.id ?? null,
         });
       return result;
-    });
+    }, local);
     // ponytail: mail sends once after commit and a failure is only logged; the sender still has
     // the link to share or resend. Route it through the outbox if invitations need retries.
     for (const message of outgoing)

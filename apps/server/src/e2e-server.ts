@@ -163,8 +163,10 @@ if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
     );
     const measure = async (projectId: string) => {
       // Give each concurrent write its own SQL observer on the fixture's existing pool.
-      // The interval to the next statement includes the advisory lock round trip.
-      let begin: number | undefined, locking: number | undefined, acquired: number | undefined;
+      // Sum only lock statement round trips. Context and authorization can run between them.
+      let begin: number | undefined,
+        locking: number | undefined,
+        lockAcquisitionMs = 0;
       const pool = fixture.database.pool;
       const db = drizzle(pool, {
         schema,
@@ -172,8 +174,8 @@ if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
           logQuery(query) {
             const now = performance.now();
             if (/^begin\b/i.test(query)) begin = now;
-            if (locking !== undefined) acquired ??= now;
-            if (/pg_advisory_xact_lock\(/i.test(query)) locking ??= now;
+            if (locking !== undefined) lockAcquisitionMs += now - locking;
+            locking = /pg_advisory_xact_lock(?:_shared)?\(/i.test(query) ? now : undefined;
           },
         },
       });
@@ -181,12 +183,12 @@ if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
       const start = performance.now();
       await domain.execute("create_ticket", { projectId, title: "Concurrent write" }, actor);
       const end = performance.now();
-      if (begin === undefined || locking === undefined || acquired === undefined)
+      if (begin === undefined || !lockAcquisitionMs)
         throw new Error("Missing write transaction or advisory lock observation");
       return {
         serverMs: end - start,
         transactionMs: end - begin,
-        lockAcquisitionMs: acquired - locking,
+        lockAcquisitionMs,
       };
     };
     const first = projects[0]!.id;

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { eq, inArray, sql } from "drizzle-orm";
 import { parseQuery } from "./search.ts";
-import { createFixture } from "./test-fixture.ts";
+import { createFixture, holdTicketRow } from "./test-fixture.ts";
 import { notifications, tickets as ticketTable } from "./schema.ts";
 import { createDomain, requireRow, type Actor, type Domain } from "./domain.ts";
 import { relationReference, relationChoices, type Project } from "@kanvil/contracts";
@@ -550,6 +550,29 @@ describe("ticket operations on PostgreSQL", () => {
     ).rejects.toMatchObject({ code: "idempotency_conflict" });
     expect((await ticket("Next ticket")).number).toBe(3);
   });
+  it("arbitrates concurrent retries and conflicting reuse of a receipt across projects", async () => {
+    const other = await otherProject();
+    const input = { projectId: project.id, title: "Only once", requestId: crypto.randomUUID() };
+    const create = (projectId: string, requestId: string) =>
+      domain.execute("create_ticket", { ...input, projectId, requestId }, owner);
+    const [first, again] = await Promise.all([
+      create(project.id, input.requestId),
+      create(project.id, input.requestId),
+    ]);
+    expect(first.id).toBe(again.id);
+    const shared = crypto.randomUUID();
+    const race = await Promise.allSettled([
+      create(project.id, shared),
+      create(other.id, shared.toUpperCase()),
+    ]);
+    expect(race.filter((result) => result.status === "rejected")).toMatchObject([
+      { reason: { code: "idempotency_conflict" } },
+    ]);
+    const totals = await Promise.all(
+      [project, other].map((item) => domain.execute("list_tickets", { projectId: item.id }, owner)),
+    );
+    expect(totals[0]!.total + totals[1]!.total).toBe(2);
+  });
   it("duplicates requirements and properties once per request and resets ownership", async () => {
     await domain.execute(
       "set_member",
@@ -997,11 +1020,8 @@ describe("ticket operations on PostgreSQL", () => {
     const blocker = await ticket("Unfinished prerequisite"),
       cursor = (await domain.readEvents(owner, 0n, project.id)).cursor;
     // Holding the blocker's row stalls the creation at its edge, after the ticket row is written.
-    const holder = await fixture.database.pool.connect();
+    const holder = await holdTicketRow(fixture.database.pool, blocker.id);
     try {
-      await holder.query("BEGIN");
-      await holder.query("SELECT id FROM tickets WHERE id = $1 FOR UPDATE", [blocker.id]);
-      const { rows } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       const pending = domain.execute(
         "create_ticket",
         {
@@ -1015,17 +1035,7 @@ describe("ticket operations on PostgreSQL", () => {
         },
         owner,
       );
-      await expect
-        .poll(
-          async () =>
-            (
-              await fixture.database.pool.query(
-                "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-                [rows[0]!.pid],
-              )
-            ).rowCount,
-        )
-        .toBe(1);
+      await expect.poll(holder.blocked).toBe(1);
       expect(
         (await domain.execute("list_tickets", { projectId: project.id }, owner)).items,
       ).toEqual([expect.objectContaining({ id: blocker.id })]);
@@ -1035,7 +1045,7 @@ describe("ticket operations on PostgreSQL", () => {
         ),
       ).toEqual([blocker.id]);
       expect((await domain.readEvents(owner, cursor, project.id)).items).toEqual([]);
-      await holder.query("COMMIT");
+      await holder.release();
       const created = await pending;
       expect(
         (await domain.execute("get_ticket", { projectId: project.id, ticketId: created.id }, owner))
@@ -1050,17 +1060,73 @@ describe("ticket operations on PostgreSQL", () => {
       ]);
       expect(delivered.map((event) => event.id - delivered[0]!.id)).toEqual([0n, 1n, 2n]);
     } finally {
-      await holder.query("ROLLBACK");
-      holder.release();
+      await holder.release();
     }
+  });
+  it("orders membership changes against a paused edit and checks the new role on retry", async () => {
+    const setRole = (role: "reader" | "writer") =>
+      domain.execute(
+        "set_member",
+        { projectId: project.id, email: "writer@example.test", role },
+        owner,
+      );
+    await setRole("writer");
+    const current = await ticket();
+    const edit = (expectedVersion: number) =>
+      domain.execute(
+        "update_ticket",
+        {
+          projectId: project.id,
+          ticketId: current.id,
+          expectedVersion,
+          changes: { title: "Edited" },
+        },
+        writer,
+      );
+    const held = await holdTicketRow(fixture.database.pool, current.id);
+    const pending = edit(1);
+    let demotion: Promise<unknown> | undefined;
+    try {
+      await expect.poll(held.blocked).toBe(1);
+      demotion = setRole("reader");
+      // An exclusive participant must queue behind the authorized edit before changing roles.
+      await expect
+        .poll(
+          async () =>
+            (
+              await fixture.database.pool.query(
+                "SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'advisory' AND NOT granted",
+              )
+            ).rowCount,
+        )
+        .toBe(1);
+    } finally {
+      await held.release();
+      await Promise.all([pending, demotion]);
+    }
+    await expect(edit(2)).rejects.toMatchObject({ code: "forbidden" });
+    const inbox = await fixture.database.db
+      .select({ userId: notifications.userId })
+      .from(notifications)
+      .where(eq(notifications.projectId, project.id));
+    expect(inbox).toEqual([{ userId: owner.id }]);
+    expect(
+      (await domain.execute("get_ticket", { projectId: project.id, ticketId: current.id }, owner))
+        .ticket.version,
+    ).toBe(2);
   });
   it("allows only one concurrent update to the same version", async () => {
     const current = await ticket();
     const outcomes = await Promise.allSettled(
-      ["First edit", "Second edit"].map((title) =>
+      ["First edit", "Second edit"].map((title, index) =>
         domain.execute(
           "update_ticket",
-          { projectId: project.id, ticketId: current.id, expectedVersion: 1, changes: { title } },
+          {
+            projectId: index ? project.key : project.id,
+            ticketId: current.id,
+            expectedVersion: 1,
+            changes: { title },
+          },
           owner,
         ),
       ),
@@ -2397,6 +2463,29 @@ describe("ticket operations on PostgreSQL", () => {
         .map((relation) => relation.type)
         .toSorted(),
     ).toEqual(["blocks", "related"]);
+  });
+  it("accepts only one direction of racing cross-project blockers", async () => {
+    const other = await otherProject();
+    const a = await ticket(),
+      b = await projectTicket(other.id, "Other ticket");
+    const block = (source: typeof a, target: typeof a) =>
+      domain.execute(
+        "add_relation",
+        {
+          projectId: source.projectId,
+          ticketId: source.id,
+          targetId: target.id,
+          type: "blocks",
+        },
+        owner,
+      );
+    const race = await Promise.allSettled([block(a, b), block(b, a)]);
+    expect(race.filter((result) => result.status === "rejected")).toMatchObject([
+      { reason: { code: "dependency_cycle" } },
+    ]);
+    expect(
+      await domain.execute("list_relations", { projectId: project.id, ticketId: a.id }, owner),
+    ).toHaveLength(1);
   });
   it("rejects cycles across blockers and parent relationships and explains readiness", async () => {
     const first = await ticket(),

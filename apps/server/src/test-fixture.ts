@@ -69,6 +69,43 @@ export async function createFixture({
   }
 }
 
+// Hold a ticket before publication and expose the actual PostgreSQL wait as a test barrier.
+export async function holdTicketRow(pool: pg.Pool, id: string) {
+  const connection = await pool.connect();
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    try {
+      await connection.query("ROLLBACK");
+    } finally {
+      connection.release();
+    }
+  };
+  try {
+    await connection.query("BEGIN");
+    const { rows } = await connection.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid FROM tickets WHERE id = $1 FOR UPDATE",
+      [id],
+    );
+    if (!rows[0]) throw new Error("Missing fixture ticket");
+    const pid = rows[0].pid;
+    return {
+      blocked: async () =>
+        (
+          await connection.query(
+            "SELECT DISTINCT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))",
+            [pid],
+          )
+        ).rowCount,
+      release,
+    };
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
 // Discovery probes and senders can disconnect before a fake finishes its reply.
 async function listenLoopback(server: Server) {
   server.on("connection", (socket) => socket.on("error", () => socket.destroy()));

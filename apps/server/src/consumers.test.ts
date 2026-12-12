@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFixture } from "./test-fixture.ts";
+import { createFixture, holdTicketRow } from "./test-fixture.ts";
 import { createApplication } from "./app.ts";
 import { createClient } from "../../../packages/client/src/index.ts";
 import { mirrorProject } from "../../../examples/mirror-project.ts";
@@ -88,6 +88,65 @@ describe("reference consumers", () => {
         fetch,
       }),
     ).rejects.toThrow("failed");
+  });
+  it("hands off a snapshot across an independent commit and a failed publication", async () => {
+    const { owner, project, other, client } = await setup();
+    const { domain } = application;
+    const { pool } = fixture.database;
+    const ticket = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Before" },
+      owner,
+    );
+    const before = BigInt((await domain.snapshot(owner, project.id)).cursor);
+    // Fail the receipt insert after event, notification and ticket writes, before commit.
+    await pool.query(
+      "ALTER TABLE mutation_receipts ADD CONSTRAINT refuse_edit CHECK (operation <> 'update_ticket') NOT VALID",
+    );
+    const held = await holdTicketRow(pool, ticket.id);
+    const input = {
+      projectId: project.key,
+      ticketId: ticket.id,
+      expectedVersion: 1,
+      changes: { title: "After" },
+      requestId: crypto.randomUUID(),
+    };
+    const edit = () => domain.execute("update_ticket", input, owner);
+    const pending = edit().catch((error: unknown) => error);
+    let independent: Promise<unknown> | undefined;
+    try {
+      await expect.poll(held.blocked).toBe(1);
+      independent = domain.execute(
+        "create_ticket",
+        { projectId: other.id, title: "Independent" },
+        owner,
+      );
+      await expect
+        .poll(async () => (await domain.snapshot(owner, other.id)).tickets.length)
+        .toBe(1);
+      const snapshot = await client.request(
+        `/api/v1/snapshot?projectId=${project.id}`,
+        snapshotSchema,
+      );
+      expect(snapshot.tickets.map((item) => item.title)).toEqual(["Before"]);
+      expect(BigInt(snapshot.cursor)).toBe(before + 1n);
+    } finally {
+      await held.release();
+      await Promise.allSettled([pending, independent]);
+      await pool.query("ALTER TABLE mutation_receipts DROP CONSTRAINT refuse_edit");
+    }
+    expect(await pending).toMatchObject({ cause: { constraint: "refuse_edit" } });
+    await expect(edit()).resolves.toMatchObject({ version: 2, title: "After" });
+    const replay = await domain.readEvents(owner, before);
+    expect(replay.items.map((event) => [event.id, event.projectId, event.type])).toEqual([
+      [before + 1n, other.id, "ticket.created"],
+      [before + 2n, project.id, "ticket.updated"],
+    ]);
+    expect(
+      (await domain.readEvents(owner, before + 1n, project.id)).items.map(
+        (event) => event.ticketId,
+      ),
+    ).toEqual([ticket.id]);
   });
   it("persists a consistent mirror through writes, service restart, and an expired replay cursor", async () => {
     const { owner, project, other, client } = await setup();
