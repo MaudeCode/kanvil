@@ -35,6 +35,14 @@ export const useIdentity = () => useContext(Identity);
 // Public instance details and sign-in options, shared by signed-out and signed-in screens.
 export const useInfo = () =>
   useQuery({ queryKey: ["info"], queryFn: () => api.request("/api/v1/info", infoSchema) });
+// Automatic OIDC sign-in starts at most once per tab until a session begins: coming back signed
+// out (cancelled, failed, the back button) or signing out shows every sign-in method instead.
+const automaticSignInKey = "kanvil:automatic-sign-in";
+export const automaticSignIn = {
+  held: () => sessionStorage.getItem(automaticSignInKey) !== null,
+  hold: () => sessionStorage.setItem(automaticSignInKey, "held"),
+  release: () => sessionStorage.removeItem(automaticSignInKey),
+};
 // Ends the session, clears this account's cached data, and loads `next` signed out.
 export async function signOut(
   identity: { clearPrivateData: () => void | Promise<void> },
@@ -44,6 +52,7 @@ export async function signOut(
   const result = await auth.signOut({ disableRedirect: true });
   if (result.error) throw new Error(result.error.message);
   await identity.clearPrivateData();
+  automaticSignIn.hold();
   window.location.assign(next);
 }
 // `before` runs ahead of the refetch, such as leaving a page whose subject the write removed.

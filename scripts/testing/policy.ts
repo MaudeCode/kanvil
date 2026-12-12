@@ -206,7 +206,7 @@ export const families: readonly Family[] = [
       "apps/server/src/issue-sync.test.ts": 18,
       "apps/server/src/oidc-policy.test.ts": 25,
       "apps/server/src/repositories.test.ts": 15,
-      "apps/server/src/sign-in-methods.test.ts": 26,
+      "apps/server/src/sign-in-methods.test.ts": 27,
     },
   },
   {
@@ -350,6 +350,11 @@ export const families: readonly Family[] = [
     "settings.spec.ts",
     5,
     "Settings navigation, the avatar file chooser, palettes, preferences, and administration forms.",
+  ),
+  spec(
+    "oidc-auto-redirect.spec.ts",
+    3,
+    "Automatic OIDC sign-in redirects, deep-link returns, sign-out, failure, and manual choice in the browser.",
   ),
   spec(
     "sign-in-methods.spec.ts",

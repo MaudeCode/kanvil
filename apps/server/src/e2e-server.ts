@@ -10,7 +10,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFixture, startMailbox } from "./test-fixture.ts";
-import { fakeOAuthProviders } from "./oauth-provider-fixture.ts";
+import { fakeOAuthProviders, fakeOIDC } from "./oauth-provider-fixture.ts";
 import { createApplication } from "./app.ts";
 import { createImportSources } from "./adapters/import-sources.ts";
 import { createHttpSender, type Resolve } from "./adapters/outbound.ts";
@@ -46,7 +46,8 @@ writeFileSync(mailboxFile, "");
 const mailbox = await startMailbox((message) =>
   appendFileSync(mailboxFile, `${JSON.stringify(message)}\n`),
 );
-// GitHub and Google sign-in reach fakes; the browser specs answer the providers' authorize pages.
+// GitHub, Google, and OIDC sign-in reach fakes (OIDC reaches PocketID in its own suite); the
+// browser specs answer the providers' authorize pages.
 globalThis.fetch = fakeOAuthProviders(globalThis.fetch, "kanvil-e2e-google").fetch;
 const tls =
   process.env.KANVIL_TEST_TLS_CERT && process.env.KANVIL_TEST_TLS_KEY
@@ -100,7 +101,7 @@ const application = await createApplication(
           OIDC_CLIENT_ID: oidc.id,
           OIDC_CLIENT_SECRET: oidc.createdSecret.secret,
         }
-      : {}),
+      : { ...fakeOIDC, OIDC_NAME: "Test OIDC" }),
   },
   {
     importSources: () =>

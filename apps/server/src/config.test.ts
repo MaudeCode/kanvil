@@ -13,6 +13,7 @@ it.each([
   ["RABBITMQ_EXCHANGE", "amq.reserved"],
   ["RABBITMQ_URL", "https://example.test"],
   ["KANVIL_API_KEY_RATE_LIMIT_ENABLED", "off"],
+  ["OIDC_AUTO_REDIRECT", "yes"],
   ...["29", "1.5", "invalid", "Infinity", "2147483648", ""].map((value) => [
     "KANVIL_CLAIM_MAX_LEASE_SECONDS",
     value,

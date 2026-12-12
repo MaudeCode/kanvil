@@ -4,7 +4,12 @@ import { z } from "zod";
 import { infoSchema } from "@kanvil/contracts";
 import { createFixture, startMailbox } from "./test-fixture.ts";
 import { createApplication } from "./app.ts";
-import { fakeOAuthCode, fakeOAuthProviders, type FakeIdentity } from "./oauth-provider-fixture.ts";
+import {
+  fakeOAuthCode,
+  fakeOAuthProviders,
+  fakeOIDC,
+  type FakeIdentity,
+} from "./oauth-provider-fixture.ts";
 
 // Every provider and the SMTP relay are local fakes; no request leaves the machine.
 const password = "Isolated-sign-in-password-234";
@@ -150,6 +155,28 @@ it("lists only configured methods and keeps them absent otherwise", async () => 
   } finally {
     await bare.close();
   }
+});
+
+// The public sign-in configuration of an application started with `config` over the defaults.
+async function infoWith(config: Partial<typeof fixture.config>) {
+  const instance = await createApplication(fixture.database, { ...fixture.config, ...config });
+  try {
+    return infoSchema.parse(
+      await (await instance.app.fetch(new Request(`${origin}/api/v1/info`))).json(),
+    );
+  } finally {
+    await instance.close();
+  }
+}
+it("reports automatic OIDC sign-in only when it is enabled and OIDC is configured", async () => {
+  expect(infoSchema.parse(await (await request("/api/v1/info")).json()).oidcAutoRedirect).toBe(
+    false,
+  );
+  expect((await infoWith({ OIDC_AUTO_REDIRECT: true })).oidcAutoRedirect).toBe(false);
+  expect((await infoWith(fakeOIDC)).oidcAutoRedirect).toBe(false);
+  const enabled = await infoWith({ ...fakeOIDC, OIDC_AUTO_REDIRECT: true });
+  expect(enabled).toMatchObject({ oidcAutoRedirect: true, oidc: { id: "oidc" } });
+  expect(enabled.providers.map(({ id }) => id)).toEqual(["oidc", "github", "google", "discord"]);
 });
 
 const send = (email: string) =>

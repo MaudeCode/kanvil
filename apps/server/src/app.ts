@@ -255,6 +255,7 @@ async function initializeApplication(
       email: !!config.SMTP_URL,
       emailCodes: emailCodesAvailable(config, authentication),
       oidc: providers.find((provider) => provider.id === "oidc") ?? null,
+      oidcAutoRedirect: config.OIDC_AUTO_REDIRECT && providers.some(({ id }) => id === "oidc"),
       providers,
     });
   });

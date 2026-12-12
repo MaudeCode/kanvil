@@ -52,6 +52,11 @@ const envSchema = z
     OIDC_CLIENT_ID: optionalEnv(z.string().min(1)),
     OIDC_CLIENT_SECRET: optionalEnv(z.string().min(1)),
     OIDC_NAME: z.string().default("PocketID"),
+    // Signed-out web visitors go straight to the OIDC provider; `/login?manual` keeps the choice.
+    OIDC_AUTO_REDIRECT: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     // Built-in OAuth apps. Each pair turns on one provider; it only signs in accounts that linked it.
     GITHUB_CLIENT_ID: optionalEnv(z.string().min(1)),
     GITHUB_CLIENT_SECRET: optionalEnv(z.string().min(1)),

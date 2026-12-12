@@ -1,4 +1,4 @@
-// Fake GitHub, Google, and Discord OAuth endpoints for the sign-in suites. Installed in place of
+// Fake GitHub, Google, Discord, and OIDC endpoints for the sign-in suites. Installed in place of
 // `fetch`, they answer the provider hosts and pass every other request through, so no request
 // reaches a real provider. An authorization code carries the identity it grants.
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -10,6 +10,8 @@ const identitySchema = z.object({
   verified: z.boolean(),
   // Breaks the Google ID token this identity receives.
   invalid: z.enum(["signature", "audience"]).optional(),
+  // The nonce the OIDC authorize request carried, returned in the ID token.
+  nonce: z.string().optional(),
 });
 export type FakeIdentity = z.infer<typeof identitySchema>;
 export const fakeOAuthCode = (identity: FakeIdentity) =>
@@ -21,7 +23,15 @@ const identityOf = (code: string) => {
     return undefined;
   }
 };
+// A generic OIDC provider; its authorize page lives in the browser specs, like the others'.
+const oidcOrigin = "https://oidc.example.test";
+export const fakeOIDC = {
+  OIDC_DISCOVERY_URL: `${oidcOrigin}/.well-known/openid-configuration`,
+  OIDC_CLIENT_ID: "kanvil-fake-oidc",
+  OIDC_CLIENT_SECRET: "kanvil-fake-oidc-secret",
+};
 const hosts = new Set([
+  "oidc.example.test",
   "github.com",
   "api.github.com",
   "discord.com",
@@ -32,6 +42,7 @@ const tokenEndpoints = new Set([
   "https://github.com/login/oauth/access_token",
   "https://discord.com/api/oauth2/token",
   "https://oauth2.googleapis.com/token",
+  `${oidcOrigin}/token`,
 ]);
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -60,6 +71,19 @@ export function fakeOAuthProviders(real: typeof fetch, googleClientId: string) {
         access_token: code,
         token_type: "Bearer",
         expires_in: 300,
+        ...(url.origin === oidcOrigin && {
+          id_token: googleToken({
+            iss: oidcOrigin,
+            aud: fakeOIDC.OIDC_CLIENT_ID,
+            sub: identity.id,
+            email: identity.email,
+            email_verified: identity.verified,
+            name: "OIDC person",
+            nonce: identity.nonce,
+            iat: now,
+            exp: now + 300,
+          }),
+        }),
         ...(url.hostname === "oauth2.googleapis.com" && {
           id_token: googleToken(
             {
@@ -77,7 +101,21 @@ export function fakeOAuthProviders(real: typeof fetch, googleClientId: string) {
         }),
       });
     }
-    if (address === "https://www.googleapis.com/oauth2/v3/certs") return json({ keys: [key] });
+    if (address === fakeOIDC.OIDC_DISCOVERY_URL)
+      return json({
+        issuer: oidcOrigin,
+        authorization_endpoint: `${oidcOrigin}/authorize`,
+        token_endpoint: `${oidcOrigin}/token`,
+        jwks_uri: `${oidcOrigin}/jwks`,
+        response_types_supported: ["code"],
+        subject_types_supported: ["public"],
+        id_token_signing_alg_values_supported: ["RS256"],
+      });
+    if (
+      address === "https://www.googleapis.com/oauth2/v3/certs" ||
+      address === `${oidcOrigin}/jwks`
+    )
+      return json({ keys: [key] });
     const identity = identityOf(call.headers.get("authorization")?.replace(/^Bearer /i, "") ?? "");
     if (!identity) return json({}, 401);
     if (address === "https://api.github.com/user")

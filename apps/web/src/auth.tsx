@@ -1,6 +1,6 @@
 import { useAuthError } from "./hooks/use-auth-error.ts";
 import { formText } from "./forms.ts";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { authResult, okSchema, roleLabels } from "@kanvil/contracts";
 import { brandMark } from "@kanvil/contracts/theme";
@@ -9,7 +9,15 @@ import { Trans } from "react-i18next";
 import { z } from "zod";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { api, auth, signOut, useIdentity, useInfo, useOperation } from "./data.tsx";
+import {
+  api,
+  auth,
+  automaticSignIn,
+  signOut,
+  useIdentity,
+  useInfo,
+  useOperation,
+} from "./data.tsx";
 import { rememberWorkspace } from "./components/workspace-provider.tsx";
 import { Brand, Button, ErrorNotice, Input, Loading, RelativeTime } from "./ui.tsx";
 import { Spinner } from "@/components/ui/spinner";
@@ -87,6 +95,20 @@ function continueSignIn(data: unknown) {
   else if (window.location.pathname === "/login") window.location.assign("/");
   else dropEmailedCode();
 }
+// Starts a provider sign-in that returns to this page; failures come back here as `?error=`.
+function leaveFor(provider: string) {
+  automaticSignIn.hold();
+  const callbackURL = new URL(window.location.href);
+  callbackURL.searchParams.delete("error");
+  callbackURL.searchParams.delete("error_description");
+  return auth.signIn
+    .social({
+      provider,
+      callbackURL: callbackURL.href,
+      errorCallbackURL: `${window.location.origin}/login`,
+    })
+    .then(authResult);
+}
 // An emailed code links back to the page that asked for it.
 const returnHere = () => ({ headers: { "X-Kanvil-Return": window.location.pathname } });
 export function Login() {
@@ -94,7 +116,7 @@ export function Login() {
   // An emailed link opens this screen with its address and code filled in.
   const [link] = useState(() => new URLSearchParams(window.location.search));
   const info = useInfo(),
-    [pending, setPending] = useState(false),
+    [working, setPending] = useState(false),
     [emailOpen, setEmailOpen] = useState(false),
     [email, setEmail] = useState(() => link.get("email") ?? ""),
     [flow, setFlow] = useState<"code" | "reset" | null>(() =>
@@ -163,22 +185,46 @@ export function Login() {
     setPending(true);
     setLeaving(provider);
     setError(undefined);
-    const callbackURL = new URL(window.location.href);
-    callbackURL.searchParams.delete("error");
-    callbackURL.searchParams.delete("error_description");
-    void auth.signIn
-      .social({
-        provider,
-        callbackURL: callbackURL.href,
-        errorCallbackURL: `${window.location.origin}/login`,
-      })
-      .then(authResult)
-      .catch((cause) => {
-        setError(cause);
-        setPending(false);
-        setLeaving(undefined);
-      });
+    leaveFor(provider).catch((cause) => {
+      setError(cause);
+      setPending(false);
+      setLeaving(undefined);
+    });
   }
+  // With OIDC_AUTO_REDIRECT, a plain signed-out visit goes straight to the OIDC provider and comes
+  // back to this address. `?manual`, setup, invitations, emailed links, callback errors, and a
+  // return without a session keep the choice, and so does a start that failed.
+  const [heldAtStart] = useState(() => automaticSignIn.held() || link.has("error")),
+    [stopped, setStopped] = useState(false);
+  const redirecting =
+    !!info.data?.oidcAutoRedirect &&
+    !info.data.setupRequired &&
+    !heldAtStart &&
+    !stopped &&
+    !flow &&
+    !link.has("manual") &&
+    !window.location.pathname.startsWith("/invite/");
+  useEffect(() => {
+    // Development re-runs effects; the hold keeps it to one start.
+    if (!redirecting || automaticSignIn.held()) return;
+    leaveFor("oidc").catch((cause) => {
+      setStopped(true);
+      setError(cause);
+    });
+  }, [redirecting, setError]);
+  // A page the back button restores never left; let the person choose again.
+  useEffect(() => {
+    const restored = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      setStopped(true);
+      setPending(false);
+      setLeaving(undefined);
+    };
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, []);
+  const pending = working || redirecting,
+    leavingFor = redirecting ? "oidc" : leaving;
   if (info.isPending) return <Loading />;
   const setup = info.data?.setupRequired,
     providers = setup ? [] : (info.data?.providers ?? []),
@@ -301,7 +347,7 @@ export function Login() {
               disabled={pending}
               onClick={() => socialSignIn(provider.id)}
             >
-              {leaving === provider.id ? <Spinner /> : null}
+              {leavingFor === provider.id ? <Spinner /> : null}
               {t("shell.auth.signInWith", { provider: provider.name })}
             </Button>
           ))}
