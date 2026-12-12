@@ -1,0 +1,499 @@
+import {
+  ApiError,
+  commentSchema,
+  ticketSchema,
+  ticketListRowSchema,
+  ticketSummarySchema,
+  type ChangeEvent,
+  type Input,
+  type Operation,
+  type Output,
+  type OutputOf,
+  type Ticket,
+  type TicketSummary,
+} from "@kanvil/contracts";
+import type { InfiniteData, Query, QueryClient } from "@tanstack/query-core";
+import type { ApiClient } from "./index.ts";
+
+type Change = Pick<ChangeEvent, "type" | "data" | "projectId" | "ticketId"> & { saved?: Ticket };
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+const collections = new Set(["list_tickets", "list_my_work", "list_epic_tickets"]);
+const comments = new Set(["list_comments", "list_activity", "search_workspace", "notifications"]);
+
+// A write returns the ticket, not its server-side rank or the new page boundaries.
+function needsPage(
+  name: string,
+  input: Record<string, unknown>,
+  fields: Set<string>,
+  saved?: Ticket,
+) {
+  if (
+    name === "list_my_work" &&
+    (input.activity || fields.has("assigneeId") || fields.has("status"))
+  )
+    return true;
+  if (name === "list_epic_tickets") return fields.has("archived") || fields.has("epicId");
+  if (fields.has("archived") && input.archived !== "include") return true;
+  if (name === "list_tickets") {
+    if (
+      saved &&
+      input.stateId &&
+      input.stateId !== saved.stateId &&
+      !fields.has("stateId") &&
+      !fields.has("status")
+    )
+      return false;
+    if (input.stateId && (fields.has("stateId") || fields.has("status"))) return true;
+    if (input.parentId && fields.has("parentId")) return true;
+    if (input.epicId && fields.has("epicId")) return true;
+    if (input.due && fields.has("dueAt")) return true;
+    if (
+      (input.scheduledFrom || input.scheduledTo) &&
+      (fields.has("startAt") || fields.has("dueAt"))
+    )
+      return true;
+    for (const field of fields) {
+      const key =
+        field === "labels"
+          ? "label"
+          : field === "customFields"
+            ? "customField"
+            : field === "automationReady" || field === "holdReason"
+              ? "automation"
+              : field;
+      if (input[key] || input[key + "Not"]) return true;
+    }
+  }
+  if (
+    input.q &&
+    (!input.sort ||
+      ["title", "description", "acceptanceCriteria", "labels", "scopes"].some((key) =>
+        fields.has(key),
+      ))
+  )
+    return true;
+  const sort = typeof input.sort === "string" ? input.sort : "priority";
+  switch (sort) {
+    case "updated":
+      return true;
+    case "start":
+      return fields.has("startAt") || fields.has("dueAt");
+    case "due":
+      return fields.has("dueAt");
+    case "status":
+      return fields.has("stateId") || fields.has("status");
+    case "assignee":
+      return fields.has("assigneeId");
+    case "manual":
+      return fields.has("position");
+    default:
+      return fields.has(sort);
+  }
+}
+
+// A remote event gives no row. If membership and order are stable, only a page containing
+// this ticket needs to read it. Unknown cache shapes take the conservative path.
+function containsTicket(data: unknown, ticketId: string): boolean {
+  if (!record(data)) return true;
+  if (Array.isArray(data.pages))
+    return data.pages.some((page: unknown) => containsTicket(page, ticketId));
+  return (
+    !Array.isArray(data.items) ||
+    data.items.some((row: unknown) => !record(row) || row.id === ticketId)
+  );
+}
+
+// Project-wide reads that only change on these event families; ticket traffic leaves them alone.
+const settledBy: Record<string, string[]> = {
+  // A role edit rewrites the stand-in role of everyone holding it.
+  list_members: ["membership.", "role.", "project."],
+  list_workspace_members: ["membership.", "role.", "project."],
+  list_workspace_roles: ["role.", "membership.", "project."],
+  list_project_roles: ["role.", "membership.", "project."],
+  // An acceptance announces the new membership rather than an invitation change.
+  list_invitations: ["invitation.", "membership."],
+  list_project_labels: ["label.", "project.", "ticket."],
+  // Its ticket counts move with ticket traffic.
+  list_workflow_states: ["workflow.", "project.", "ticket."],
+  list_workspace_labels: ["label.", "project.", "ticket."],
+  // Its ticket counts move with ticket traffic.
+  list_epics: ["epic.", "project.", "ticket."],
+  // Its usage counts move with ticket traffic.
+  list_custom_fields: ["custom_field.", "project.", "ticket."],
+  list_calendar_feeds: ["calendar_feed.", "label.", "membership.", "project."],
+  list_label_colors: ["label."],
+  list_views: ["label.", "custom_field.", "project."],
+  get_project: ["project.", "label."],
+  list_project_destinations: ["destination.", "project."],
+  // Personal; writes invalidate it and pending sends poll it.
+  list_notification_channels: [],
+  // Personal; running imports poll them instead of refreshing on each record they write.
+  list_imports: [],
+  get_import: [],
+  // An account deletion announces itself as a membership change in every project it reached.
+  list_deleted_accounts: ["membership."],
+};
+// Direct writes and realtime deliveries use the same scope and derived-data rules.
+export function affectedBy(event: Change) {
+  const fields =
+    event.type === "ticket.updated" &&
+    Array.isArray(event.data.changedFields) &&
+    event.data.changedFields.length &&
+    event.data.changedFields.every((field) => typeof field === "string")
+      ? new Set<string>(event.data.changedFields)
+      : undefined;
+  return (query: Query) => {
+    const [namespace, , name, value] = query.queryKey;
+    if (namespace !== "kanvil") return false;
+    if (typeof name !== "string") return !event.type.startsWith("comment.") && !fields;
+    const input = record(value) ? value : {};
+    const data = query.state.data;
+    const detail =
+      name === "get_ticket" && record(data) && record(data.ticket) ? data.ticket : undefined;
+    // Relation rows also display the far side of cross-project links.
+    if (name === "list_relations" && event.ticketId && fields?.has("title") && Array.isArray(data))
+      return data.some(
+        (edge: unknown) =>
+          record(edge) && (edge.sourceId === event.ticketId || edge.targetId === event.ticketId),
+      );
+    if (
+      typeof input.projectId === "string" &&
+      input.projectId !== event.projectId &&
+      detail?.projectId !== event.projectId
+    )
+      return false;
+    // A dependency becoming complete (or reopening) can change another ticket's readiness.
+    if (
+      name === "get_ticket" &&
+      (fields?.has("status") || fields?.has("parentId") || event.type === "ticket.deleted")
+    )
+      return true;
+    if (
+      event.ticketId &&
+      typeof input.ticketId === "string" &&
+      input.ticketId !== event.ticketId &&
+      input.ticketId !== event.data.key &&
+      detail?.id !== event.ticketId &&
+      detail?.key !== event.ticketId
+    )
+      return false;
+    if (event.type === "subscription.changed") return name === "get_ticket";
+    if (event.type.startsWith("comment.")) {
+      if (name === "list_my_work") return !!input.activity;
+      // Adding a comment also subscribes its author.
+      if (name === "get_ticket") return event.type === "comment.created";
+      return comments.has(name);
+    }
+    const families = settledBy[name];
+    if (families && !families.some((family) => event.type.startsWith(family))) return false;
+    if (!fields || !event.ticketId) return true;
+    // The read may have started before this write and contain an older version, including
+    // the first fetch of a new page. An exact ticket ID or key has already narrowed the scope.
+    if (query.state.fetchStatus === "fetching" && (name === "get_ticket" || collections.has(name)))
+      return true;
+    const changed = (...keys: string[]) => keys.some((key) => fields.has(key));
+    if (collections.has(name)) {
+      if (needsPage(name, input, fields, event.saved)) return true;
+      return !event.saved && containsTicket(data, event.ticketId);
+    }
+    switch (name) {
+      case "get_ticket":
+        return (
+          !event.saved ||
+          changed(
+            "status",
+            "stateId",
+            "archived",
+            "description",
+            "acceptanceCriteria",
+            "difficulty",
+            "holdReason",
+            "automationReady",
+            "assigneeId",
+          )
+        );
+      case "list_projects":
+        return changed("status", "archived", "dueAt");
+      case "list_workflow_states":
+        return changed("status", "stateId", "archived");
+      case "list_custom_fields":
+        return changed("customFields", "archived");
+      case "list_project_labels":
+      case "list_workspace_labels":
+        return changed("labels");
+      case "list_ticket_labels":
+        return changed("labels", "archived");
+      case "list_epics":
+      case "get_epic":
+        return changed("status", "epicId", "archived");
+      case "list_comments":
+      case "list_attachments":
+      case "list_evidence":
+      case "list_resources":
+      case "list_time_entries":
+      case "list_workspaces":
+      case "notification-preferences":
+        return false;
+      default:
+        return true;
+    }
+  };
+}
+
+// Extends realtime invalidation with one active refresh and one accumulated follow-up.
+export function createRefreshQueue(
+  refresh: (events: ChangeEvent[] | undefined) => Promise<unknown>,
+  signal: AbortSignal,
+) {
+  let pending: ChangeEvent[] = [];
+  let full = false;
+  let running: Promise<void> | undefined;
+  const drain = (): Promise<void> => {
+    if (running) return running;
+    running = Promise.resolve()
+      .then(async () => {
+        while (!signal.aborted && (full || pending.length)) {
+          const batch = full ? undefined : pending;
+          pending = [];
+          full = false;
+          await refresh(batch);
+        }
+      })
+      .finally(() => {
+        running = undefined;
+        if (!signal.aborted && (full || pending.length)) return drain();
+        return undefined;
+      });
+    return running;
+  };
+  return {
+    push: (event: ChangeEvent) => {
+      if (signal.aborted) return;
+      pending.push(event);
+      void drain().catch(() => {});
+    },
+    flush: () => {
+      if (signal.aborted) return Promise.resolve();
+      full = true;
+      return drain();
+    },
+  };
+}
+
+// The stream and a successful write can arrive in either order. Keep the recent identities
+// with the signed-in cache, never in persisted account data. Event IDs alone cannot identify
+// the copy returned by a mutation.
+const applied = new WeakMap<QueryClient, Set<string>>();
+function firstDelivery(cache: QueryClient, change: Change) {
+  const { type, projectId, ticketId, data } = change;
+  let key: string;
+  if (type === "ticket.updated" && ticketId && typeof data.version === "number")
+    key = JSON.stringify([type, projectId, ticketId, data.version]);
+  else if (
+    type.startsWith("comment.") &&
+    typeof data.commentId === "string" &&
+    (type !== "comment.updated" || typeof data.version === "number")
+  )
+    key = JSON.stringify([
+      type,
+      projectId,
+      data.commentId,
+      type === "comment.updated" ? data.version : null,
+    ]);
+  else return true;
+  const recent = applied.get(cache) ?? new Set<string>();
+  if (recent.has(key)) return false;
+  recent.add(key);
+  if (recent.size > 1024) recent.delete(recent.values().next().value!);
+  applied.set(cache, recent);
+  return true;
+}
+
+type Page = { items: TicketSummary[] };
+function applySaved(cache: QueryClient, saved: Map<string, Ticket>) {
+  for (const query of cache.getQueryCache().findAll({ queryKey: ["kanvil"] })) {
+    const [, , name, input] = query.queryKey;
+    const error = query.state.error;
+    if (error instanceof ApiError && error.status < 500) continue;
+    const invalidated = query.state.isInvalidated;
+    const options = { updatedAt: query.state.dataUpdatedAt };
+    if (name === "get_ticket") {
+      cache.setQueryData<Output<"get_ticket">>(
+        query.queryKey,
+        (detail) => {
+          const ticket = detail && saved.get(detail.ticket.id);
+          if (
+            !ticket ||
+            !detail ||
+            ticket.version < detail.ticket.version ||
+            ticket.projectId !== detail.ticket.projectId
+          )
+            return undefined;
+          return { ...detail, ticket };
+        },
+        options,
+      );
+    } else if (typeof name === "string" && collections.has(name) && record(input)) {
+      const patch = (page: Page) => {
+        let changed = false;
+        const items = page.items.map((row) => {
+          const ticket = saved.get(row.id);
+          if (!ticket || ticket.version < row.version || ticket.projectId !== row.projectId)
+            return row;
+          changed = true;
+          if (input.view === "summary") return ticketSummarySchema.parse(ticket);
+          return input.view === "list" ? ticketListRowSchema.parse(ticket) : ticket;
+        });
+        return changed ? { ...page, items } : page;
+      };
+      cache.setQueryData<Page | InfiniteData<Page>>(
+        query.queryKey,
+        (data) => {
+          if (!data) return undefined;
+          if ("pages" in data) {
+            const pages = data.pages.map(patch);
+            return pages.some((page, i) => page !== data.pages[i]) ? { ...data, pages } : undefined;
+          }
+          const next = patch(data);
+          return next === data ? undefined : next;
+        },
+        options,
+      );
+    }
+    // A patch to one record cannot make a previously invalidated collection fresh.
+    if (invalidated) query.invalidate();
+  }
+}
+
+export function refreshCache(cache: QueryClient, changes?: Change[]) {
+  if (!changes) {
+    applied.delete(cache);
+    void cache.cancelQueries({ queryKey: ["kanvil"], fetchStatus: "fetching" });
+    return cache.invalidateQueries({ queryKey: ["kanvil"] });
+  }
+  const updates = new Map<string, Ticket>();
+  for (const { saved } of changes)
+    if (saved && (updates.get(saved.id)?.version ?? 0) < saved.version)
+      updates.set(saved.id, saved);
+  const fresh = changes.filter((change) => firstDelivery(cache, change));
+  const matches = fresh.map(affectedBy);
+  // TanStack normally reuses a first fetch which has no data yet. Cancel an older read
+  // before applying a versioned result, then restart it so unobserved metadata is current.
+  const affected = new Set(
+    cache.getQueryCache().findAll({
+      queryKey: ["kanvil"],
+      predicate: (query) => matches.some((test) => test(query)),
+    }),
+  );
+  const predicate = (query: Query) => affected.has(query);
+  if (affected.size) void cache.cancelQueries({ predicate, fetchStatus: "fetching" });
+  if (updates.size) applySaved(cache, updates);
+  return affected.size ? cache.invalidateQueries({ predicate }) : Promise.resolve();
+}
+
+function mutationChanges(name: Operation, input: unknown, result: unknown): Change[] | undefined {
+  if (!record(input)) return undefined;
+  if (
+    name === "set_subscription" &&
+    typeof input.projectId === "string" &&
+    typeof input.ticketId === "string"
+  )
+    return [
+      {
+        type: "subscription.changed",
+        projectId: input.projectId,
+        ticketId: input.ticketId,
+        data: {},
+      },
+    ];
+  if (name === "add_comment" || name === "update_comment") {
+    const comment = commentSchema.parse(result);
+    return [
+      {
+        type: name === "add_comment" ? "comment.created" : "comment.updated",
+        projectId: comment.projectId,
+        ticketId: comment.ticketId,
+        data: { commentId: comment.id, version: comment.version },
+      },
+    ];
+  }
+  if (name === "delete_comment" && typeof input.projectId === "string")
+    return [
+      {
+        type: "comment.deleted",
+        projectId: input.projectId,
+        ticketId: null,
+        data: { commentId: input.commentId },
+      },
+    ];
+  if (
+    name === "update_ticket" ||
+    name === "update_ticket_labels" ||
+    name === "bulk_update_tickets" ||
+    name === "move_ticket"
+  ) {
+    const fields = new Set(
+      name === "update_ticket_labels"
+        ? ["labels"]
+        : name === "move_ticket"
+          ? ["position", ...("status" in input || "stateId" in input ? ["status"] : [])]
+          : Object.keys(record(input.changes) ? input.changes : {}),
+    );
+    if (fields.has("status") || fields.has("stateId")) {
+      fields.add("status");
+      fields.add("stateId");
+    }
+    return (Array.isArray(result) ? result : [result]).map((item: unknown) => {
+      const saved = ticketSchema.parse(item);
+      return {
+        type: "ticket.updated",
+        projectId: saved.projectId,
+        ticketId: saved.id,
+        saved,
+        data: { version: saved.version, key: saved.key, changedFields: [...fields] },
+      };
+    });
+  }
+  return undefined;
+}
+
+export function cachedAction<K extends Operation>(
+  api: ApiClient,
+  cache: QueryClient,
+  name: K,
+  before?: (saved: OutputOf<K, Input<K>>) => unknown,
+) {
+  return {
+    ...api.action(name),
+    // A rejected batch or optimistic edit needs current versions before the user retries.
+    onError: async (_error: unknown, input: Input<K>) => {
+      if (
+        !["update_ticket", "bulk_update_tickets", "bulk_delete_tickets", "move_ticket"].includes(
+          name,
+        ) ||
+        !("projectId" in input) ||
+        typeof input.projectId !== "string"
+      )
+        return;
+      await refreshCache(cache, [
+        {
+          projectId: input.projectId,
+          ticketId:
+            "ticketId" in input && typeof input.ticketId === "string" ? input.ticketId : null,
+          type: "ticket.updated",
+          data: {},
+        },
+      ]);
+    },
+    onSuccess: async (saved: OutputOf<K, Input<K>>, input: Input<K>) => {
+      await before?.(saved);
+      await refreshCache(cache, mutationChanges(name, input, saved));
+    },
+  };
+}
+
+export function liveRefresh(cache: QueryClient, signal: AbortSignal) {
+  const queue = createRefreshQueue((events) => refreshCache(cache, events), signal);
+  return (event?: ChangeEvent) => (event ? queue.push(event) : queue.flush());
+}

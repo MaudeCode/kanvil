@@ -13,7 +13,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Plus,
@@ -1104,7 +1104,6 @@ export function TicketList({
       releaseWrite.current = undefined;
       release?.();
     }),
-    cache = useQueryClient(),
     [announcement, setAnnouncement] = useState(""),
     followActive = useRef(false);
   // Moves made before the previous one is saved wait their turn and use the version it returned,
@@ -1166,7 +1165,6 @@ export function TicketList({
               ...(changed ? propertyChange("status", changed) : {}),
             })
             .catch((error: unknown) => {
-              void cache.invalidateQueries({ queryKey: ["kanvil"] });
               reportError(error);
             })
             .finally(() => {

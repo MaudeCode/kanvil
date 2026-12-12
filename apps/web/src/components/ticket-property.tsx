@@ -680,7 +680,6 @@ export function useTicketChange(ticket?: Pick<Ticket, "id" | "projectId" | "vers
           changes: patch,
         })
         .catch((error: unknown) => {
-          void cache.invalidateQueries({ queryKey: ["kanvil"] });
           reportError(error);
         });
     },

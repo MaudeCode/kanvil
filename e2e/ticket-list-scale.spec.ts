@@ -61,12 +61,13 @@ const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" 
 // Count completed API responses started inside the action window. Exclude the long-lived feed.
 function traffic(page: Page, since = 0) {
   return page.evaluate((start) => {
-    const totals = { requests: 0, encodedBytes: 0, decodedBytes: 0 };
+    const totals = { requests: 0, listReads: 0, encodedBytes: 0, decodedBytes: 0 };
     for (const entry of performance.getEntriesByType("resource")) {
       if (!(entry instanceof PerformanceResourceTiming) || entry.startTime < start) continue;
       const path = new URL(entry.name).pathname;
       if (!path.startsWith("/api/v1/") || path === "/api/v1/events") continue;
       totals.requests++;
+      if (path.endsWith("/tickets") || path.endsWith("/my-work")) totals.listReads++;
       totals.encodedBytes += entry.encodedBodySize;
       totals.decodedBytes += entry.decodedBodySize;
     }
@@ -851,6 +852,8 @@ if (benchmark) {
     await expect(ticket.locator("[data-priority=urgent]")).toBeVisible();
     await performanceRun.sample("inline edit");
     const edit = await traffic(page, editStart);
+    // A stream event racing ahead of the write response may revalidate its own page.
+    expect(edit.listReads).toBeLessThanOrEqual(1);
 
     await ticket.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Preview", exact: true }).click();
@@ -863,6 +866,7 @@ if (benchmark) {
     await expect(sheet.getByText(note, { exact: true })).toBeVisible();
     await performanceRun.sample("comment");
     const comment = await traffic(page, commentStart);
+    expect(comment.listReads).toBe(0);
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
 

@@ -66,7 +66,7 @@ Kanvil is an MIT-licensed, self-hosted ticketing system for agents and people: w
 
 ### Data
 
-- Read through `api.query(name, input)` and write through `useOperation(name)`, which invalidates the `kanvil` query namespace on success. The realtime watcher invalidates only the queries an event can have changed (`affectedBy` in `data.tsx`: same project, same ticket when the event names one, membership and label lists only on their own event families), so lists stay current without polling or refetching unrelated screens. Rows that arrive this way get the `row-in` highlight.
+- Read through `api.query(name, input)` or `api.ticketRows` and write through `useOperation(name)`. Web and mobile use the shared client’s `cachedAction` and `liveRefresh` in `packages/client/src/refresh.ts`. Apply returned ticket versions to existing cache entries. Refresh collections when their filters, order or derived fields can change. Keep membership, role and label reads scoped to relevant events, and fall back to a complete account refresh when change details are insufficient. Rows that arrive through realtime get the `row-in` highlight.
 - `useProjectAccess(projectId)` is the only source for `canWrite` and `canAdmin` in the UI.
 - Query `list_ticket_labels` or the `ProjectLabelProvider` catalog for label choices; never derive them from a page of tickets.
 - Account cache persistence must be paused before clearing private browser data on sign-out.
