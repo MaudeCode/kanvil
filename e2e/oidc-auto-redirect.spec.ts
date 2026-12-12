@@ -120,9 +120,12 @@ test("signs a signed-out deep link in through OIDC once and keeps the choice aft
 });
 
 test("leaves a stable choice with retry when automatic OIDC sign-in fails", async ({
+  page,
   browser,
   baseURL,
 }) => {
+  // The owner exists, so the sign-in screen lists providers instead of setup.
+  await signIn(page);
   const context = await guestContext(browser, baseURL);
   try {
     await autoRedirect(context);
@@ -157,9 +160,12 @@ test("leaves a stable choice with retry when automatic OIDC sign-in fails", asyn
 });
 
 test("keeps the choice when automatic sign-in is off and at the manual sign-in address", async ({
+  page,
   browser,
   baseURL,
 }) => {
+  // The owner exists, so the sign-in screen lists providers instead of setup.
+  await signIn(page);
   const context = await guestContext(browser, baseURL);
   try {
     const provider = await answerOIDC(context);
@@ -168,6 +174,10 @@ test("keeps the choice when automatic sign-in is off and at the manual sign-in a
     await expectChoice(guest);
     await autoRedirect(context);
     await guest.goto("/login?manual");
+    await expectChoice(guest);
+    // An emailed code or reset link keeps the choice after its own form is left.
+    await guest.goto("/login?email=coder%40example.test&code=123456");
+    await guest.getByRole("button", { name: "Back to sign in", exact: true }).click();
     await expectChoice(guest);
     expect(provider.visits).toBe(0);
   } finally {

@@ -201,7 +201,7 @@ export function Login() {
     !info.data.setupRequired &&
     !heldAtStart &&
     !stopped &&
-    !flow &&
+    !link.has("code") &&
     !link.has("manual") &&
     !window.location.pathname.startsWith("/invite/");
   useEffect(() => {
