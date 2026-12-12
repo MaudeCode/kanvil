@@ -806,10 +806,9 @@ export const ticketSummarySchema = ticketSchema.pick({
   version: true,
 });
 export type TicketSummary = z.output<typeof ticketSummarySchema>;
-// `full` (the default) returns whole tickets; `summary` returns `ticketSummarySchema` rows.
 export const listView = z.enum(["summary", "full"]);
 const ticketView = { view: listView.default("full") };
-// A full ticket, or its summary when the request asked for `view: "summary"`.
+// A full ticket or its summary, according to the requested view and operation default.
 const ticketRow = z.union([ticketSchema, ticketSummarySchema]);
 // A workspace's group of tickets from any of its projects, or from projects in any workspace when
 // `allowOtherWorkspaces` is set. There is no deletion; archive instead.
@@ -3203,12 +3202,12 @@ export const operations = {
     { mcp: "core" },
   ),
   list_eligible_tickets: op(
-    projectInput.extend(pagination),
-    page(z.object({ ticket: ticketSchema, readiness: readinessSchema })),
+    projectInput.extend({ ...pagination, view: listView.default("summary") }),
+    page(z.object({ ticket: ticketRow, readiness: readinessSchema })),
     "GET",
     "/projects/{projectId}/eligibility",
     "read",
-    "Inspect eligibility and explicit blocking reasons for open tickets.",
+    'Inspect open tickets with every readiness reason. The default summary omits `description` and `acceptanceCriteria`. Pass `view: "full"` for whole tickets.',
     { mcp: "core" },
   ),
   list_relations: op(
@@ -4036,7 +4035,7 @@ export const permissionScope = (permission: Permission): (typeof scopes)[number]
 export type Input<K extends Operation> = z.input<(typeof operations)[K]["input"]>;
 export type ParsedInput<K extends Operation> = z.output<(typeof operations)[K]["input"]>;
 export type Output<K extends Operation> = z.output<(typeof operations)[K]["output"]>;
-// Narrows an output to whole tickets: summary rows only answer `view: "summary"`.
+// Narrows an output to whole tickets when the request guarantees the full view.
 type FullTickets<T> = T extends Ticket
   ? T
   : T extends TicketSummary
@@ -4049,10 +4048,12 @@ type FullTickets<T> = T extends Ticket
 type ViewOperation = {
   [K in Operation]: "view" extends keyof ParsedInput<K> ? K : never;
 }[Operation];
-// Epic lists default to summaries. Ticket lists default to whole tickets.
-export type OutputOf<K extends Operation, I> = K extends "list_epics"
+// Epic and eligibility lists require an explicit full view. Other lists default to whole tickets.
+export type OutputOf<K extends Operation, I> = K extends "list_epics" | "list_eligible_tickets"
   ? I extends { view: "full" }
-    ? { items: Output<"get_epic">[]; total: number }
+    ? K extends "list_epics"
+      ? { items: Output<"get_epic">[]; total: number }
+      : FullTickets<Output<K>>
     : Output<K>
   : K extends ViewOperation
     ? unknown extends I

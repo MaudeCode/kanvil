@@ -1553,6 +1553,39 @@ describe("ticket operations on PostgreSQL", () => {
     );
     expect(items.find((item) => item.ticket.id === ime.id)?.snippet).toContain("IME composition");
   });
+  it("summarizes eligible ticket rows by default without losing readiness reasons", async () => {
+    const input = { projectId: project.id };
+    const blocker = await ticket();
+    const dependent = await domain.execute(
+      "create_ticket",
+      {
+        ...input,
+        title: "Blocked work",
+        description: "Requires the prerequisite.",
+        acceptanceCriteria: "Verify the dependency.",
+        blockedBy: [blocker.id],
+      },
+      owner,
+    );
+    const page = await domain.execute("list_eligible_tickets", input, owner);
+    const summaries = await domain.execute(
+      "list_tickets",
+      { ...input, view: "summary", sort: "number", order: "asc" },
+      owner,
+    );
+    expect(page.items.map((row) => row.ticket)).toEqual(summaries.items);
+    expect(page.items[1]?.readiness).toMatchObject({
+      ready: false,
+      reasons: [
+        { code: "not_enabled" },
+        { code: "missing_difficulty" },
+        { code: "dependency", ticketId: blocker.id },
+      ],
+    });
+    const full = await domain.execute("list_eligible_tickets", { ...input, view: "full" }, owner);
+    expect(full.items.map((row) => row.ticket)).toEqual([blocker, dependent]);
+    expect(full.items.map((row) => row.readiness)).toEqual(page.items.map((row) => row.readiness));
+  });
   it("returns compact summary rows with a snippet of the matching text", async () => {
     const token = `sum${crypto.randomUUID().slice(0, 8)}`;
     const body = "x".repeat(5000);

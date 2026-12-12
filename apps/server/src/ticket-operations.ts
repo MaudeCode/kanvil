@@ -1275,7 +1275,7 @@ export const ticketHandlers: Pick<
     const eligibility = await readinessMany(ctx, page.items);
     return {
       items: page.items.map((ticket) => ({
-        ticket,
+        ticket: input.view === "summary" ? summarize(ticket) : ticket,
         readiness: requireRow(eligibility.get(ticket.id)),
       })),
       total: page.total,
