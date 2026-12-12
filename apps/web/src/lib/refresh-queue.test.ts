@@ -291,6 +291,43 @@ it.each(["web", "native"])(
   },
 );
 
+it.each(["overdue", "today", "week"] as const)(
+  "reconciles the %s list on local completion and remote reopening without a date change",
+  async (due) => {
+    const cache = new QueryClient();
+    const row = ticketListRowSchema.parse({ ...ticket, dueAt: event.createdAt });
+    const list = api.ticketRows("list_tickets", {
+      projectId: ticket.projectId,
+      due,
+      sort: "number",
+    });
+    const empty = { items: [], total: 0 };
+    let page = { items: [row], total: 1 };
+    const stop = new QueryObserver(cache, {
+      queryKey: list.queryKey,
+      initialData: page,
+      staleTime: Infinity,
+      queryFn: async () => page,
+    }).subscribe(() => {});
+    try {
+      page = empty;
+      await cachedAction(api, cache, "update_ticket").onSuccess(
+        { ...ticket, dueAt: row.dueAt, status: "done", version: 2 },
+        { ...edit, changes: { status: "done" } },
+      );
+      expect(cache.getQueryData(list.queryKey)).toEqual(empty);
+      page = { items: [{ ...row, version: 3 }], total: 1 };
+      await refreshCache(cache, [
+        { ...change, data: { key: ticket.key, changedFields: ["status"], version: 3 } },
+      ]);
+      expect(cache.getQueryData(list.queryKey)).toEqual(page);
+    } finally {
+      stop();
+      cache.clear();
+    }
+  },
+);
+
 it("does not let a read started before a write overwrite the saved version", async () => {
   const cache = new QueryClient();
   const held = deferred();

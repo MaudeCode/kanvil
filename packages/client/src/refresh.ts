@@ -47,7 +47,12 @@ function needsPage(
     if (input.stateId && (fields.has("stateId") || fields.has("status"))) return true;
     if (input.parentId && fields.has("parentId")) return true;
     if (input.epicId && fields.has("epicId")) return true;
-    if (input.due && fields.has("dueAt")) return true;
+    // dueWhere restricts relative windows to open tickets. Scheduled and undated
+    // filters depend only on the presence of a date.
+    if (input.due) {
+      const openOnly = input.due !== "scheduled" && input.due !== "none";
+      if (fields.has("dueAt") || (openOnly && fields.has("status"))) return true;
+    }
     if (
       (input.scheduledFrom || input.scheduledTo) &&
       (fields.has("startAt") || fields.has("dueAt"))
