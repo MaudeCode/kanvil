@@ -43,6 +43,11 @@ test("moves a ticket between projects and changes a prefix without breaking old 
   await page.getByRole("menuitem", { name: "Move to project…", exact: true }).click();
   let dialog = page.getByRole("dialog", { name: `Move ${parent.key}`, exact: true });
   await dialog.getByRole("combobox", { name: "Project", exact: true }).click();
+  // Even a single scaled frame can put a scrolled option under the wrong pointer position.
+  const picker = page.locator('[data-slot="popover-content"]').filter({
+    has: page.getByRole("option", { name: destination.name }),
+  });
+  expect(await picker.evaluate((popup) => getComputedStyle(popup).animationName)).toBe("none");
   await expect(page.getByRole("option", { name: source.name })).toHaveCount(0);
   await page.getByRole("option", { name: destination.name }).click();
   await expect(dialog.getByText("Resolve before moving", { exact: true })).toBeVisible();
