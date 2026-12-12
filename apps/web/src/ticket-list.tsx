@@ -1,6 +1,6 @@
 import { dueWindows, dueWindow, dueWindowLabel } from "@kanvil/contracts/schedule";
 import { toast } from "sonner";
-import { createQuerySnapshot } from "./lib/query-snapshot.ts";
+import { createPageQueue, createQuerySnapshot, usePageBatch } from "./lib/query-snapshot.ts";
 import { VirtualTicketRows } from "./components/virtual-ticket-rows.tsx";
 import { TicketContextMenu } from "./components/object-context-menu.tsx";
 import {
@@ -24,6 +24,7 @@ import {
   ArrowDown,
   ArrowLeft,
   NotebookTabs,
+  RefreshCw,
 } from "lucide-react";
 import { format, isValid, parseISO, startOfToday } from "date-fns";
 import {
@@ -227,6 +228,7 @@ const PropertyCell = memo(function TicketPropertyCell<P extends PropertyName>({
 // Built at render, so headers and accessible names follow the interface language.
 const ticketColumns = (
   locale: ReturnType<typeof activeLocale>,
+  incomplete: boolean,
 ): ColumnDef<typeof features, TicketListRow>[] => [
   {
     id: "select",
@@ -236,6 +238,7 @@ const ticketColumns = (
     header: ({ table }) => (
       <Check
         label={t("ticket.list.selectAll")}
+        disabled={incomplete}
         className="sr-checkbox"
         checked={table.getIsAllRowsSelected()}
         indeterminate={table.getIsSomeRowsSelected() && !table.getIsAllRowsSelected()}
@@ -527,6 +530,7 @@ export function TicketList({
   // neither is part of a saved view.
   const { peek, peekProject: _peekProject, period, ...filters } = route;
   const filterRoute = JSON.stringify(filters);
+  const [loadPage] = useState(() => createPageQueue(6));
   const [combinePages] = useState(() =>
     createQuerySnapshot<{ items: TicketListRow[]; total: number }>(),
   );
@@ -642,8 +646,8 @@ export function TicketList({
   );
   const queryState = useQueries({
     combine: combinePages,
-    queries: pageQueries.map(({ entry, offset }) =>
-      project
+    queries: pageQueries.map(({ entry, offset }) => {
+      const query = project
         ? api.ticketRows("list_tickets", {
             projectId: project.id,
             ...search,
@@ -668,11 +672,22 @@ export function TicketList({
             order: search.order,
             offset,
             limit: pageSize,
-          }),
-    ),
+          });
+      const deprioritize = !board && collapsed.has(entry.id);
+      return {
+        ...query,
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          loadPage(query.queryFn, signal, deprioritize ? "collapsed" : offset ? "more" : "first"),
+      };
+    }),
   });
   const queries = queryState.states;
-  const pageData = queryState.pages;
+  const pending = queries.some((query) => query.isPending);
+  const failed = queries.some((query) => query.error);
+  const totalsKnown = pageQueries.every(
+    ({ offset }, index) => offset !== 0 || !!queryState.pages[index],
+  );
+  const pageData = usePageBatch(pageQueries, queryState.pages, totalsKnown && pending && !failed);
   const [seen, setSeen] = useState<{ filterKey: string; ids: string | null; fresh: Set<string> }>({
     filterKey,
     ids: null,
@@ -694,28 +709,23 @@ export function TicketList({
       Math.max(1, Math.ceil((totals.get(entry.id) ?? 0) / pageSize)),
     ]),
   );
-  const missingPages = fetches.some(
-    (entry) => (pages[entry.id] ?? 1) < (requiredPages[entry.id] ?? 1),
-  );
-  // Load every page immediately, but build the initial row model only once all pages arrive.
-  if (missingPages) setPaging({ filterKey, pages: requiredPages });
-  const loading = workflowPending || missingPages || queries.some((query) => query.isPending);
-  const failed = queries.some((query) => query.error);
-  const renderPages = (seen.filterKey === filterKey && seen.ids !== null) || (!loading && !failed);
+  const resize = fetches.some((entry) => (pages[entry.id] ?? 1) !== requiredPages[entry.id]);
+  // Keep page indexes in server order even when the network completes them out of order.
+  if (resize) setPaging({ filterKey, pages: requiredPages });
+  const loading = workflowPending || resize || pending;
+  const incomplete = loading || failed;
   const groups = useMemo(
     () =>
       fetches.map((entry) => ({
         entry,
         data: {
-          items: renderPages
-            ? pageQueries.flatMap((query, index) =>
-                query.entry.id === entry.id ? (pageData[index]?.items ?? []) : [],
-              )
-            : [],
+          items: pageQueries.flatMap((query, index) =>
+            query.entry.id === entry.id ? (pageData[index]?.items ?? []) : [],
+          ),
           total: totals.get(entry.id) ?? 0,
         },
       })),
-    [fetches, pageQueries, pageData, renderPages, totals],
+    [fetches, pageQueries, pageData, totals],
   );
   const latest = useMemo(() => {
     const records = new Map<string, TicketListRow>();
@@ -733,7 +743,7 @@ export function TicketList({
   const currentIds = useMemo(() => [...latest.keys()].join("\n"), [latest]);
   if (seen.filterKey !== filterKey) setSeen({ filterKey, ids: null, fresh: new Set() });
   else if (seen.ids === null) {
-    if (!loading && !failed) setSeen({ filterKey, ids: currentIds, fresh: new Set() });
+    if (!incomplete) setSeen({ filterKey, ids: currentIds, fresh: new Set() });
   } else if (seen.ids !== currentIds) {
     const known = new Set(seen.ids.split("\n"));
     setSeen({
@@ -809,9 +819,8 @@ export function TicketList({
     [all, sections, grouped, board, collapsed],
   );
   const tickets = {
-    // A realtime count can add a page after initial completion. Keep the scroll owner and
-    // virtualizers mounted while that page arrives, rather than replaying active-row reveals.
-    isPending: loading && (seen.filterKey !== filterKey || seen.ids === null),
+    // Keep the same scroll owner mounted from the first successful page through retries.
+    isPending: !all.length && incomplete,
     error: queries.find((query) => query.error)?.error,
     data: {
       items: visibleTickets,
@@ -836,8 +845,12 @@ export function TicketList({
   const fields = useCustomFields(project?.id);
   const locale = activeLocale();
   const columns = useMemo(
-    () => [...ticketColumns(locale), ...(fields.data ?? []).map(fieldColumn), ...timeColumns()],
-    [fields.data, locale],
+    () => [
+      ...ticketColumns(locale, incomplete),
+      ...(fields.data ?? []).map(fieldColumn),
+      ...timeColumns(),
+    ],
+    [fields.data, locale, incomplete],
   );
   const columnVisibility = useMemo(
     () => ({
@@ -921,7 +934,7 @@ export function TicketList({
     return {
       checked: count > 0 && count === rows.length,
       indeterminate: count > 0 && count < rows.length,
-      disabled: !rows.length,
+      disabled: incomplete || !rows.length,
       onCheckedChange: (checked: boolean) =>
         table.setRowSelection((previous) => {
           const next = { ...previous };
@@ -949,8 +962,8 @@ export function TicketList({
         : source
       : "";
   useEffect(() => {
-    if (!loading && project) writeListOrder(project.id, orderKey ? orderKey.split("\n") : []);
-  }, [loading, project, orderKey]);
+    if (project) writeListOrder(project.id, orderKey ? orderKey.split("\n") : []);
+  }, [project, orderKey]);
   // Keyboard highlight: J/K or arrows move it, Enter opens, Space previews, X selects, S/P/A edit
   // a property.
   const [active, setActive] = useState<string | null>(peek ?? null);
@@ -1079,8 +1092,11 @@ export function TicketList({
   );
   // Moves: the manual order (`sort: manual`) and status steps are one versioned write. Keys, the
   // ticket menu, and drag and drop all resolve to a placement and go through `place`.
+  // A completed collection can gain a trailing page after a status move. Keep neighboring
+  // moves available against the known rows while that page catches up.
+  const orderReady = !failed && (!loading || (seen.filterKey === filterKey && seen.ids !== null));
   const manual = search.sort === "manual",
-    reorderable = canWrite && manual,
+    reorderable = canWrite && manual && orderReady,
     descending = (search.order ?? defaultOrder[search.sort]) === "desc";
   const moveTicket = useOperation("move_ticket", (saved) => {
       savedVersions.current.set(saved.id, saved.version);
@@ -1104,6 +1120,7 @@ export function TicketList({
     ticket: TicketListRow,
     { anchor: neighborId, below = false, status }: Placement,
   ) => {
+    if (!orderReady) return;
     const changed = status && !sameStatus(ticket, status) ? status : undefined,
       neighbor = neighborId ? latest.get(neighborId) : undefined;
     if (!neighbor && !changed) return;
@@ -1164,6 +1181,7 @@ export function TicketList({
   // Status steps work in any order; in the manual order the ticket arrives on top of its new
   // section. Top, up, down, and bottom need the manual order.
   const targetFor = (ticket: TicketListRow, command: MoveCommand): Placement | undefined => {
+    if (!orderReady) return undefined;
     if (command === "previous" || command === "next") {
       // A project steps through its workflow states; My work, across projects, through categories.
       const steps: StatusValue[] = workflow.length ? workflow.map(stateValue) : [...states],
@@ -1264,7 +1282,7 @@ export function TicketList({
       params: { projectId: ticket.projectId, ticketId: ticket.id },
     });
   };
-  const empty = !tickets.error && tickets.data.total === 0 && (
+  const empty = !incomplete && tickets.data.total === 0 && (
     <EmptyState
       title={
         !isDefault || search.q
@@ -1355,6 +1373,7 @@ export function TicketList({
                 <DropdownMenuGroup>
                   {canWrite && !schedule && (
                     <DropdownMenuItem
+                      disabled={incomplete}
                       onClick={() => table.toggleAllRowsSelected(!table.getIsAllRowsSelected())}
                     >
                       {table.getIsAllRowsSelected()
@@ -1464,8 +1483,23 @@ export function TicketList({
           }}
         />
       )}
-      <ErrorNotice error={tickets.error ?? deleteView.error} />
-      {canWrite && selected.length > 0 && (
+      <ErrorNotice
+        error={tickets.error ?? deleteView.error}
+        action={
+          tickets.error && (
+            <IconButton
+              label={t("ticket.list.retry")}
+              disabled={queries.some((query) => query.error && query.isFetching)}
+              onClick={() => {
+                for (const query of queries) if (query.error) void query.refetch();
+              }}
+            >
+              <RefreshCw />
+            </IconButton>
+          )
+        }
+      />
+      {canWrite && !incomplete && selected.length > 0 && (
         <TicketSelectionToolbar
           selected={selected}
           total={orderedIds.length}
@@ -1473,21 +1507,13 @@ export function TicketList({
           onClear={() => table.resetRowSelection()}
         />
       )}
-      {tickets.error ? (
-        <Button
-          disabled={queries.some((query) => query.error && query.isFetching)}
-          onClick={() => {
-            for (const query of queries) if (query.error) void query.refetch();
-          }}
-        >
-          {t("ticket.list.retry")}
-        </Button>
-      ) : tickets.isPending ? (
-        <Loading />
+      {tickets.isPending ? (
+        !tickets.error && <Loading />
       ) : board ? (
         <div
           role="region"
           aria-label={t("ticket.list.board")}
+          aria-busy={incomplete}
           className={cn(
             "ticket-board relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain",
             densityClass,
@@ -1570,7 +1596,7 @@ export function TicketList({
                               data-active={active === row.id || undefined}
                               data-fresh={seen.fresh.has(row.id) || undefined}
                               {...drag.item(row.id, {
-                                draggable: canWrite,
+                                draggable: canWrite && orderReady,
                                 accepts: accepts(section),
                               })}
                               onDragEnd={() => {
@@ -1644,6 +1670,7 @@ export function TicketList({
               wrapper is the single accessible table. */}
           <div
             role="table"
+            aria-busy={incomplete}
             aria-rowcount={orderedIds.length + (grouped ? sections.length : 0) + 1}
             aria-label={t("ticket.list.tickets")}
             className={cn(
@@ -1849,11 +1876,20 @@ export function TicketList({
           {empty}
         </div>
       )}
-      {!tickets.isPending && !tickets.error && (
+      {!tickets.isPending && (
         <footer className="shrink-0 py-2 text-xs text-muted-foreground">
-          {schedule
-            ? t("ticket.list.scheduledCount", { count: tickets.data.total })
-            : t("ticket.list.count", { count: tickets.data.total })}
+          {incomplete ? (
+            <span role="status" className="inline-flex items-center gap-2">
+              {loading && <span>{t("common.state.loading")}</span>}
+              {totalsKnown
+                ? t("detail.page.position", { position: all.length, total })
+                : t("ticket.list.count", { count: all.length })}
+            </span>
+          ) : schedule ? (
+            t("ticket.list.scheduledCount", { count: tickets.data.total })
+          ) : (
+            t("ticket.list.count", { count: tickets.data.total })
+          )}
         </footer>
       )}
       <span role="status" className="sr-only">
