@@ -935,6 +935,64 @@ describe("ticket operations on PostgreSQL", () => {
     expect(await inbox()).toBe(before + 1);
     expect(await manual()).toEqual(["B", "A"]);
   });
+  // Reserve project numbers and seed distinct prerequisites without hundreds of separate writes.
+  const seedBlockers = async (count: number) => {
+    const { rows } = await fixture.database.pool.query<{ key: string }>(
+      `WITH batch AS (
+         UPDATE projects SET next_number = next_number + $2 WHERE id = $1
+         RETURNING id, key, next_number
+       )
+       INSERT INTO tickets (project_id, key, number, title, status, state_id, created_by)
+       SELECT p.id, p.key || '-' || n, n, 'Prerequisite ' || n, s.category, s.id, $3
+       FROM batch p JOIN workflow_states s ON s.project_id = p.id AND s.category = 'todo'
+       CROSS JOIN generate_series(p.next_number - $2, p.next_number - 1) n
+       RETURNING key`,
+      [project.id, count, owner.id],
+    );
+    expect(rows).toHaveLength(count);
+    return rows.map((row) => row.key);
+  };
+  it("creates a ticket with all 200 incoming blockers in one write", async () => {
+    const blockedBy = await seedBlockers(200);
+    const created = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Complete the Epic", blockedBy },
+      owner,
+    );
+    const edges = await domain.execute(
+      "list_relations",
+      { projectId: project.id, ticketId: created.id },
+      owner,
+    );
+    expect(edges.map((edge) => requireRow(edge.sourceKey)).toSorted()).toEqual(
+      blockedBy.toSorted(),
+    );
+    expect(edges.every((edge) => edge.type === "blocks" && edge.targetId === created.id)).toBe(
+      true,
+    );
+  });
+  it("rejects 201 blockers with the limit and creates nothing", async () => {
+    const blockedBy = await seedBlockers(201);
+    await expect(
+      domain.execute(
+        "create_ticket",
+        { projectId: project.id, title: "Too many blockers", blockedBy },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      issues: [
+        {
+          code: "too_big",
+          path: ["blockedBy"],
+          maximum: 200,
+          message: expect.stringContaining("200"),
+        },
+      ],
+    });
+    expect((await domain.execute("list_tickets", { projectId: project.id }, owner)).total).toBe(
+      201,
+    );
+  });
   it("commits a ticket with its blockers so no reader or feed sees it unblocked first", async () => {
     const blocker = await ticket("Unfinished prerequisite"),
       cursor = (await domain.readEvents(owner, 0n, project.id)).cursor;
@@ -2129,6 +2187,7 @@ describe("ticket operations on PostgreSQL", () => {
     });
     const total = async () =>
       (await domain.execute("list_tickets", { projectId: project.id }, owner)).total;
+    const blockedBy = [...(await seedBlockers(199)), hidden.id];
     const before = await total();
     for (const caller of [writer, bound]) {
       await expect(
@@ -2142,7 +2201,7 @@ describe("ticket operations on PostgreSQL", () => {
       await expect(
         domain.execute(
           "create_ticket",
-          { projectId: project.id, title: "Blocked by the unknown", blockedBy: [hidden.id] },
+          { projectId: project.id, title: "Blocked by the unknown", blockedBy },
           caller,
         ),
       ).rejects.toMatchObject({ status: 404, code: "not_found" });
@@ -2284,6 +2343,7 @@ describe("ticket operations on PostgreSQL", () => {
       ),
     ).rejects.toMatchObject({ code: "dependency_cycle" });
     // A new child blocked by its own parent, or by a missing ticket, leaves no ticket or event.
+    const blockers = await seedBlockers(199);
     const cursor = (await domain.readEvents(owner, 0n, project.id)).cursor;
     await expect(
       domain.execute(
@@ -2292,7 +2352,7 @@ describe("ticket operations on PostgreSQL", () => {
           projectId: project.id,
           title: "Waits on its parent",
           parentId: first.id,
-          blockedBy: [first.id],
+          blockedBy: [...blockers, first.id],
         },
         owner,
       ),
@@ -2309,7 +2369,9 @@ describe("ticket operations on PostgreSQL", () => {
       ),
     ).rejects.toMatchObject({ status: 404, code: "not_found" });
     expect((await domain.readEvents(owner, cursor, project.id)).items).toEqual([]);
-    expect((await domain.execute("list_tickets", { projectId: project.id }, owner)).total).toBe(2);
+    expect((await domain.execute("list_tickets", { projectId: project.id }, owner)).total).toBe(
+      2 + blockers.length,
+    );
     expect(
       (await domain.execute("get_ticket", { projectId: project.id, ticketId: second.id }, owner))
         .readiness,

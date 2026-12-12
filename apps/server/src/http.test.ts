@@ -240,7 +240,15 @@ describe("HTTP, realtime, and MCP", () => {
     const document = z
       .object({ paths: z.record(z.string(), z.unknown()) })
       .parse(await (await request("/api/openapi.json")).json());
-    expect(document.paths["/api/v1/projects/{projectId}/tickets"]).toBeDefined();
+    expect(document.paths["/api/v1/projects/{projectId}/tickets"]).toMatchObject({
+      post: {
+        requestBody: {
+          content: {
+            "application/json": { schema: { properties: { blockedBy: { maxItems: 200 } } } },
+          },
+        },
+      },
+    });
     const work = await request(`/api/v1/my-work?workspaceId=${project.workspaceId}&activity=5`, {
       headers: sessionHeaders(),
     });
