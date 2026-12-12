@@ -335,7 +335,9 @@ const collectionPagination = {
   ...pagination,
   continuation: z.string().min(1).max(16384).optional(),
 };
-const boundaries = { continuations: z.array(z.string()).optional() };
+// The last token of a full window opens the next one without another exact count.
+export const continuationWindow = 64;
+const boundaries = { continuations: z.array(z.string()).max(continuationWindow).optional() };
 const mutation = { requestId: z.uuid().optional() };
 // Manual placement names one neighbor in the shared order, never a numeric position.
 const placement = { before: id.optional(), after: id.optional() };

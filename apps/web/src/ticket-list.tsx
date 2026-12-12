@@ -1,4 +1,9 @@
-import { createSearchDelay, staleCollection, type CollectionPage } from "@kanvil/client";
+import {
+  boundaryOffset,
+  createSearchDelay,
+  staleCollection,
+  type CollectionPage,
+} from "@kanvil/client";
 import { dueWindows, dueWindow, dueWindowLabel } from "@kanvil/contracts/schedule";
 import { toast } from "sonner";
 import { createPageQueue, createQuerySnapshot, usePageBatch } from "./lib/query-snapshot.ts";
@@ -677,8 +682,8 @@ export function TicketList({
             limit: pageSize,
           });
       const deprioritize = !board && collapsed.has(entry.id);
-      // Offsets keep row and retry identity. The first query supplies seek boundaries to
-      // every sibling, including after invalidation. Wait outside the bounded page queue.
+      // Offsets keep row and retry identity. Each window supplies seek boundaries
+      // to its siblings, including after invalidation. Wait outside the bounded page queue.
       const [namespace, base, name, input] = query.queryKey;
       const key = (at: number) =>
         [namespace, base, name, { ...input, offset: at }, "collection"] as const;
@@ -689,9 +694,10 @@ export function TicketList({
           delay.run(signal, async () => {
             let position = query.initialPageParam;
             if (offset) {
-              const first = cache
-                .getQueryCache()
-                .find<CollectionPage>({ queryKey: key(0), exact: true });
+              const first = cache.getQueryCache().find<CollectionPage>({
+                queryKey: key(boundaryOffset(offset, pageSize)),
+                exact: true,
+              });
               const page =
                 first?.state.fetchStatus === "fetching" ? await first.promise : first?.state.data;
               if (!page) throw first?.state.error ?? new Error(t("ticket.list.retry"));

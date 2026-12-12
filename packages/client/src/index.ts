@@ -3,6 +3,7 @@ export { createSearchDelay, previousSearch } from "./search.ts";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import {
   ApiError,
+  continuationWindow,
   errorSchema,
   eventSchema,
   streamErrorSchema,
@@ -39,12 +40,16 @@ type CollectionPosition = Pick<ParsedInput<"list_tickets">, "offset" | "continua
 export type CollectionPage = Pick<Output<"list_tickets">, "total" | "continuations"> & {
   items: readonly unknown[];
 };
-// The first page carries a boundary for each later page. Preserve the numeric offset
-// for page identity and older servers that do not return continuations.
+// Each window starts on the previous window's last page. Wait for that page outside
+// the network queue so it always has a slot to load the next set of boundaries.
+export const boundaryOffset = (offset: number, limit: number) =>
+  Math.floor(Math.max(0, offset - 1) / (limit * continuationWindow)) * limit * continuationWindow;
 const initialPageParam: CollectionPosition = { offset: 0, continuation: "start" };
 function collectionPosition(offset: number, first: CollectionPage): CollectionPosition {
   if (!offset) return initialPageParam;
-  return { offset, continuation: first.continuations?.[offset / first.items.length - 1] };
+  const limit = first.items.length;
+  const index = (offset - boundaryOffset(offset, limit)) / limit - 1;
+  return { offset, continuation: first.continuations?.[index] };
 }
 function getNextPageParam(
   last: CollectionPage,
@@ -52,7 +57,10 @@ function getNextPageParam(
 ): CollectionPosition | undefined {
   const offset = pages.reduce((sum, page) => sum + page.items.length, 0);
   if (!last.items.length || offset >= last.total) return undefined;
-  return pages[0] ? collectionPosition(offset, pages[0]) : undefined;
+  const limit = pages[0]?.items.length;
+  if (!limit) return undefined;
+  const first = pages[boundaryOffset(offset, limit) / limit];
+  return first ? collectionPosition(offset, first) : undefined;
 }
 
 function randomRequestId() {

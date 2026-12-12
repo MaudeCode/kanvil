@@ -2079,6 +2079,22 @@ describe("ticket operations on PostgreSQL", () => {
     expect([revoked.items.map((row) => row.id), revoked.total]).toEqual([[sooner.id, later.id], 2]);
     expect(revoked.activity.some((event) => event.projectId === hidden.id)).toBe(false);
   });
+  it("bounds each continuation plan and carries the original count through the last page", async () => {
+    await seedBlockers(132);
+    const base = { projectId: project.id, sort: "number" as const, limit: 1 };
+    const read = (offset: number, continuation: string) =>
+      domain.execute("list_tickets", { ...base, offset, continuation }, owner);
+    const first = await read(0, "start");
+    expect(first.continuations).toHaveLength(64);
+    const second = await read(64, requireRow(first.continuations?.at(-1)));
+    expect(second.items.map((row) => row.number)).toEqual([65]);
+    expect(second.continuations).toHaveLength(64);
+    const third = await read(128, requireRow(second.continuations?.at(-1)));
+    expect(third.continuations).toHaveLength(3);
+    const last = await read(131, requireRow(third.continuations?.at(-1)));
+    expect(last.items.map((row) => row.number)).toEqual([132]);
+    expect([first, second, third, last].map((page) => page.total)).toEqual([132, 132, 132, 132]);
+  });
   it("seeks every page in stable server order including ties, nulls and relevance", async () => {
     const base = { projectId: project.id, view: "list" as const };
     const empty = await domain.execute("list_tickets", { ...base, continuation: "start" }, owner);

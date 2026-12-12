@@ -82,6 +82,7 @@ import {
 import { z } from "zod";
 import {
   closedStates,
+  continuationWindow,
   defaultOrder,
   difficulties,
   operations,
@@ -675,40 +676,49 @@ async function continuationPage(
   }
   const fingerprint = signature.digest("base64url");
   if (after && after.ordering !== fingerprint) return staleContinuation();
+  const remaining = and(where, after ? seek(order, after.values) : undefined);
   const rows = await ctx.db
     .select(columns)
     .from(tickets)
-    .where(and(where, after ? seek(order, after.values) : undefined))
+    .where(remaining)
     .orderBy(...by)
     .limit(limit);
+  const offset = after?.offset ?? 0;
+  const span = limit * continuationWindow;
   if (after) {
-    if (rows.length !== Math.min(limit, after.total - after.offset)) return staleContinuation();
-    return { items: rows, total: after.total };
+    if (rows.length !== Math.min(limit, after.total - offset)) return staleContinuation();
+    if (offset % span || offset + limit >= after.total) return { items: rows, total: after.total };
   }
   if (rows.length < limit) return { items: rows, total: rows.length, continuations: [] };
-  // Keep parallel loads and single-page retry. The one exact count also records
-  // just the last sort tuple of each complete page, without selecting ticket bodies.
+  // Only the initial count visits every match. Subsequent windows seek from the last
+  // boundary and stop after one span. Build JSON only for the bounded set of page ends.
+  const fields = order.map((term, i) => sql`${term.value} AS ${sql.identifier("k" + i)}`);
   const tuple = sql.join(
-    order.map((term) => sql`(${term.value})::text`),
+    order.map((_, i) => sql`${sql.identifier("k" + i)}::text`),
     sql`, `,
   );
+  const orderingSQL = sql.join(by, sql`, `);
   const result = await ctx.db.execute(sql`
-    SELECT count(*)::int AS total,
-      coalesce(json_agg(boundary ORDER BY ordinal) FILTER (WHERE ordinal % ${limit}=0),'[]') AS boundaries
-    FROM (SELECT row_number() OVER (ORDER BY ${sql.join(by, sql`, `)}) AS ordinal,
-      json_build_array(${tuple}) AS boundary FROM ${tickets} WHERE ${where ?? sql`true`}) AS ranked`);
+    SELECT ${after ? sql`${after.total}::int` : sql`count(*)::int`} AS total,
+      coalesce(json_agg(json_build_array(${tuple}) ORDER BY ordinal)
+        FILTER (WHERE ordinal <= ${span} AND ordinal % ${limit}=0),'[]') AS boundaries
+    FROM (SELECT row_number() OVER (ORDER BY ${orderingSQL}) AS ordinal,
+      ${sql.join(fields, sql`, `)} FROM ${tickets} WHERE ${remaining ?? sql`true`}
+      ${after ? sql`ORDER BY ${orderingSQL} LIMIT ${span}` : sql``}) AS ranked`);
   const { total, boundaries } = planRow.parse(one(result.rows));
-  const continuations = boundaries.slice(0, Math.ceil(total / limit) - 1).map((values, index) =>
-    tokens.seal({
-      scope,
-      ordering: fingerprint,
-      total,
-      asOf,
-      values,
-      offset: (index + 1) * limit,
-      restrictedCount,
-    }),
-  );
+  const continuations = boundaries
+    .slice(0, Math.ceil((total - offset) / limit) - 1)
+    .map((values, index) =>
+      tokens.seal({
+        scope,
+        ordering: fingerprint,
+        total,
+        asOf,
+        values,
+        offset: offset + (index + 1) * limit,
+        restrictedCount,
+      }),
+    );
   return { items: rows, total, continuations };
 }
 export async function collectionPage(

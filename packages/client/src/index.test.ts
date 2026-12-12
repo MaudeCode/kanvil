@@ -76,6 +76,15 @@ it("keeps compact pages separate from full reads and carries the view across off
   const position = list.getNextPageParam(second, [first, second]);
   if (!position) throw new Error("Missing next page");
   await list.page(position);
+  const windowHead = { items: [{}, {}], total: 132, continuations: ["next window"] };
+  const pages = [
+    ...Array.from({ length: 64 }, () => ({ items: [{}, {}], total: 132 })),
+    windowHead,
+  ];
+  expect(list.getNextPageParam(windowHead, pages)).toEqual({
+    offset: 130,
+    continuation: "next window",
+  });
   expect(requests[3]?.searchParams.get("continuation")).toBe("third");
   expect(
     list.getNextPageParam({ items: [{}], total: 5 }, [first, second, { items: [{}], total: 5 }]),
