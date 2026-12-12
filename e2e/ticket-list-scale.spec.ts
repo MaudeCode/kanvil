@@ -622,22 +622,64 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
   test.setTimeout(120_000);
   const { workspace, project, path, performanceRun } = await stressProject(page, "STRESS");
   let failPage = true;
+  const retriedOffsets = new Set<string | null>();
   await page.route(`**${path}?*`, async (route) => {
-    if (failPage && new URL(route.request().url()).searchParams.get("offset") === "100")
+    const offset = new URL(route.request().url()).searchParams.get("offset");
+    if (!failPage) retriedOffsets.add(offset);
+    if (failPage && offset === "100")
       await route.fulfill({
         status: 503,
         json: { error: { code: "unavailable", message: "Synthetic page failure" } },
       });
     else await route.fallback();
   });
+  // Keep the second page of each section pending while later pages arrive out of order.
+  const unblock = await holdRequests(
+    page,
+    `**${path}?*`,
+    (request) => new URL(request.url()).searchParams.get("offset") === "100",
+  );
+  const first = page.locator(".ticket-row").filter({ hasText: "STRESS-8001" });
+  const selectAll = page.getByRole("checkbox", { name: "Select all displayed tickets" });
   await page.goto(`/projects/${project.id}?sort=manual&order=asc`);
+  try {
+    await expect(first).toBeInViewport();
+    await expect(selectAll).toBeDisabled();
+    await expect(page.getByRole("checkbox", { name: "Select Done tickets" })).toBeDisabled();
+    await page.keyboard.press("j");
+    await page.keyboard.press("x");
+    await expect(first).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press(" ");
+    await expect(page.locator('[data-slot="sheet-content"]')).toContainText("STRESS-8001");
+    await page.keyboard.press("Escape");
+    await expect(first.locator(".ticket-title")).toBeFocused();
+  } finally {
+    unblock();
+  }
   await expect(
     page.getByRole("button", { name: "Retry loading tickets", exact: true }),
   ).toBeVisible();
+  await expect(first).toBeInViewport();
+  await expect(selectAll).toBeDisabled();
+  // All six second pages have failed. Every other page has arrived and remains usable.
+  await expect(page.locator("footer")).toHaveText("9,400 / 10,000");
+  await expect(page.getByRole("region", { name: "Selected tickets" })).toHaveCount(0);
+  // A retried page above the viewport must not move the reader away from the next section.
+  const anchor = page.locator(".ticket-row").filter({ hasText: "STRESS-7001" });
+  await page.getByRole("rowgroup", { name: "To do tickets", exact: true }).evaluate((section) => {
+    section.scrollIntoView({ block: "start" });
+  });
+  await expect(anchor).toBeInViewport();
   failPage = false;
   await page.getByRole("button", { name: "Retry loading tickets", exact: true }).click();
   await expect(page.locator("footer")).toHaveText("10,000 tickets");
   await page.unroute(`**${path}?*`);
+  expect([...retriedOffsets]).toEqual(["100"]);
+  await expect(anchor).toBeInViewport();
+  await expect(first).toHaveAttribute("data-selected", "true");
+  await expect(first).toHaveAttribute("data-active", "true");
+  await expect(selectAll).toBeEnabled();
+  await page.getByRole("button", { name: "Clear selection", exact: true }).click();
   await page.locator(".table-scroll").evaluate((node) => {
     node.scrollTop = node.scrollHeight / 2;
   });

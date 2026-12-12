@@ -25,6 +25,7 @@ const controlsOf = (row: HTMLElement) =>
       control.getClientRects().length > 0 &&
       !control.matches(":disabled, [aria-hidden=true]"),
   );
+const stickyHeight = 72;
 
 // Extends the list's existing rows, preserving table sections and board markup.
 export function VirtualTicketRows<T extends { id: string }>({
@@ -97,6 +98,23 @@ export function VirtualTicketRows<T extends { id: string }>({
         ? element.getBoundingClientRect().top - owner.getBoundingClientRect().top + owner.scrollTop
         : 0;
     if (Math.abs(offset - margin) > 0.5) setMargin(offset);
+    // A late page can insert rows here or grow a preceding section. Only the section
+    // containing the first unobscured row may compensate the shared scroll position.
+    const oldTop = virtual.scrollOffset ?? 0;
+    const top = oldTop + stickyHeight;
+    const anchor =
+      owner &&
+      owner === scroll &&
+      !board &&
+      owner.scrollTop > 0 &&
+      (rows.length > virtual.options.count || offset > virtual.options.scrollMargin + 0.5)
+        ? virtual.getVirtualItemForOffset(top)
+        : undefined;
+    const index =
+      anchor && anchor.start <= top && top < anchor.end
+        ? indexById.get(String(anchor.key))
+        : undefined;
+    const previousStart = anchor?.start;
     virtual.setOptions({
       count: rows.length,
       getScrollElement: () => owner,
@@ -104,8 +122,14 @@ export function VirtualTicketRows<T extends { id: string }>({
       estimateSize,
       overscan: 3,
       scrollMargin: offset,
-      scrollPaddingStart: 72,
-      scrollToFn: elementScroll,
+      scrollPaddingStart: stickyHeight,
+      scrollToFn: (y, opts, engine) => {
+        // Measurements in a section entirely above the viewport already move the next
+        // section's origin. Applying its correction here too would scroll twice.
+        if (opts.adjustments && !board && offset + engine.getTotalSize() <= y + stickyHeight)
+          return;
+        elementScroll(y, opts, engine);
+      },
       observeElementRect,
       observeElementOffset,
       rangeExtractor: (range) => ticketWindow(range, indexById, pins, focus?.index),
@@ -119,10 +143,16 @@ export function VirtualTicketRows<T extends { id: string }>({
     virtual["_willUpdate"]();
     const items = virtual.getVirtualItems(),
       size = virtual.getTotalSize();
+    if (owner && index !== undefined && previousStart !== undefined) {
+      const next = virtual.measurementsCache[index];
+      if (next && next.start > previousStart + 0.5) {
+        virtual.scrollToOffset(oldTop + next.start - previousStart);
+      }
+    }
     setView((previous) =>
       previous.items === items && previous.size === size ? previous : { items, size },
     );
-  }, [rows, pins, focus, indexById, virtual, scroll, margin, getItemKey, estimateSize]);
+  }, [rows, pins, focus, indexById, virtual, scroll, margin, getItemKey, estimateSize, board]);
   useLayoutEffect(() => {
     if (active === revealed.current) return;
     const index = active ? indexById.get(active) : undefined;

@@ -104,7 +104,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Empty, EmptyHeader, EmptyTitle, EmptyMedia } from "@/components/ui/empty";
 
 export { Button } from "@/components/ui/button";
@@ -298,11 +298,12 @@ export function Check({
     </Field>
   );
 }
-export function ErrorNotice({ error }: { error: unknown }) {
+export function ErrorNotice({ error, action }: { error: unknown; action?: ReactNode }) {
   return error ? (
-    <Alert variant="destructive" className="my-3">
+    <Alert variant="destructive" className={cn("my-3", action && "my-1 min-h-11 items-center")}>
       <AlertCircle />
       <AlertDescription>{errorMessage(error)}</AlertDescription>
+      {action && <AlertAction className="top-1/2 right-1 -translate-y-1/2">{action}</AlertAction>}
     </Alert>
   ) : null;
 }
