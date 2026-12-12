@@ -387,7 +387,13 @@ describe("MCP tool list", () => {
     const title = `Summary ${crypto.randomUUID()}`;
     await application.domain.execute(
       "create_ticket",
-      { projectId: project.id, title, description: "Body", acceptanceCriteria: "Criteria" },
+      {
+        projectId: project.id,
+        title,
+        assigneeId: owner.id,
+        description: "Body",
+        acceptanceCriteria: "Criteria",
+      },
       owner,
     );
     const listInput = { projectId: project.id, q: title };
@@ -402,6 +408,22 @@ describe("MCP tool list", () => {
     const [summaryRow] = rowsOf(resultOf(await summaries.list));
     expect(summaryRow).toMatchObject({ title });
     expect(summaryRow).not.toHaveProperty("description");
+    expect(summaryRow).not.toHaveProperty("assigneeId");
+    const [listRow] = rowsOf(
+      resultOf(
+        await run(agent, "read_operation", "list_tickets", {
+          ...listInput,
+          view: "list",
+        }),
+      ),
+    );
+    expect(listRow).toMatchObject({ title, assigneeId: owner.id });
+    expect(listRow).not.toHaveProperty("description");
+    // My work has always returned the full body to agents unless they opt in.
+    const work = await agent.callTool({ name: "list_my_work", arguments: { q: title } });
+    expect(rowsOf(resultOf(work))).toMatchObject([
+      { title, description: "Body", acceptanceCriteria: "Criteria" },
+    ]);
     expect(rowsOf(resultOf(await full.list))).toMatchObject([
       { title, description: "Body", acceptanceCriteria: "Criteria" },
     ]);
@@ -436,7 +458,13 @@ describe("MCP tool list", () => {
       }),
     );
     expect(rowsOf(await response.json())).toMatchObject([
-      { title, description: "Body", acceptanceCriteria: "Criteria", assigneeId: null },
+      {
+        title,
+        description: "Body",
+        acceptanceCriteria: "Criteria",
+        assigneeId: owner.id,
+        dueAt: null,
+      },
     ]);
   });
 

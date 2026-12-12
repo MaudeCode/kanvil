@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Alert, Share } from "react-native";
 import { StackActions } from "@react-navigation/native";
 import { useQuery } from "@tanstack/react-query";
-import { capabilitiesOf, type Input, type Ticket } from "@kanvil/contracts";
+import { capabilitiesOf, type Input, type TicketListRow } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import type { NativeStackHeaderItemButton } from "@react-navigation/native-stack";
 import { parseCustomFieldDraft, sharedTicketValue } from "@kanvil/contracts/drafts";
@@ -49,10 +49,10 @@ export function useTicketActions({
   onRelocate,
 }: {
   projectId: string;
-  ticket: Ticket | undefined;
+  ticket: TicketListRow | undefined;
   detail?: boolean;
   onDone?: () => void;
-  onRelocate: (ticket: Ticket) => void;
+  onRelocate: (ticket: TicketListRow) => void;
 }) {
   const { api, baseUrl } = useConnection(),
     access = useProjectAccess(projectId),
@@ -210,12 +210,12 @@ export function TicketActions({
   showOpen = !detail,
   order,
 }: {
-  ticket: Ticket;
+  ticket: TicketListRow;
   onClose: () => void;
   onSelect?: () => void;
   detail?: boolean;
   showOpen?: boolean;
-  order?: Ticket[];
+  order?: TicketListRow[];
 }) {
   const access = useProjectAccess(ticket.projectId),
     navigation = useAppNavigation();
@@ -329,7 +329,7 @@ export function RelocationSheet({
   detail = false,
   onClose,
 }: {
-  ticket: Ticket | undefined;
+  ticket: TicketListRow | undefined;
   detail?: boolean;
   onClose: () => void;
 }) {
@@ -345,7 +345,7 @@ function Relocation({
   detail,
   onSaved,
 }: {
-  ticket: Ticket;
+  ticket: TicketListRow;
   detail: boolean;
   onSaved: () => void;
 }) {
@@ -436,7 +436,7 @@ export function BulkProperties({
   onChange,
 }: {
   projectId: string;
-  tickets: Ticket[];
+  tickets: TicketListRow[];
   onChange: (change: Input<"update_ticket">["changes"]) => Promise<unknown>;
 }) {
   const { api } = useConnection();

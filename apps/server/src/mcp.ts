@@ -1,14 +1,7 @@
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
-import {
-  ApiError,
-  operations,
-  isOperation,
-  listView,
-  scopes,
-  type Operation,
-} from "@kanvil/contracts";
+import { ApiError, operations, isOperation, scopes, type Operation } from "@kanvil/contracts";
 import { errorEnvelope, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -22,14 +15,20 @@ const coreNames = operationNames.filter((name) => operations[name].mcp === "core
 // Agent protocol sent in the handshake, so it stays in English. mcp.test.ts holds it to 600
 // characters and to the names of listed tools.
 const instructions =
-  "Ticket keys look like KAN-12, and a key's prefix or the project's linked git remote works as projectId. To work a ticket: claim_ticket, keep its status current with update_ticket, add_comment on what you did, add_evidence, then set status done and release_claim. Leave tickets with automationReady false to people. The core tools are listed. Reach every other operation with find_operation, then read_operation for reads or run_operation for writes. In replies, a missing key means null or empty; lists return summary rows unless view is full.";
+  "Ticket keys look like KAN-12, and a key's prefix or the project's linked git remote works as projectId. To work a ticket: claim_ticket, keep its status current with update_ticket, add_comment on what you did, add_evidence, then set status done and release_claim. Leave tickets with automationReady false to people. The core tools are listed. Reach every other operation with find_operation, then read_operation for reads or run_operation for writes. In replies, a missing key means null or empty; lists with a summary view default to it.";
 
-// MCP lists always default to summary rows. A tool's parsed input already carries the default
+// MCP lists supporting summaries default to them. A tool's parsed input already carries the default
 // its schema names, so the override has to reach what the tool and find_operation advertise.
-const defaultView = "summary";
+const agentView = (name: Operation) => {
+  const shape = operations[name].input.shape;
+  if (!("view" in shape)) return undefined;
+  const view = shape.view.removeDefault();
+  return view.options.some((option) => option === "summary") ? view : undefined;
+};
 const toolInput = (name: Operation): z.ZodObject => {
   const input: z.ZodObject = operations[name].input;
-  return "view" in input.shape ? input.safeExtend({ view: listView.default(defaultView) }) : input;
+  const view: z.ZodType | undefined = agentView(name);
+  return view ? input.safeExtend({ view: view.default("summary") }) : input;
 };
 
 // The ticket body fields an operation takes as input, which its reply need not repeat.
@@ -131,8 +130,7 @@ export function createMcp(
     const execute = async (name: Operation, input: Record<string, unknown>) => {
       refuseUnknownKeys(name, input);
       if (limited && operations[name].method !== "GET") limitWrite(identity.ownerId);
-      const value =
-        "view" in operations[name].input.shape ? { view: defaultView, ...input } : input;
+      const value = agentView(name) ? { view: "summary", ...input } : input;
       return compact(await domain.execute(name, value, identity), echoedFields(name));
     };
     // Separate tools, so a client permission rule can allow reads without allowing deletes.

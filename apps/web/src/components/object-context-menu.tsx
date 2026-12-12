@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactElement } from "react";
+import { lazy, Suspense, useState, type ComponentProps, type ReactElement } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -25,7 +25,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { type Ticket, type Project, type Output } from "@kanvil/contracts";
+import { type Ticket, type TicketListRow, type Project, type Output } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, projectsQuery, useOperation, useProjectAccess, useProjects } from "../data.tsx";
@@ -87,7 +87,7 @@ function PropertyMenu({
   onChange,
 }: {
   property: PropertyName;
-  ticket: Ticket;
+  ticket: TicketListRow;
   enabled: boolean;
   disabled: boolean;
   onChange: (changes: TicketChange) => void;
@@ -119,7 +119,8 @@ function PropertyMenu({
     </ContextMenuSub>
   );
 }
-async function copy(value: string, label: string) {
+async function copy(value: string | undefined, label: string) {
+  if (value === undefined) return;
   try {
     await copyText(value);
     toast.success(t("ticket.menu.copied", { label }));
@@ -182,14 +183,10 @@ export function useProjectMove() {
   };
 }
 export function TicketContextMenu({
-  ticket,
   children,
-  onEdit,
-  onPreview,
-  moves,
-  variant = "context",
+  ...menu
 }: {
-  ticket: Ticket;
+  ticket: Ticket | TicketListRow;
   children: ReactElement;
   onEdit?: () => void;
   // Lists open the ticket in their preview sheet.
@@ -198,184 +195,222 @@ export function TicketContextMenu({
   moves?: (() => { command: MoveCommand; run?: (() => void) | undefined }[]) | undefined;
   variant?: "context" | "dropdown";
 }) {
-  const [open, setOpen] = useState(false),
-    [editing, setEditing] = useState(false),
+  // Mount detail queries, action handlers and dialogs only for a menu the reader has used.
+  // Keep them mounted after closing so the selected action can finish or open its dialog.
+  const [open, setOpen] = useState<boolean>();
+  const Root = menu.variant === "dropdown" ? DropdownMenu : ContextMenu,
+    Trigger = menu.variant === "dropdown" ? DropdownMenuTrigger : ContextMenuTrigger;
+  return (
+    <Root open={open ?? false} onOpenChange={setOpen}>
+      <Trigger render={children} className="select-text" />
+      {open !== undefined && (
+        <TicketMenuActions {...menu} open={open} close={() => setOpen(false)} />
+      )}
+    </Root>
+  );
+}
+function TicketMenuActions({
+  ticket,
+  onEdit,
+  onPreview,
+  moves,
+  variant,
+  open,
+  close,
+}: Omit<ComponentProps<typeof TicketContextMenu>, "children"> & {
+  open: boolean;
+  close: () => void;
+}) {
+  const [editing, setEditing] = useState<Ticket>(),
     [deleting, setDeleting] = useState(false),
     [relocating, setRelocating] = useState(false),
     access = useProjectAccess(ticket.projectId, open),
+    cache = useQueryClient(),
     navigate = useNavigate();
+  const detail = api.query("get_ticket", { projectId: ticket.projectId, ticketId: ticket.id });
+  const cached = open && cache.getQueryData<Output<"get_ticket">>(detail.queryKey);
   const read = useQuery({
-    ...api.query("get_ticket", { projectId: ticket.projectId, ticketId: ticket.id }),
-    enabled: open,
+    ...detail,
+    enabled: open || !!editing,
+    ...(cached && cached.ticket.version < ticket.version ? { staleTime: 0 } : {}),
   });
-  // A cached read can be older than the row that opened the menu; use whichever is newer.
-  const current =
-      read.data && read.data.ticket.version > ticket.version ? read.data.ticket : ticket,
+  // Never pair a new row's version with an older body. Detail pages already carry both.
+  const full =
+      read.data && read.data.ticket.version >= ticket.version
+        ? read.data.ticket
+        : "description" in ticket
+          ? ticket
+          : undefined,
+    current = full ?? ticket,
     update = useTicketChange(current),
     remove = useOperation("delete_ticket"),
     duplicate = useOperation("duplicate_ticket"),
     subscribe = useOperation("set_subscription");
-  const Root = variant === "dropdown" ? DropdownMenu : ContextMenu,
-    Trigger = variant === "dropdown" ? DropdownMenuTrigger : ContextMenuTrigger,
-    Content = variant === "dropdown" ? DropdownMenuContent : ContextMenuContent;
+  const Content = variant === "dropdown" ? DropdownMenuContent : ContextMenuContent;
   const href = `/projects/${ticket.projectId}/tickets/${ticket.id}`;
   const change = (changes: TicketChange) => void update.change(changes);
   return (
     <>
-      <Root open={open} onOpenChange={setOpen}>
-        <Trigger render={children} className="select-text" />
-        <Content className="w-56">
-          <ContextMenuGroup>
-            <ContextMenuLabel>{ticket.key}</ContextMenuLabel>
-            <ContextMenuItem
-              render={
-                <Link
-                  to="/projects/$projectId/tickets/$ticketId"
-                  params={{ projectId: ticket.projectId, ticketId: ticket.id }}
-                />
-              }
-            >
-              <FolderOpen />
-              {t("ticket.menu.open")}
+      <Content className="w-56">
+        <ContextMenuGroup>
+          <ContextMenuLabel>{ticket.key}</ContextMenuLabel>
+          <ContextMenuItem
+            render={
+              <Link
+                to="/projects/$projectId/tickets/$ticketId"
+                params={{ projectId: ticket.projectId, ticketId: ticket.id }}
+              />
+            }
+          >
+            <FolderOpen />
+            {t("ticket.menu.open")}
+          </ContextMenuItem>
+          {onPreview && (
+            <ContextMenuItem onClick={onPreview}>
+              <PanelRight />
+              {t("ticket.menu.preview")}
             </ContextMenuItem>
-            {onPreview && (
-              <ContextMenuItem onClick={onPreview}>
-                <PanelRight />
-                {t("ticket.menu.preview")}
-              </ContextMenuItem>
-            )}
-            <ContextMenuItem render={<a href={href} target="_blank" rel="noreferrer" />}>
-              <ExternalLink />
-              {t("ticket.menu.newTab")}
-            </ContextMenuItem>
-            {ticketCopyActions.map((action) => (
-              <ContextMenuItem key={action.label} onClick={() => void copyTicket(action, current)}>
+          )}
+          <ContextMenuItem render={<a href={href} target="_blank" rel="noreferrer" />}>
+            <ExternalLink />
+            {t("ticket.menu.newTab")}
+          </ContextMenuItem>
+          {ticketCopyActions.map((action) => {
+            const value = open ? action.value(current) : undefined;
+            return (
+              <ContextMenuItem
+                key={action.label}
+                disabled={value === undefined}
+                onClick={() => void copy(value, action.copied)}
+              >
                 <action.icon />
                 {action.label}
               </ContextMenuItem>
-            ))}
-          </ContextMenuGroup>
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={!access.canWrite}
-            onClick={() => (onEdit ? onEdit() : setEditing(true))}
-          >
-            <Pencil />
-            {t("ticket.menu.edit")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={!access.canWrite || duplicate.isPending}
-            onClick={() => {
-              void duplicate
-                .mutateAsync({ projectId: current.projectId, ticketId: current.id })
-                .then(async (created) => {
-                  toast.success(t("ticket.menu.created", { key: created.key }));
-                  await navigate({
-                    to: "/projects/$projectId/tickets/$ticketId",
-                    params: { projectId: created.projectId, ticketId: created.id },
-                  });
-                })
-                .catch(reportError);
-            }}
-          >
-            <CopyPlus />
-            {t("ticket.menu.duplicate")}
-          </ContextMenuItem>
-          {propertyOrder.map((name) => (
-            <PropertyMenu
-              key={name}
-              property={name}
-              ticket={current}
-              enabled={open && access.canWrite}
-              disabled={!access.canWrite || update.pending}
-              onChange={change}
-            />
-          ))}
-          {open && moves && (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger>
-                <ArrowUp />
-                {t("ticket.menu.move")}
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent className="w-60">
-                <MoveItems moves={moves()} />
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          )}
-          <ContextMenuItem disabled={!access.canWrite} onClick={() => setRelocating(true)}>
-            <FolderInput />
-            {t("ticket.menu.moveToProject")}
-          </ContextMenuItem>
+            );
+          })}
+        </ContextMenuGroup>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          disabled={!access.canWrite || !full}
+          onClick={() => (onEdit ? onEdit() : setEditing(full))}
+        >
+          <Pencil />
+          {t("ticket.menu.edit")}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!access.canWrite || duplicate.isPending}
+          onClick={() => {
+            void duplicate
+              .mutateAsync({ projectId: current.projectId, ticketId: current.id })
+              .then(async (created) => {
+                toast.success(t("ticket.menu.created", { key: created.key }));
+                await navigate({
+                  to: "/projects/$projectId/tickets/$ticketId",
+                  params: { projectId: created.projectId, ticketId: created.id },
+                });
+              })
+              .catch(reportError);
+          }}
+        >
+          <CopyPlus />
+          {t("ticket.menu.duplicate")}
+        </ContextMenuItem>
+        {propertyOrder.map((name) => (
+          <PropertyMenu
+            key={name}
+            property={name}
+            ticket={current}
+            enabled={open && access.canWrite}
+            disabled={!access.canWrite || update.pending}
+            onChange={change}
+          />
+        ))}
+        {open && moves && (
           <ContextMenuSub>
-            <ContextMenuSubTrigger disabled={!access.canWrite || update.pending}>
-              <CalendarDays />
-              {t("ticket.date.due")}
+            <ContextMenuSubTrigger>
+              <ArrowUp />
+              {t("ticket.menu.move")}
             </ContextMenuSubTrigger>
-            <ContextMenuSubContent className="w-auto p-0">
-              {/* The calendar keeps its own arrow-key grid; the menu still closes on Escape. */}
-              <div
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") event.stopPropagation();
-                }}
-              >
-                <DateCalendar
-                  label={t("ticket.date.due")}
-                  value={current.dueAt ? new Date(current.dueAt) : null}
-                  clearable={!!current.dueAt}
-                  autoFocus
-                  onChange={(date) => {
-                    setOpen(false);
-                    change({ dueAt: date ? endOfDay(date) : null });
-                  }}
-                />
-              </div>
+            <ContextMenuSubContent className="w-60">
+              <MoveItems moves={moves()} />
             </ContextMenuSubContent>
           </ContextMenuSub>
-          <ContextMenuItem
-            disabled={!read.data || subscribe.isPending}
-            onClick={() => {
-              void subscribe
-                .mutateAsync({
-                  projectId: ticket.projectId,
-                  ticketId: ticket.id,
-                  enabled: !read.data?.subscribed,
-                })
-                .catch(reportError);
-            }}
-          >
-            {read.data?.subscribed ? <BellOff /> : <Bell />}
-            {read.data?.subscribed ? t("ticket.menu.unfollow") : t("ticket.menu.follow")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={!access.canWrite}
-            onClick={() => change({ archived: !current.archived })}
-          >
-            <Archive />
-            {current.archived ? t("ticket.menu.unarchive") : t("ticket.menu.archive")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            variant="destructive"
-            disabled={!access.canDelete}
-            onClick={() => setDeleting(true)}
-          >
-            <Trash2 />
-            {t("ticket.menu.delete")}
-          </ContextMenuItem>
-        </Content>
-      </Root>
+        )}
+        <ContextMenuItem disabled={!access.canWrite} onClick={() => setRelocating(true)}>
+          <FolderInput />
+          {t("ticket.menu.moveToProject")}
+        </ContextMenuItem>
+        <ContextMenuSub>
+          <ContextMenuSubTrigger disabled={!access.canWrite || update.pending}>
+            <CalendarDays />
+            {t("ticket.date.due")}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent className="w-auto p-0">
+            {/* The calendar keeps its own arrow-key grid; the menu still closes on Escape. */}
+            <div
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") event.stopPropagation();
+              }}
+            >
+              <DateCalendar
+                label={t("ticket.date.due")}
+                value={current.dueAt ? new Date(current.dueAt) : null}
+                clearable={!!current.dueAt}
+                autoFocus
+                onChange={(date) => {
+                  close();
+                  change({ dueAt: date ? endOfDay(date) : null });
+                }}
+              />
+            </div>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+        <ContextMenuItem
+          disabled={!read.data || subscribe.isPending}
+          onClick={() => {
+            void subscribe
+              .mutateAsync({
+                projectId: ticket.projectId,
+                ticketId: ticket.id,
+                enabled: !read.data?.subscribed,
+              })
+              .catch(reportError);
+          }}
+        >
+          {read.data?.subscribed ? <BellOff /> : <Bell />}
+          {read.data?.subscribed ? t("ticket.menu.unfollow") : t("ticket.menu.follow")}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          disabled={!access.canWrite}
+          onClick={() => change({ archived: !current.archived })}
+        >
+          <Archive />
+          {current.archived ? t("ticket.menu.unarchive") : t("ticket.menu.archive")}
+        </ContextMenuItem>
+        <ContextMenuItem
+          variant="destructive"
+          disabled={!access.canDelete}
+          onClick={() => setDeleting(true)}
+        >
+          <Trash2 />
+          {t("ticket.menu.delete")}
+        </ContextMenuItem>
+      </Content>
       <Modal
         size="composer"
         title={t("ticket.menu.editTitle", { key: ticket.key })}
-        open={editing}
-        onOpenChange={setEditing}
+        open={!!editing}
+        onOpenChange={(next) => {
+          if (!next) setEditing(undefined);
+        }}
       >
         {editing && (
           <Suspense fallback={<Loading />}>
             <TicketEditor
               projectId={ticket.projectId}
-              ticket={current}
-              onSaved={() => setEditing(false)}
+              ticket={full ?? editing}
+              onSaved={() => setEditing(undefined)}
             />
           </Suspense>
         )}

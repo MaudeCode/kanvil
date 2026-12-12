@@ -883,12 +883,9 @@ export function TicketPicker({
     [open, setOpen] = useState(false),
     [query, setQuery] = useState("");
   const q = useDeferredValue(query);
-  const ticket = useQuery({
-    ...api.query("get_ticket", { projectId, ticketId: value ?? "" }),
-    enabled: !!value,
-  });
+  const ticket = useQuery(api.ticketReference(projectId, value));
   const matches = useQuery({
-    ...api.query("list_tickets", { projectId, q, limit: 50 }),
+    ...api.ticketRows("list_tickets", { projectId, q, limit: 50 }),
     enabled: open,
   });
   return (
@@ -897,9 +894,7 @@ export function TicketPicker({
       <Button
         disclosure
         title={
-          ticket.data
-            ? `${ticket.data.ticket.key} · ${ticket.data.ticket.title}`
-            : t("ticket.picker.noParent")
+          ticket.data ? `${ticket.data.key} · ${ticket.data.title}` : t("ticket.picker.noParent")
         }
         onPress={() => {
           setQuery("");

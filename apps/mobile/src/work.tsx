@@ -68,11 +68,16 @@ export function MyWork() {
     [navigation, query],
   );
   const q = useDeferredValue(query);
-  const input = { workspaceId: workspace.active?.id, q, sort: "due" as const, limit: 50 };
+  const request = api.ticketRows("list_my_work", {
+    workspaceId: workspace.active?.id,
+    q,
+    sort: "due",
+    limit: 50,
+  });
   const work = useInfiniteQuery({
-    queryKey: [...api.query("list_my_work", input).queryKey, "pages"],
+    queryKey: [...request.queryKey, "pages"],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.call("list_my_work", { ...input, offset: pageParam }),
+    queryFn: ({ pageParam, signal }) => request.page(pageParam, signal),
     getNextPageParam: (last, pages) => {
       const count = pages.reduce((sum, page) => sum + page.items.length, 0);
       return count < last.total ? count : undefined;

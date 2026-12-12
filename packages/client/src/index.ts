@@ -14,6 +14,8 @@ import {
   okSchema,
   type NotificationPreferencesInput,
   type ChangeEvent,
+  ticketSchema,
+  type TicketListRow,
   operations,
   parseOutput,
   publicOperations,
@@ -125,6 +127,30 @@ export function createClient(options: {
     const replayable = spec.method === "GET" || "requestId" in values;
     return decode(await (replayable ? retry(url, init) : request(url, init)));
   };
+  async function call<K extends Operation, const I extends Input<K>>(
+    name: K,
+    input: I,
+    signal?: AbortSignal,
+  ): Promise<OutputOf<K, I>> {
+    return parseOutput<K, I>(name, await send(operations[name], input, "/api/v1", signal));
+  }
+  function query<K extends Operation, const I extends Input<K>>(name: K, input: I) {
+    return {
+      queryKey: ["kanvil", options.baseUrl, name, input] as const,
+      queryFn: ({ signal }: { signal?: AbortSignal } = {}) => call(name, input, signal),
+    };
+  }
+  // Keep the opt-in view in the cache key and on every page, including native infinite queries.
+  function ticketRows<K extends "list_tickets" | "list_my_work" | "list_epic_tickets">(
+    name: K,
+    input: Input<K>,
+  ) {
+    const listInput = { ...input, view: "list" as const };
+    return {
+      ...query(name, listInput),
+      page: (offset: number, signal?: AbortSignal) => call(name, { ...listInput, offset }, signal),
+    };
+  }
   const api = {
     async request<T>(
       path: string,
@@ -148,7 +174,7 @@ export function createClient(options: {
       input: Exact<Input<K>, I>,
       signal?: AbortSignal,
     ): Promise<OutputOf<K, I>> {
-      return parseOutput<K, I>(name, await send(operations[name], input, "/api/v1", signal));
+      return call<K, I>(name, input, signal);
     },
     // Reads a shared project's public projection; the server ignores any session or credential.
     async callPublic<K extends PublicOperation>(
@@ -324,9 +350,20 @@ export function createClient(options: {
       });
     },
     query<K extends Operation, const I extends Input<K>>(name: K, input: Exact<Input<K>, I>) {
+      return query<K, I>(name, input);
+    },
+    ticketRows,
+    ticketReference(projectId: string, ticketId: string | null) {
       return {
-        queryKey: ["kanvil", options.baseUrl, name, input] as const,
-        queryFn: ({ signal }: { signal?: AbortSignal } = {}) => api.call(name, input, signal),
+        ...ticketRows("list_tickets", {
+          projectId,
+          ticketId: ticketId ?? "",
+          archived: "include",
+          limit: 1,
+        }),
+        enabled: !!ticketId && ticketSchema.shape.id.safeParse(ticketId).success,
+        select: (page: { items: TicketListRow[] }) =>
+          page.items.find((item) => item.id === ticketId),
       };
     },
     // Public reads live outside the account's "kanvil" namespace: never persisted, and realtime

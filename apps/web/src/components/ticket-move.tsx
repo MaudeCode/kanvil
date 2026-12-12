@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { Ticket } from "@kanvil/contracts";
+import type { Ticket, TicketListRow } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { api, useOperation } from "../data.tsx";
 import { FormActions, Loading } from "../ui.tsx";
@@ -19,7 +19,7 @@ export function TicketMoveForm({
   onMoved,
   onCancel,
 }: {
-  ticket: Ticket;
+  ticket: TicketListRow;
   onMoved: (moved: Ticket) => void;
   onCancel: () => void;
 }) {

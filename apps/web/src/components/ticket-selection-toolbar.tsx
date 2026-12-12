@@ -4,7 +4,7 @@ import { Archive, ArchiveRestore, Ellipsis, ListTodo, Rows3, Trash2, X } from "l
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { Trans } from "react-i18next";
-import { stateLabels, type Ticket } from "@kanvil/contracts";
+import { stateLabels, type TicketListRow } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { useOperation, useProjectAccess } from "../data.tsx";
 import { IconButton, Confirm, reportError } from "../ui.tsx";
@@ -44,7 +44,7 @@ export function TicketSelectionToolbar({
   collection,
   onClear,
 }: {
-  selected: Ticket[];
+  selected: TicketListRow[];
   // How many tickets the list shows, so a partial selection reads as such.
   total: number;
   // Names where the selection comes from in confirmations, such as "Kanvil (2 Done)".

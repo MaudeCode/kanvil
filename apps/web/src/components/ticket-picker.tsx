@@ -1,7 +1,6 @@
 import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, CornerLeftUp } from "lucide-react";
-import { z } from "zod";
 import { t } from "@kanvil/contracts/i18n";
 import { api } from "../data.tsx";
 import { Button, ErrorNotice, fieldClass } from "../ui.tsx";
@@ -37,15 +36,12 @@ export function TicketPicker({
     [open, setOpen] = useState(false),
     [query, setQuery] = useState("");
   const matches = useQuery({
-    ...api.query("list_tickets", { projectId, q: query, archived: "include", limit: 30 }),
+    ...api.ticketRows("list_tickets", { projectId, q: query, archived: "include", limit: 30 }),
     enabled: open,
   });
-  const selected = useQuery({
-    ...api.query("get_ticket", { projectId, ticketId: value ?? "" }),
-    enabled: !!value && z.uuid().safeParse(value).success,
-  });
+  const selected = useQuery(api.ticketReference(projectId, value));
   const items = matches.data?.items.filter((ticket) => !exclude.includes(ticket.id)) ?? [],
-    ticket = selected.data?.ticket ?? matches.data?.items.find((item) => item.id === value);
+    ticket = selected.data ?? matches.data?.items.find((item) => item.id === value);
   const picker = (
     <Popover
       open={open}
