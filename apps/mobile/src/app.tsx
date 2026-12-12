@@ -26,12 +26,12 @@ import * as Network from "expo-network";
 import {
   QueryClient,
   QueryClientProvider,
+  IsRestoringProvider,
   focusManager,
   onlineManager,
   useQuery,
 } from "@tanstack/react-query";
-import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
-import { createPrivatePersister, shouldPersistQuery } from "./private-cache.ts";
+import { createPrivatePersister } from "./private-cache.ts";
 import { restoreAppearance } from "./theme.ts";
 import { z } from "zod";
 import {
@@ -531,16 +531,25 @@ function PrivateWorkspace({
   );
   const [contexts] = useState(createProjectContexts);
   const [persistence] = useState(() =>
-    createPrivatePersister(AsyncStorage, `${prefix}:${user.id}:cache`),
+    createPrivatePersister(AsyncStorage, `${prefix}:${user.id}:cache`, user.role ?? "user"),
   );
-  useEffect(
-    () => () => {
+  const [restoring, setRestoring] = useState(true);
+  useEffect(() => {
+    let closed = false;
+    void persistence.start(cache).then(() => {
+      if (!closed) setRestoring(false);
+    });
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "background") void persistence.flush();
+    });
+    return () => {
+      closed = true;
+      subscription.remove();
       persistence.pause();
       contexts.clear();
       cache.clear();
-    },
-    [cache, persistence, contexts],
-  );
+    };
+  }, [cache, persistence, contexts]);
   return (
     <Identity
       value={{
@@ -560,24 +569,15 @@ function PrivateWorkspace({
         },
       }}
     >
-      <PersistQueryClientProvider
-        client={cache}
-        persistOptions={{
-          persister: persistence.persister,
-          maxAge: 7 * 86400000,
-          buster: `kanvil-v2:${user.role ?? "user"}`,
-          dehydrateOptions: {
-            shouldDehydrateMutation: () => false,
-            shouldDehydrateQuery: shouldPersistQuery,
-          },
-        }}
-      >
-        <ClockProvider>
-          <WorkspaceProvider>
-            <Navigation onDisconnect={onDisconnect} contexts={contexts} />
-          </WorkspaceProvider>
-        </ClockProvider>
-      </PersistQueryClientProvider>
+      <QueryClientProvider client={cache}>
+        <IsRestoringProvider value={restoring}>
+          <ClockProvider>
+            <WorkspaceProvider>
+              <Navigation onDisconnect={onDisconnect} contexts={contexts} />
+            </WorkspaceProvider>
+          </ClockProvider>
+        </IsRestoringProvider>
+      </QueryClientProvider>
     </Identity>
   );
 }
