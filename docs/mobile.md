@@ -35,6 +35,10 @@ The pinned Screens patch sizes the tabs controller to its measured host before w
 
 Better Auth's Expo plugin stores session cookies and its session cache in SecureStore, with a separate namespace for each normalized server origin. Ticket caches and drafts use AsyncStorage, scoped to both that origin and account. Successful reads remain cached after network or server failures; explicit client-side API rejections such as revoked access are excluded from persistence. Mutation state is never persisted for later automatic submission. Failed offline writes remain drafts and must be explicitly saved again.
 
+The private read cache batches changes before serialization and flushes on backgrounding. Each query has an independent record. AsyncStorage’s key list serves as the index, so interruption or a malformed record does not invalidate other reads. The app discards the previous single-snapshot format and entries from another role or older than seven days. A new installation or upgrade needs an online read to populate the cache.
+
+Each account on each server retains up to 2 MiB of UTF-8 cache keys and values, with a 1 MiB limit per record. Workspace and project navigation come first, then project and ticket details, ticket lists and discussions, then other reads. Recently used entries win within each group. Eviction leaves live data and unsent drafts alone. Signing out deliberately clears the account’s local data, including drafts.
+
 Local login and explicitly linked OIDC accounts use the same project permissions. PocketID redirects to the server's `/api/auth/callback/oidc`; the Expo integration completes the return to `kanvil://auth/callback`.
 
 ## Links
