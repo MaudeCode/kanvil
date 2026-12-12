@@ -82,6 +82,7 @@ import {
   eventLabels,
   formatEvent,
   searchResultTypes,
+  suggestionLimit,
   priorities,
   states,
   ticketPredicates,
@@ -949,6 +950,152 @@ async function relationSides(ctx: Context, identifiers: string[]) {
     resolved.push(byName.get(id) ?? byName.get(id.toUpperCase()) ?? (await resolve(id)).ticket);
   return resolved;
 }
+async function workspaceSearch(
+  ctx: Context,
+  input: ParsedInput<"search_workspace">,
+  countResults = true,
+) {
+  const counts = { project: 0, ticket: 0, comment: 0, activity: 0 };
+  const allowed = await accessibleProjectRows(ctx.db, ctx.actor, input.workspaceId, "exclude");
+  if (!allowed.length)
+    return { items: [], total: 0, counts, engine: "postgres" as const, indexing: false };
+  const ids = allowed.map((row) => row.id);
+  await assertCustomFieldFilters(ctx, ids, input);
+  const key = input.q.toUpperCase(),
+    like = likePattern(input.q),
+    match = await ctx.search.where(ctx.db, ids, input.q),
+    filtered = ticketPredicates(input).length > 0,
+    // Results that belong to a ticket also honor its filters; archived tickets stay out.
+    ticketScope = and(
+      inArray(tickets.projectId, ids),
+      eq(tickets.archived, false),
+      predicateWhere(input),
+    );
+  const hits = sql.join(
+    [
+      filtered
+        ? undefined
+        : sql`SELECT 'project' AS type, projects.id::text AS id, projects.id AS project_id,
+              NULL::uuid AS ticket_id, NULL::text AS actor_id, projects.description AS body,
+              NULL::text AS event_type, NULL::jsonb AS data, projects.updated_at AS at,
+              CASE WHEN projects.key = ${key} THEN 0 ELSE 1 END AS rank, 0 AS family,
+              NULL::int AS score
+            FROM projects WHERE ${inArray(projects.id, ids)}
+              AND (projects.name ILIKE ${like} OR projects.key ILIKE ${like} OR projects.description ILIKE ${like})`,
+      sql`SELECT 'ticket' AS type, tickets.id::text AS id, tickets.project_id,
+              tickets.id AS ticket_id, NULL::text AS actor_id,
+              concat_ws(' ', tickets.description, tickets.acceptance_criteria) AS body,
+              NULL::text AS event_type, NULL::jsonb AS data, tickets.updated_at AS at,
+              CASE WHEN ${ticketMatch(input.q)} THEN 0 ELSE 1 END AS rank, 1 AS family,
+              ${match.rank}::int AS score
+            FROM tickets WHERE ${and(ticketScope, or(ticketMatch(input.q), match.where))}`,
+      sql`SELECT 'comment' AS type, comments.id::text AS id, comments.project_id,
+              comments.ticket_id, comments.actor_id, comments.body, NULL::text AS event_type,
+              NULL::jsonb AS data, comments.created_at AS at, 1 AS rank, 2 AS family,
+              NULL::int AS score
+            FROM comments JOIN tickets ON tickets.id = comments.ticket_id
+            WHERE ${and(ticketScope, sql`comments.body ILIKE ${like}`)}`,
+      // Activity matches its label, its ticket key, or an active actor's name.
+      sql`SELECT 'activity' AS type, events.id::text AS id, events.project_id,
+              events.ticket_id, events.actor_id, NULL::text AS body, events.type AS event_type,
+              events.data, events.created_at AS at, 1 AS rank, 3 AS family, NULL::int AS score
+            FROM events
+            LEFT JOIN tickets ON tickets.id = events.ticket_id AND tickets.project_id = events.project_id
+            LEFT JOIN "user" ON "user".id = events.actor_id
+            LEFT JOIN (VALUES ${sql.join(
+              Object.entries(eventLabels).map(([type, label]) => sql`(${type}, ${label})`),
+              sql`, `,
+            )}) AS labels(type, label) ON labels.type = events.type
+            WHERE ${and(
+              inArray(events.projectId, ids),
+              filtered ? ticketScope : undefined,
+              sql`(coalesce(labels.label, replace(replace(events.type, '.', ' '), '_', ' ')) ILIKE ${like}
+                OR events.data->>'key' = ${key}
+                OR ("user".name ILIKE ${like} AND NOT coalesce("user".banned, false)))`,
+            )}`,
+    ].filter((part) => part !== undefined),
+    sql` UNION ALL `,
+  );
+  if (countResults)
+    for (const row of (
+      await ctx.db.execute(
+        sql`SELECT hits.type, count(*)::int AS count FROM (${hits}) AS hits GROUP BY hits.type`,
+      )
+    ).rows) {
+      const parsed = countRow.parse(row);
+      counts[parsed.type] = parsed.count;
+    }
+  const rows = (
+    await ctx.db.execute(sql`SELECT hits.*, tickets.key, tickets.title, tickets.status
+        FROM (${hits}) AS hits
+        LEFT JOIN tickets ON tickets.id = hits.ticket_id AND tickets.project_id = hits.project_id
+        WHERE ${input.type ? sql`hits.type = ${input.type}` : sql`true`}
+        ORDER BY hits.rank, hits.family, hits.score NULLS LAST, hits.at DESC, hits.id DESC
+        LIMIT ${input.limit} OFFSET ${input.offset}`)
+  ).rows.map((row) => hitRow.parse(row));
+  const projectsById = new Map(allowed.map((row) => [row.id, row]));
+  const ticketIds = rows.flatMap((row) => (row.ticket_id ? [row.ticket_id] : [])),
+    summaries =
+      input.view === "summary" && ticketIds.length
+        ? new Map(
+            (await ctx.db.select().from(tickets).where(inArray(tickets.id, ticketIds))).map(
+              (row) => [row.id, summarize(row)],
+            ),
+          )
+        : undefined;
+  return {
+    items: rows.flatMap((row) => {
+      const owner = projectsById.get(row.project_id);
+      if (!owner) return [];
+      const ticket =
+        row.ticket_id && row.key && row.title && row.status
+          ? (summaries?.get(row.ticket_id) ?? {
+              id: row.ticket_id,
+              key: row.key,
+              title: row.title,
+              status: row.status,
+            })
+          : null;
+      const at = row.at.toISOString();
+      return [
+        {
+          type: row.type,
+          id: row.id,
+          project: { id: owner.id, key: owner.key, name: owner.name },
+          ticket,
+          title:
+            row.type === "project"
+              ? owner.name
+              : row.type === "activity"
+                ? formatEvent(
+                    {
+                      id: row.id,
+                      projectId: owner.id,
+                      ticketId: row.ticket_id,
+                      actorId: row.actor_id,
+                      type: row.event_type ?? "",
+                      data: row.data ?? {},
+                      createdAt: at,
+                    },
+                    true,
+                  )
+                : (ticket?.title ?? ""),
+          excerpt: excerpt(row.body, input.q),
+          ...(input.view === "summary" && { snippet: snippet(row.body, input.q) }),
+          actorId: row.actor_id,
+          at,
+        },
+      ];
+    }),
+    total: input.type
+      ? counts[input.type]
+      : counts.project + counts.ticket + counts.comment + counts.activity,
+    counts,
+    engine: match.engine,
+    indexing: match.indexing,
+  };
+}
+
 export const ticketHandlers: Pick<
   Handlers,
   | "list_tickets"
@@ -968,6 +1115,7 @@ export const ticketHandlers: Pick<
   | "bulk_delete_tickets"
   | "search_tickets"
   | "search_workspace"
+  | "suggest_workspace"
   | "list_eligible_tickets"
   | "claim_ticket"
   | "renew_claim"
@@ -1335,147 +1483,15 @@ export const ticketHandlers: Pick<
       }),
     };
   },
-  async search_workspace(ctx, input) {
-    const counts = { project: 0, ticket: 0, comment: 0, activity: 0 };
-    const allowed = await accessibleProjectRows(ctx.db, ctx.actor, input.workspaceId, "exclude");
-    if (!allowed.length)
-      return { items: [], total: 0, counts, engine: "postgres" as const, indexing: false };
-    const ids = allowed.map((row) => row.id);
-    await assertCustomFieldFilters(ctx, ids, input);
-    const key = input.q.toUpperCase(),
-      like = likePattern(input.q),
-      match = await ctx.search.where(ctx.db, ids, input.q),
-      filtered = ticketPredicates(input).length > 0,
-      // Results that belong to a ticket also honor its filters; archived tickets stay out.
-      ticketScope = and(
-        inArray(tickets.projectId, ids),
-        eq(tickets.archived, false),
-        predicateWhere(input),
-      );
-    // ponytail: every family is matched with ILIKE scans per request; add trigram indexes or index
-    // comments and activity externally if large workspaces make this slow.
-    const hits = sql.join(
-      [
-        filtered
-          ? undefined
-          : sql`SELECT 'project' AS type, projects.id::text AS id, projects.id AS project_id,
-              NULL::uuid AS ticket_id, NULL::text AS actor_id, projects.description AS body,
-              NULL::text AS event_type, NULL::jsonb AS data, projects.updated_at AS at,
-              CASE WHEN projects.key = ${key} THEN 0 ELSE 1 END AS rank, 0 AS family,
-              NULL::int AS score
-            FROM projects WHERE ${inArray(projects.id, ids)}
-              AND (projects.name ILIKE ${like} OR projects.key ILIKE ${like} OR projects.description ILIKE ${like})`,
-        sql`SELECT 'ticket' AS type, tickets.id::text AS id, tickets.project_id,
-              tickets.id AS ticket_id, NULL::text AS actor_id,
-              concat_ws(' ', tickets.description, tickets.acceptance_criteria) AS body,
-              NULL::text AS event_type, NULL::jsonb AS data, tickets.updated_at AS at,
-              CASE WHEN ${ticketMatch(input.q)} THEN 0 ELSE 1 END AS rank, 1 AS family,
-              ${match.rank}::int AS score
-            FROM tickets WHERE ${and(ticketScope, or(ticketMatch(input.q), match.where))}`,
-        sql`SELECT 'comment' AS type, comments.id::text AS id, comments.project_id,
-              comments.ticket_id, comments.actor_id, comments.body, NULL::text AS event_type,
-              NULL::jsonb AS data, comments.created_at AS at, 1 AS rank, 2 AS family,
-              NULL::int AS score
-            FROM comments JOIN tickets ON tickets.id = comments.ticket_id
-            WHERE ${and(ticketScope, sql`comments.body ILIKE ${like}`)}`,
-        // Activity matches its label, its ticket key, or an active actor's name.
-        sql`SELECT 'activity' AS type, events.id::text AS id, events.project_id,
-              events.ticket_id, events.actor_id, NULL::text AS body, events.type AS event_type,
-              events.data, events.created_at AS at, 1 AS rank, 3 AS family, NULL::int AS score
-            FROM events
-            LEFT JOIN tickets ON tickets.id = events.ticket_id AND tickets.project_id = events.project_id
-            LEFT JOIN "user" ON "user".id = events.actor_id
-            LEFT JOIN (VALUES ${sql.join(
-              Object.entries(eventLabels).map(([type, label]) => sql`(${type}, ${label})`),
-              sql`, `,
-            )}) AS labels(type, label) ON labels.type = events.type
-            WHERE ${and(
-              inArray(events.projectId, ids),
-              filtered ? ticketScope : undefined,
-              sql`(coalesce(labels.label, replace(replace(events.type, '.', ' '), '_', ' ')) ILIKE ${like}
-                OR events.data->>'key' = ${key}
-                OR ("user".name ILIKE ${like} AND NOT coalesce("user".banned, false)))`,
-            )}`,
-      ].filter((part) => part !== undefined),
-      sql` UNION ALL `,
+  search_workspace: workspaceSearch,
+  async suggest_workspace(ctx, input) {
+    const limit = suggestionLimit;
+    const { items, engine, indexing } = await workspaceSearch(
+      ctx,
+      { ...input, limit: limit + 1, offset: 0, view: "full" },
+      false,
     );
-    for (const row of (
-      await ctx.db.execute(
-        sql`SELECT hits.type, count(*)::int AS count FROM (${hits}) AS hits GROUP BY hits.type`,
-      )
-    ).rows) {
-      const parsed = countRow.parse(row);
-      counts[parsed.type] = parsed.count;
-    }
-    const rows = (
-      await ctx.db.execute(sql`SELECT hits.*, tickets.key, tickets.title, tickets.status
-        FROM (${hits}) AS hits
-        LEFT JOIN tickets ON tickets.id = hits.ticket_id AND tickets.project_id = hits.project_id
-        WHERE ${input.type ? sql`hits.type = ${input.type}` : sql`true`}
-        ORDER BY hits.rank, hits.family, hits.score NULLS LAST, hits.at DESC, hits.id DESC
-        LIMIT ${input.limit} OFFSET ${input.offset}`)
-    ).rows.map((row) => hitRow.parse(row));
-    const projectsById = new Map(allowed.map((row) => [row.id, row]));
-    const ticketIds = rows.flatMap((row) => (row.ticket_id ? [row.ticket_id] : [])),
-      summaries =
-        input.view === "summary" && ticketIds.length
-          ? new Map(
-              (await ctx.db.select().from(tickets).where(inArray(tickets.id, ticketIds))).map(
-                (row) => [row.id, summarize(row)],
-              ),
-            )
-          : undefined;
-    return {
-      items: rows.flatMap((row) => {
-        const owner = projectsById.get(row.project_id);
-        if (!owner) return [];
-        const ticket =
-          row.ticket_id && row.key && row.title && row.status
-            ? (summaries?.get(row.ticket_id) ?? {
-                id: row.ticket_id,
-                key: row.key,
-                title: row.title,
-                status: row.status,
-              })
-            : null;
-        const at = row.at.toISOString();
-        return [
-          {
-            type: row.type,
-            id: row.id,
-            project: { id: owner.id, key: owner.key, name: owner.name },
-            ticket,
-            title:
-              row.type === "project"
-                ? owner.name
-                : row.type === "activity"
-                  ? formatEvent(
-                      {
-                        id: row.id,
-                        projectId: owner.id,
-                        ticketId: row.ticket_id,
-                        actorId: row.actor_id,
-                        type: row.event_type ?? "",
-                        data: row.data ?? {},
-                        createdAt: at,
-                      },
-                      true,
-                    )
-                  : (ticket?.title ?? ""),
-            excerpt: excerpt(row.body, input.q),
-            ...(input.view === "summary" && { snippet: snippet(row.body, input.q) }),
-            actorId: row.actor_id,
-            at,
-          },
-        ];
-      }),
-      total: input.type
-        ? counts[input.type]
-        : counts.project + counts.ticket + counts.comment + counts.activity,
-      counts,
-      engine: match.engine,
-      indexing: match.indexing,
-    };
+    return { items: items.slice(0, limit), hasMore: items.length > limit, engine, indexing };
   },
   async claim_ticket(ctx, input) {
     const ticket = await getTicket(ctx, input.ticketId);

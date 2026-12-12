@@ -1,5 +1,6 @@
+import { createSearchDelay, previousSearch } from "@kanvil/client";
 import { useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { searchResultTypes } from "@kanvil/contracts";
@@ -41,16 +42,18 @@ export function SearchResults({
     setSynced(q);
     setDraft(q);
   }
+  const [delay] = useState(createSearchDelay);
+  const input = {
+    q,
+    ...(workspace.active ? { workspaceId: workspace.active.id } : {}),
+    ...(search.type ? { type: search.type } : {}),
+    limit: pageSize,
+    offset: search.offset,
+  };
   const results = useQuery({
-    ...api.query("search_workspace", {
-      q,
-      ...(workspace.active ? { workspaceId: workspace.active.id } : {}),
-      ...(search.type ? { type: search.type } : {}),
-      limit: pageSize,
-      offset: search.offset,
-    }),
+    ...api.query("search_workspace", input, delay),
     enabled: q.length > 0 && !workspace.pending,
-    placeholderData: keepPreviousData,
+    placeholderData: previousSearch(input),
   });
   const list = useRef<HTMLOListElement>(null);
   // J and K walk focus through the results, like the ticket list highlight.
@@ -73,12 +76,13 @@ export function SearchResults({
         defaultOpen
         wide
         value={draft}
-        onChange={(value) => {
+        onSubmit={delay.flush}
+        onChange={delay.onChange((value) => {
           setDraft(value);
           const next = value.trim();
           setSynced(next);
           onSearch({ ...search, q: next || undefined, offset: 0 });
-        }}
+        })}
         className="mb-3"
       />
       {q && (
@@ -92,11 +96,12 @@ export function SearchResults({
         >
           <TabsList variant="line" className="max-w-full justify-start overflow-x-auto">
             {tabSchema.options.map((tab) => {
-              const count = !data
-                ? undefined
-                : tab === "all"
-                  ? Object.values(data.counts).reduce((sum, value) => sum + value, 0)
-                  : data.counts[tab];
+              const count =
+                !data || results.isPlaceholderData
+                  ? undefined
+                  : tab === "all"
+                    ? Object.values(data.counts).reduce((sum, value) => sum + value, 0)
+                    : data.counts[tab];
               return (
                 <TabsTrigger key={tab} value={tab}>
                   {tabLabels[tab]}
@@ -116,12 +121,17 @@ export function SearchResults({
           {t("shell.search.indexing")}
         </p>
       )}
+      {results.isPlaceholderData && (
+        <p role="status" className="my-2 text-xs text-muted-foreground">
+          {t("shell.palette.searching")}
+        </p>
+      )}
       <ErrorNotice error={results.error} />
       {!q ? (
         <EmptyState title={t("shell.search.empty")} icon={Search} />
       ) : results.isPending ? (
         <Loading />
-      ) : data && data.total === 0 ? (
+      ) : data && !results.isPlaceholderData && data.total === 0 ? (
         <EmptyState title={t("shell.search.noResults", { query: q })} icon={Search} />
       ) : (
         data && (
@@ -130,6 +140,7 @@ export function SearchResults({
               ref={list}
               aria-label={t("shell.search.results")}
               aria-busy={results.isFetching}
+              inert={results.isPlaceholderData}
               className="m-0 list-none divide-y border-y p-0"
             >
               {data.items.map((result) => (
@@ -152,7 +163,7 @@ export function SearchResults({
                 </li>
               ))}
             </ol>
-            {data.total > pageSize && (
+            {!results.isPlaceholderData && data.total > pageSize && (
               <nav
                 aria-label={t("shell.search.pages")}
                 className="mt-3 flex items-center justify-between gap-3 text-xs text-muted-foreground"

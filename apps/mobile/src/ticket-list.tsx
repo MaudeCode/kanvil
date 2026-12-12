@@ -1,14 +1,8 @@
+import { createSearchDelay, previousSearch } from "@kanvil/client";
 import { labelOptions } from "./ticket-values.tsx";
 import { useFocusEffect, useIsFocused, usePreventRemove } from "@react-navigation/native";
 import { calendarDay, scheduleWindow } from "@kanvil/contracts/schedule";
-import {
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Alert, Platform, View, useWindowDimensions } from "react-native";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
@@ -89,11 +83,16 @@ import { useSectionDisclosure, useProjectNavigation, type ScreenProps } from "./
 import { fixedFilterChoices } from "./ticket-filters.ts";
 import { ticketSections, sectionEntries, sectionHeaderIndices } from "./ticket-sections.ts";
 
-function useTicketPages(input: Input<"list_tickets">, enabled: boolean) {
+function useTicketPages(
+  input: Input<"list_tickets">,
+  enabled: boolean,
+  delay: ReturnType<typeof createSearchDelay>,
+) {
   const { api } = useConnection();
-  const request = api.ticketRows("list_tickets", input);
+  const request = api.ticketRows("list_tickets", input, delay);
   const result = useInfiniteQuery({
     queryKey: [...request.queryKey, "pages"],
+    placeholderData: previousSearch(request.queryKey[3]),
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => request.page(pageParam, signal),
     getNextPageParam: (last, pages) => {
@@ -102,7 +101,7 @@ function useTicketPages(input: Input<"list_tickets">, enabled: boolean) {
     },
     enabled,
   });
-  useFetchRemaining(result, enabled);
+  useFetchRemaining(result, enabled && !result.isPlaceholderData);
   return result;
 }
 
@@ -154,7 +153,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   }, []);
   usePreventRemove(selecting, exitSelection);
   useFocusEffect(useCallback(() => exitSelection, [exitSelection]));
-  const q = useDeferredValue(query);
+  const [delay] = useState(createSearchDelay);
   const collection = planning ? "planning" : "all";
   const { normalCollapsed, collapsed, onQuery, changeCollapsed } = useSectionDisclosure(
     query,
@@ -162,7 +161,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     initial?.collapsedSections,
     collection,
   );
-  const changeQuery = onQuery;
+  const changeQuery = delay.onChange(onQuery);
   const changeFilters = useCallback(
     (next: typeof filters) => {
       setFilters(next);
@@ -227,7 +226,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   );
   const input = {
     ...filters,
-    q,
+    q: query,
     projectId,
     limit: 100,
     ...(range
@@ -237,12 +236,13 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   const includesBacklog =
     (!filterList(filters.status).length || filterList(filters.status).includes("backlog")) &&
     !filterList(filters.statusNot).includes("backlog");
-  const tickets = useTicketPages(input, !planning);
+  const tickets = useTicketPages(input, !planning, delay);
   const backlog = useTicketPages(
     { ...input, status: "backlog", statusNot: undefined, archived: "exclude" },
     planning && includesBacklog,
+    delay,
   );
-  const archived = useTicketPages({ ...input, archived: "only" }, planning);
+  const archived = useTicketPages({ ...input, archived: "only" }, planning, delay);
   const rows = useMemo(() => {
     const pages = planning
       ? [...(includesBacklog ? (backlog.data?.pages ?? []) : []), ...(archived.data?.pages ?? [])]
@@ -319,6 +319,9 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   const pending = planning
     ? (includesBacklog && backlog.isPending) || archived.isPending
     : tickets.isPending;
+  const searching = planning
+    ? (includesBacklog && backlog.isPlaceholderData) || archived.isPlaceholderData
+    : tickets.isPlaceholderData;
   const listError = planning ? (backlog.error ?? archived.error) : tickets.error;
   const incomplete = planning
     ? (includesBacklog && backlog.hasNextPage) || archived.hasNextPage
@@ -682,6 +685,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
           )}
         </ContextBar>
       )}
+      {searching && <Loading />}
       <ErrorNotice
         error={ticketActionError ?? views.error ?? listError}
         background={!ticketActionError && (!!tickets.data || !!backlog.data)}
@@ -911,6 +915,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
             label={t("native.tickets.searchPlaceholder")}
             value={query}
             onChangeText={changeQuery}
+            onSubmitEditing={delay.flush}
           />
           <TicketFilters projectId={projectId} value={filters} onChange={changeFilters} />
           <Section title={t("ticket.list.views")}>
@@ -973,7 +978,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               disabled={!name.trim() || save.isPending}
               onPress={() => {
                 void save
-                  .mutateAsync({ projectId, name, filters: { ...filters, q } })
+                  .mutateAsync({ projectId, name, filters: { ...filters, q: query } })
                   .then((view) => {
                     setName("");
                     navigation.setParams({ viewId: view.id });

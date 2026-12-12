@@ -1,3 +1,4 @@
+import { createSearchDelay, previousSearch } from "@kanvil/client";
 import { MenuView, type MenuAction } from "@expo/ui/community/menu";
 import { nativeMenuSymbol } from "./native-menu-symbols.ts";
 import SegmentedControl from "@expo/ui/community/segmented-control";
@@ -14,7 +15,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -882,10 +882,12 @@ export function TicketPicker({
   const { api } = useConnection(),
     [open, setOpen] = useState(false),
     [query, setQuery] = useState("");
-  const q = useDeferredValue(query);
+  const [delay] = useState(createSearchDelay);
   const ticket = useQuery(api.ticketReference(projectId, value));
+  const request = api.ticketRows("list_tickets", { projectId, q: query, limit: 50 }, delay);
   const matches = useQuery({
-    ...api.ticketRows("list_tickets", { projectId, q, limit: 50 }),
+    ...request,
+    placeholderData: previousSearch(request.queryKey[3]),
     enabled: open,
   });
   return (
@@ -905,7 +907,8 @@ export function TicketPicker({
         <Field
           label={t("ticket.picker.searchLabel", { label })}
           value={query}
-          onChangeText={setQuery}
+          onChangeText={delay.onChange(setQuery)}
+          onSubmitEditing={delay.flush}
           placeholder={t("ticket.picker.searchPlaceholder")}
           autoFocus
         />
@@ -917,22 +920,20 @@ export function TicketPicker({
           }}
         />
         <ErrorNotice error={matches.error} />
-        {matches.isPending ? (
-          <Loading />
-        ) : (
-          matches.data?.items
-            .filter((item) => item.id !== excludeId)
-            .map((item) => (
-              <TicketRow
-                key={item.id}
-                ticket={item}
-                onPress={() => {
-                  onChange(item.id);
-                  setOpen(false);
-                }}
-              />
-            ))
-        )}
+        {(matches.isPending || matches.isPlaceholderData) && <Loading />}
+        {matches.data?.items
+          .filter((item) => item.id !== excludeId)
+          .map((item) => (
+            <TicketRow
+              key={item.id}
+              ticket={item}
+              onPress={() => {
+                if (matches.isPlaceholderData) return;
+                onChange(item.id);
+                setOpen(false);
+              }}
+            />
+          ))}
       </Sheet>
     </View>
   );

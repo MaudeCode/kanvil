@@ -1,5 +1,59 @@
 import { expect, it, vi } from "vite-plus/test";
-import { createClient } from "./index.ts";
+import { createClient, createSearchDelay, previousSearch } from "./index.ts";
+
+it("only fetches the last live page of a typing burst and immediately submits keys and explicit searches", async () => {
+  vi.useFakeTimers();
+  try {
+    const requests: string[] = [];
+    const client = createClient({
+      baseUrl: "http://localhost:5180",
+      fetch: async (url) => {
+        requests.push(new URL(url instanceof Request ? url.url : url).searchParams.get("q") ?? "");
+        return Response.json({ items: [], total: 0 });
+      },
+    });
+    const delay = createSearchDelay();
+    let value = "";
+    const edit = delay.onChange((text) => {
+      value = text;
+    });
+    const search = (q: string, signal?: AbortSignal) => {
+      edit(q);
+      expect(value).toBe(q);
+      return client.ticketRows("list_tickets", { projectId: "ABC", q }, delay).page(0, signal);
+    };
+    const obsolete = new AbortController();
+    const aborted = expect(search("rot", obsolete.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    obsolete.abort();
+    const current = search("rotate");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(requests).toEqual([]);
+    await vi.runAllTimersAsync();
+    await Promise.all([aborted, current]);
+    await search("abc-42");
+    const submitted = search("restart");
+    delay.flush();
+    await submitted;
+    await search("");
+    expect(requests).toEqual(["rotate", "abc-42", "restart", ""]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a prior search page only across nonempty text edits within the same scope", () => {
+  const input = { workspaceId: "one", type: "ticket", q: "old", offset: 25 };
+  const previous = { queryKey: ["kanvil", "base", "search_workspace", input] };
+  const rows = ["old result"];
+  const next = { ...input, q: "new", offset: 0 };
+  expect(previousSearch(next)(rows, previous)).toBe(rows);
+  expect(previousSearch({ ...next, q: "" })(rows, previous)).toBeUndefined();
+  expect(previousSearch({ ...next, workspaceId: "two" })(rows, previous)).toBeUndefined();
+  expect(previousSearch({ ...next, type: "comment" })(rows, previous)).toBeUndefined();
+});
 
 it("keeps compact pages separate from full reads and carries the view across offsets", async () => {
   const requests: URL[] = [];
