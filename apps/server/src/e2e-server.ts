@@ -3,6 +3,9 @@ import { Server } from "node:http";
 import { createServer } from "node:https";
 import { readFileSync } from "node:fs";
 import { serve } from "@hono/node-server";
+import { drizzle } from "drizzle-orm/node-postgres";
+import * as schema from "./auth-schema.ts";
+import { createDomain } from "./domain.ts";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -148,6 +151,50 @@ application.app.post("/_fixtures/ticket-scale", async (c) => {
   ]);
   return c.json({ ids: result.rows.map((row) => row.id) });
 });
+if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
+  application.app.post("/_fixtures/write-contention", async (c) => {
+    const session = await application.auth.api.getSession({ headers: c.req.raw.headers });
+    if (!session) return c.json({ error: "Sign in first" }, 401);
+    const actor = await application.domain.actor(session.user.id);
+    const projects = await Promise.all(
+      ["BENCHA", "BENCHB"].map((key) =>
+        application.domain.execute("create_project", { key, name: key }, actor),
+      ),
+    );
+    const measure = async (projectId: string) => {
+      // Give each concurrent write its own SQL observer on the fixture's existing pool.
+      // The interval to the next statement includes the advisory lock round trip.
+      let begin: number | undefined, locking: number | undefined, acquired: number | undefined;
+      const pool = fixture.database.pool;
+      const db = drizzle(pool, {
+        schema,
+        logger: {
+          logQuery(query) {
+            const now = performance.now();
+            if (/^begin\b/i.test(query)) begin = now;
+            if (locking !== undefined) acquired ??= now;
+            if (/pg_advisory_xact_lock\(/i.test(query)) locking ??= now;
+          },
+        },
+      });
+      const domain = createDomain({ pool, db });
+      const start = performance.now();
+      await domain.execute("create_ticket", { projectId, title: "Concurrent write" }, actor);
+      const end = performance.now();
+      if (begin === undefined || locking === undefined || acquired === undefined)
+        throw new Error("Missing write transaction or advisory lock observation");
+      return {
+        serverMs: end - start,
+        transactionMs: end - begin,
+        lockAcquisitionMs: acquired - locking,
+      };
+    };
+    const first = projects[0]!.id;
+    const independent = await Promise.all([measure(first), measure(projects[1]!.id)]);
+    const contending = await Promise.all([measure(first), measure(first)]);
+    return c.json({ independent, contending });
+  });
+}
 const server = serve(
   {
     fetch: application.app.fetch,

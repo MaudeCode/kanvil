@@ -368,8 +368,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "ticket-list-scale.spec.ts",
-    5,
-    "Real 10,000-ticket DOM, layout, focus and collection completeness, plus browser response completion and abort-after-headers settlement in the scale sampler.",
+    process.env.KANVIL_SCALE_BENCHMARK === "1" ? 6 : 5,
+    "Real 10,000-ticket DOM, layout, focus and collection completeness, plus browser response completion and abort-after-headers settlement in the scale sampler. The opt-in benchmark also measures real browser traffic and competing PostgreSQL writes.",
   ),
   spec(
     "users.spec.ts",
