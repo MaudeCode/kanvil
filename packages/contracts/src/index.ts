@@ -1163,6 +1163,8 @@ export const infoSchema = z
     // Every configured sign-in provider in display order: the OIDC provider, then GitHub, Google,
     // and Discord. Servers before it report only `oidc`.
     providers: z.array(signInProviderSchema).optional(),
+    // Whether the web sign-in screen starts the OIDC provider's sign-in on its own.
+    oidcAutoRedirect: z.boolean().default(false),
     push: z.boolean().default(false),
     // Whether the instance has SMTP configured for email notification channels.
     email: z.boolean().default(false),

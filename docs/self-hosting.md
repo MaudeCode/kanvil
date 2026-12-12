@@ -135,6 +135,10 @@ services:
 
 Native devices must also trust that authority. Never mount the authority's private key.
 
+To skip the sign-in choice on the web, set `OIDC_AUTO_REDIRECT=true` (default `false`). A signed-out visit then goes straight to the OIDC provider and returns to the page it opened, including ticket links and their query parameters. The setting changes nothing without the three OIDC values, never selects GitHub, Google, or Discord, and leaves provisioning, password sign-in policy, setup, invitations, emailed links, OAuth consent, and the native apps as they are.
+
+`https://kanvil.example.com/login?manual` always shows every permitted sign-in method; use it for local accounts and when the provider is down. After signing out, cancelling at the provider, or a failed sign-in, the browser tab shows that choice with a retry instead of redirecting again; a successful sign-in turns the redirect back on for the tab.
+
 ## GitHub, Google, and Discord
 
 Each built-in provider turns on when both of its values are set, and appears on the web and native sign-in screens and in account settings in that order, after the OIDC provider. Register the matching callback URL with each provider's OAuth app:

@@ -60,6 +60,7 @@ import {
   useIdentity,
   useInfo,
   clearPrivateStorage,
+  automaticSignIn,
 } from "./data.tsx";
 import {
   Button,
@@ -167,6 +168,7 @@ function SignedInSession({
     createPrivatePersister(localStorage, `kanvil:${user.id}:cache`),
   );
   const [restoring, setRestoring] = useState(true);
+  useEffect(() => automaticSignIn.release(), []);
   useEffect(() => {
     persistence.resume();
     let closed = false;
