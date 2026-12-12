@@ -157,9 +157,24 @@ it("fills empty queries created before restore and retains a reopened ticket und
     await vi.advanceTimersByTimeAsync(5);
     const leave = observer.subscribe(() => {});
     leave();
-    client.setQueryData(list, "C".repeat(450));
+    storage.multiSet.mockClear();
     await store.flush();
+    // A visit writes only compact metadata, even for a large cached ticket.
+    expect(
+      storage.multiSet.mock.calls
+        .flatMap(([rows]) => rows)
+        .some(([, value]) => value.includes("A".repeat(450))),
+    ).toBe(false);
     store.pause();
+    // The next launch must evict by recent offline use, not by the last server response.
+    const next = await open("owner:cache", "user", 1600);
+    expect(next.client.getQueryState(ticket)?.dataUpdatedAt).toBe(
+      first.client.getQueryState(ticket)?.dataUpdatedAt,
+    );
+    await vi.advanceTimersByTimeAsync(5);
+    next.client.setQueryData(list, "C".repeat(450));
+    await next.store.flush();
+    next.store.pause();
     const restored = await open();
     expect(restored.client.getQueryData(ticket)).toBe("A".repeat(450));
     expect(restored.client.getQueryData(other)).toBeUndefined();

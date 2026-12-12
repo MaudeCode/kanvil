@@ -26,10 +26,19 @@ const maxAge = 7 * 86400000;
 const encoder = new TextEncoder();
 const navigation = new Set(["list_workspaces", "list_projects"]);
 const work = new Set(["get_project", "get_ticket", "list_tickets", "list_comments"]);
+// Query hashes end in "]". A separate timestamp lets offline opens update eviction order
+// without serializing the record again or extending its freshness or expiry.
+const accessSuffix = ":used";
+const recordKeys = (id: string) => [id, id + accessSuffix];
 function metadata(key: string, value: string, queryKey: readonly unknown[], used: number) {
   const name = String(queryKey[2]);
   return {
-    bytes: encoder.encode(key).length + encoder.encode(value).length,
+    // Reserve room for the access key and its millisecond timestamp even before first use.
+    bytes:
+      encoder.encode(key).length +
+      encoder.encode(value).length +
+      encoder.encode(key + accessSuffix).length +
+      13,
     used,
     priority: navigation.has(name) ? 2 : work.has(name) ? 1 : 0,
   };
@@ -46,6 +55,7 @@ export function createPrivatePersister(
   const prefix = key + ":v3:";
   const entries = new Map<string, ReturnType<typeof metadata>>();
   const dirty = new Set<string>();
+  const accessed = new Set<string>();
   let unsubscribe: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
@@ -83,9 +93,13 @@ export function createPrivatePersister(
     clearTimeout(timer);
     timer = undefined;
     dirty.clear();
+    accessed.clear();
   }
   const keys = async () =>
     (await storage.getAllKeys()).filter((id) => id === key || id.startsWith(prefix));
+  function scheduleFlush() {
+    if (!timer) timer = setTimeout(() => void flush(), 500);
+  }
   function flush() {
     clearTimeout(timer);
     timer = undefined;
@@ -94,12 +108,14 @@ export function createPrivatePersister(
     queued = serialize(async () => {
       if (!current || version !== generation) return;
       queued = undefined;
-      if (!dirty.size) return;
+      if (!dirty.size && !accessed.size) return;
       const cache = current.getQueryCache();
       const writes = new Map<string, string>();
       const removals = new Set<string>();
       const changed = [...dirty];
+      const visits = [...accessed];
       dirty.clear();
+      accessed.clear();
       for (const hash of changed) {
         const id = prefix + hash;
         const query = cache.get(hash);
@@ -111,7 +127,12 @@ export function createPrivatePersister(
               data: query.state.data,
               updatedAt: query.state.dataUpdatedAt,
             });
-            const info = metadata(id, value, query.queryKey, query.state.dataUpdatedAt);
+            const info = metadata(
+              id,
+              value,
+              query.queryKey,
+              Math.max(query.state.dataUpdatedAt, entries.get(id)?.used ?? 0),
+            );
             if (info.bytes <= 1024 * 1024) {
               entries.set(id, info);
               writes.set(id, value);
@@ -128,13 +149,18 @@ export function createPrivatePersister(
         writes.delete(id);
         removals.add(id);
       }
+      for (const id of visits) {
+        const info = entries.get(id);
+        if (info) writes.set(id + accessSuffix, String(info.used));
+      }
       try {
-        if (removals.size) await storage.multiRemove([...removals]);
+        if (removals.size) await storage.multiRemove([...removals].flatMap(recordKeys));
         if (version === generation && writes.size) await storage.multiSet([...writes]);
       } catch {
         // Retry on the next change or background flush, without spinning on a full store.
         if (version === generation) {
           for (const hash of changed) dirty.add(hash);
+          for (const id of visits) accessed.add(id);
           for (const id of removals) dirty.add(id.slice(prefix.length));
         }
       }
@@ -152,9 +178,14 @@ export function createPrivatePersister(
       const invalid = ids.includes(key) ? [key] : [];
       const records = ids.filter((id) => id !== key);
       const restored = new Map<string, z.infer<typeof entry>>();
-      if (records.length)
-        for (const [id, value] of await storage.multiGet(records)) {
+      if (records.length) {
+        const values = new Map(await storage.multiGet(records));
+        for (const [id, value] of values) {
           if (version !== generation) return;
+          if (id.endsWith(accessSuffix)) {
+            if (!values.has(id.slice(0, -accessSuffix.length))) invalid.push(id);
+            continue;
+          }
           try {
             const record = entry.parse(JSON.parse(value ?? ""));
             if (
@@ -164,16 +195,22 @@ export function createPrivatePersister(
               Date.now() - record.updatedAt <= maxAge &&
               value
             ) {
-              entries.set(id, metadata(id, value, record.queryKey, record.updatedAt));
+              const visit = Number(values.get(id + accessSuffix));
+              const used =
+                Number.isSafeInteger(visit) && visit <= Date.now()
+                  ? Math.max(record.updatedAt, visit)
+                  : record.updatedAt;
+              entries.set(id, metadata(id, value, record.queryKey, used));
               restored.set(id, record);
               continue;
             }
           } catch {
             /* Discard only the unreadable entry. */
           }
-          invalid.push(id);
+          invalid.push(...recordKeys(id));
         }
-      invalid.push(...trim());
+      }
+      invalid.push(...trim().flatMap(recordKeys));
       for (const id of entries.keys()) {
         const record = restored.get(id);
         // A mounted observer may have built an empty query while reads were suspended.
@@ -190,8 +227,13 @@ export function createPrivatePersister(
       const query = event.query;
       if (query.queryKey[0] !== "kanvil") return;
       if (event.type === "observerAdded") {
-        const info = entries.get(prefix + query.queryHash);
-        if (info) info.used = Date.now();
+        const id = prefix + query.queryHash;
+        const info = entries.get(id);
+        if (info) {
+          info.used = Date.now();
+          accessed.add(id);
+          scheduleFlush();
+        }
         return;
       }
       if (
@@ -210,11 +252,12 @@ export function createPrivatePersister(
         const id = prefix + query.queryHash;
         entries.delete(id);
         dirty.delete(query.queryHash);
-        void serialize(() => storage.multiRemove([id]));
+        accessed.delete(id);
+        void serialize(() => storage.multiRemove(recordKeys(id)));
         return;
       }
       dirty.add(query.queryHash);
-      if (!timer) timer = setTimeout(() => void flush(), 500);
+      scheduleFlush();
     });
   }
   return {
