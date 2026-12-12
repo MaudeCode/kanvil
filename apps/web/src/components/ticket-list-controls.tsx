@@ -1,3 +1,4 @@
+import type { createSearchDelay } from "@kanvil/client";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronsUpDown, Columns3, SlidersHorizontal, X } from "lucide-react";
@@ -71,6 +72,7 @@ export function TicketListControls({
   projectId,
   search,
   onSearch,
+  delay,
   onReset,
   view,
   actions,
@@ -82,6 +84,7 @@ export function TicketListControls({
   archivedFilter?: boolean;
   search: TicketSearch;
   onSearch: (search: TicketSearch) => void;
+  delay: ReturnType<typeof createSearchDelay>;
   onReset: () => void;
   view: ReactNode;
   actions: ReactNode;
@@ -200,7 +203,8 @@ export function TicketListControls({
           placeholder={t("ticket.filter.searchTicketsPlaceholder")}
           shortcut="/"
           value={search.q ?? ""}
-          onChange={(value) => filter({ q: value })}
+          onChange={delay.onChange((value) => filter({ q: value }))}
+          onSubmit={delay.flush}
           className={cn("shrink-0", search.q && "[&_[data-slot=button]]:text-primary")}
         />
         {projectId && (

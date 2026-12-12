@@ -19,7 +19,13 @@ type Change = Pick<ChangeEvent, "type" | "data" | "projectId" | "ticketId"> & { 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const collections = new Set(["list_tickets", "list_my_work", "list_epic_tickets"]);
-const comments = new Set(["list_comments", "list_activity", "search_workspace", "notifications"]);
+const comments = new Set([
+  "list_comments",
+  "list_activity",
+  "search_workspace",
+  "suggest_workspace",
+  "notifications",
+]);
 
 // A write returns the ticket, not its server-side rank or the new page boundaries.
 function needsPage(

@@ -339,6 +339,7 @@ const oneNeighbor = (input: { before?: string | undefined; after?: string | unde
 const projectInput = z.object({ projectId: z.string().min(1).max(300) });
 const ticketInput = projectInput.extend({ ticketId: id });
 // A ticket prefix. Each one a project ever had stays reserved for it, so issued keys keep resolving.
+export const issuedKey = /^([A-Z][A-Z0-9]{1,9})-([1-9]\d{0,8})$/;
 const projectKey = z
   .string()
   .trim()
@@ -1995,6 +1996,18 @@ const op = <I extends z.ZodObject, O extends z.ZodType>(
   options: { mcp?: "core" } = {},
 ) => ({ input, output, method, path, scope, description, ...options });
 
+export const suggestionLimit = 8;
+const workspaceSearchFields = {
+  q: z.string().trim().min(1).max(200),
+  workspaceId: z.uuid().optional(),
+  ...filterShape,
+};
+const searchEngine = {
+  // What matched ticket text: the external index when it is current, otherwise PostgreSQL.
+  engine: z.enum(["postgres", "index"]),
+  // An external index is configured but behind or unavailable, so PostgreSQL answered.
+  indexing: z.boolean(),
+};
 export const operations = {
   list_workspaces: op(
     z.object({}),
@@ -3165,13 +3178,23 @@ export const operations = {
     'Search unarchived tickets by key or text across every accessible project, optionally within one workspace. Results order by exact key match, then relevance, then recency. Double-quoted segments of `q` match as exact phrases on word boundaries, so `"IME"` does not match `time`. With `view: "summary"`, each ticket is a compact row and the result carries a `snippet` of the matching text.',
     { mcp: "core" },
   ),
+  suggest_workspace: op(
+    z.object(workspaceSearchFields).strict().superRefine(rejectConflicts),
+    z.object({
+      items: z.array(searchResultSchema).max(suggestionLimit),
+      hasMore: z.boolean(),
+      ...searchEngine,
+    }),
+    "GET",
+    "/search/suggestions",
+    "read",
+    "Return the first eight accessible workspace search hits in search_workspace order, without category counts. Use search_workspace for pagination and totals.",
+  ),
   search_workspace: op(
     z
       .object({
-        q: z.string().trim().min(1).max(200),
-        workspaceId: z.uuid().optional(),
+        ...workspaceSearchFields,
         type: z.enum(searchResultTypes).optional(),
-        ...filterShape,
         limit: z.coerce.number().int().min(1).max(50).default(20),
         offset: z.coerce.number().int().min(0).max(1000).default(0),
         ...ticketView,
@@ -3182,10 +3205,7 @@ export const operations = {
       items: z.array(searchResultSchema),
       total: z.number().int().nonnegative(),
       counts: z.record(z.enum(searchResultTypes), z.number().int().nonnegative()),
-      // What matched ticket text: the external index when it is current, otherwise PostgreSQL.
-      engine: z.enum(["postgres", "index"]),
-      // An external index is configured but behind or unavailable, so PostgreSQL answered.
-      indexing: z.boolean(),
+      ...searchEngine,
     }),
     "GET",
     "/search",

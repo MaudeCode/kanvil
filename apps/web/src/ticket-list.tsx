@@ -1,3 +1,4 @@
+import { createSearchDelay } from "@kanvil/client";
 import { dueWindows, dueWindow, dueWindowLabel } from "@kanvil/contracts/schedule";
 import { toast } from "sonner";
 import { createPageQueue, createQuerySnapshot, usePageBatch } from "./lib/query-snapshot.ts";
@@ -530,6 +531,7 @@ export function TicketList({
   // neither is part of a saved view.
   const { peek, peekProject: _peekProject, period, ...filters } = route;
   const filterRoute = JSON.stringify(filters);
+  const [delay] = useState(createSearchDelay);
   const [loadPage] = useState(() => createPageQueue(6));
   const [combinePages] = useState(() =>
     createQuerySnapshot<{ items: TicketListRow[]; total: number }>(),
@@ -677,7 +679,9 @@ export function TicketList({
       return {
         ...query,
         queryFn: ({ signal }: { signal: AbortSignal }) =>
-          loadPage(query.queryFn, signal, deprioritize ? "collapsed" : offset ? "more" : "first"),
+          delay.run(signal, () =>
+            loadPage(query.queryFn, signal, deprioritize ? "collapsed" : offset ? "more" : "first"),
+          ),
       };
     }),
   });
@@ -1322,6 +1326,7 @@ export function TicketList({
         archivedFilter={!planning}
         search={search}
         onSearch={changeSearch}
+        delay={delay}
         view={
           !project ? null : planning ? (
             <Button

@@ -109,6 +109,9 @@ describe("project prefixes and ticket moves", () => {
     expect(
       (await domain.execute("search_tickets", { q: first.key }, owner)).items[0]?.ticket.id,
     ).toBe(first.id);
+    expect(
+      (await domain.execute("suggest_workspace", { q: first.key }, owner)).items[0]?.ticket?.key,
+    ).toBe(`${renamed.key}-1`);
     const events = await domain.readEvents(owner, 0n, project.id);
     expect(events.items.find((event) => event.type === "project.updated")).toMatchObject({
       type: "project.updated",

@@ -1,4 +1,5 @@
-import { capabilitiesOf } from "@kanvil/contracts";
+import { createSearchDelay, previousSearch } from "@kanvil/client";
+import { capabilitiesOf, issuedKey } from "@kanvil/contracts";
 import { i18n, t } from "@kanvil/contracts/i18n";
 import { ProjectIcon } from "./project-icon.tsx";
 import { WorkspaceSwitcher } from "./workspace-switcher.tsx";
@@ -331,13 +332,12 @@ function CommandPalette() {
     ),
   );
   const workspace = useWorkspace();
+  const [delay] = useState(createSearchDelay);
+  const input = { q: open && trimmed.length > 1 ? trimmed : "", workspaceId: workspace.active?.id };
   const results = useQuery({
-    ...api.query("search_workspace", {
-      q: trimmed,
-      ...(workspace.active ? { workspaceId: workspace.active.id } : {}),
-      limit: 8,
-    }),
-    enabled: open && trimmed.length > 1,
+    ...api.query("suggest_workspace", input, delay),
+    enabled: !!input.q && !workspace.pending,
+    placeholderData: previousSearch(input),
   });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
@@ -359,7 +359,7 @@ function CommandPalette() {
     action();
   };
   // A typed key such as TAL-1061 jumps straight to that ticket in any accessible project.
-  const keyMatch = /^([a-z][a-z0-9]{1,9})-(\d+)$/i.exec(trimmed),
+  const keyMatch = issuedKey.exec(trimmed.toUpperCase()),
     keyProject = keyMatch
       ? projects.data?.find((item) => item.key === keyMatch[1]?.toUpperCase())
       : undefined;
@@ -386,18 +386,28 @@ function CommandPalette() {
         }}
         title={t("shell.palette.title")}
         description={t("shell.palette.description")}
-        className="sm:max-w-xl"
+        className="sm:max-w-xl [@media(max-height:540px)]:top-4"
       >
         <Command>
           <CommandInput
             placeholder={t("shell.palette.placeholder")}
             value={query}
-            onValueChange={setQuery}
+            onValueChange={delay.onChange(setQuery)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) delay.flush();
+            }}
           />
-          <CommandList>
-            <CommandEmpty>
-              {results.isFetching ? t("shell.palette.searching") : t("shell.palette.noResults")}
-            </CommandEmpty>
+          <CommandList
+            aria-busy={results.isFetching}
+            className="max-h-[min(18rem,calc(100dvh-5rem))]"
+          >
+            {results.isFetching ? (
+              <div role="status" className="px-3 py-2 text-xs text-muted-foreground">
+                {t("shell.palette.searching")}
+              </div>
+            ) : (
+              <CommandEmpty>{t("shell.palette.noResults")}</CommandEmpty>
+            )}
             {keyProject && keyMatch && (
               <CommandGroup heading={t("shell.palette.jumpTo")}>
                 <CommandItem
@@ -416,6 +426,7 @@ function CommandPalette() {
             )}
             {trimmed.length > 1 && (
               <CommandGroup
+                forceMount={results.isPlaceholderData}
                 heading={
                   workspace.active
                     ? t("shell.palette.resultsIn", { workspace: workspace.active.name })
@@ -427,6 +438,7 @@ function CommandPalette() {
                   .filter((result) => result.type !== "project")
                   .map((result) => (
                     <CommandItem
+                      disabled={results.isPlaceholderData}
                       key={`${result.type}:${result.id}`}
                       value={`${result.type}:${result.id}`}
                       // The server already matched these; keep them through the palette's own filter.
@@ -447,7 +459,7 @@ function CommandPalette() {
                       <SearchResultContent result={result} compact />
                     </CommandItem>
                   ))}
-                {results.data && results.data.total > 0 && (
+                {!results.isPlaceholderData && results.data && results.data.items.length > 0 && (
                   <CommandItem
                     value={paletteWords((tr) =>
                       tr("shell.palette.keywords.allResults", { query: trimmed }),
@@ -458,7 +470,9 @@ function CommandPalette() {
                     }
                   >
                     <Search />
-                    {t("shell.palette.seeAll", { count: results.data.total })}
+                    {results.data.hasMore
+                      ? t("shell.search.field")
+                      : t("shell.palette.seeAll", { count: results.data.items.length })}
                   </CommandItem>
                 )}
               </CommandGroup>

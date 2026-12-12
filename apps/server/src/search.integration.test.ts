@@ -152,6 +152,9 @@ describe.skipIf(!endpoint)("external search against Elasticsearch", () => {
       actor,
     );
     expect(results.engine).toBe("index");
+    expect(
+      await app.domain.execute("suggest_workspace", { q: "zephyrine", ...scope }, actor),
+    ).toMatchObject({ engine: "index", items: results.items, hasMore: false });
     expect(results.items.map((item) => item.id)).toEqual([exact.id, fuzzy.id]);
     expect(
       (

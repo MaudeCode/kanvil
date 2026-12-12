@@ -1,5 +1,8 @@
 import { expect, test } from "./test.ts";
 import { signIn } from "./auth.ts";
+import { holdRequests } from "./controls.ts";
+
+const suggestions = (url: URL) => url.pathname === "/api/v1/search/suggestions";
 
 test("workspace search finds tickets and comments and opens their context", async ({ page }) => {
   await signIn(page);
@@ -30,13 +33,39 @@ test("workspace search finds tickets and comments and opens their context", asyn
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByRole("combobox").fill(token);
+  const palette = page.getByRole("combobox");
+  const release = await holdRequests(
+    page,
+    suggestions,
+    (request) => new URL(request.url()).searchParams.get("q") === "Earlier",
+  );
+  const exact = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return suggestions(url) && url.searchParams.get("q") === closed.key;
+  });
+  await palette.fill(closed.key);
+  expect(await (await exact).json()).not.toHaveProperty("counts");
+  const hit = page.getByRole("option", { name: new RegExp(`^Done Closed work ${closed.key}$`) });
+  await expect(hit).toBeVisible();
+  const held = page.waitForRequest(
+    (request) => new URL(request.url()).searchParams.get("q") === "Earlier",
+  );
+  await palette.fill("Earlier");
+  const obsolete = await held;
+  await expect(page.getByText("Searching…", { exact: true })).toBeVisible();
+  await expect(hit).toHaveAttribute("aria-disabled", "true");
+  const cancelled = page.waitForEvent("requestfailed", (request) => request === obsolete);
+  await palette.fill(token);
+
   await expect(
     page.getByRole("option", { name: new RegExp(`Rotate ${token} keys`) }),
   ).toBeVisible();
   await expect(
     page.getByRole("option", { name: new RegExp(`fix shipped.*Comment · ${closed.key}`) }),
   ).toBeVisible();
+  release();
+  await cancelled;
+  await expect(hit).toHaveCount(0);
   await page.getByRole("option", { name: "See all 2 results", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Search", exact: true })).toBeVisible();
   await expect(page.getByRole("searchbox", { name: "Search workspace" })).toHaveValue(token);

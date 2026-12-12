@@ -832,6 +832,7 @@ export function SearchField({
   label,
   value,
   onChange,
+  onSubmit,
   placeholder = t("shell.ui.searchPlaceholder"),
   shortcut,
   defaultOpen = false,
@@ -841,6 +842,7 @@ export function SearchField({
   label: string;
   value: string;
   onChange: (value: string) => void;
+  onSubmit?: () => void;
   placeholder?: string;
   shortcut?: string;
   defaultOpen?: boolean;
@@ -900,6 +902,7 @@ export function SearchField({
           }}
           onKeyDown={(event) => {
             if (event.key === "Escape" || event.key === "Enter") {
+              if (event.key === "Enter") onSubmit?.();
               event.preventDefault();
               event.currentTarget.blur();
             }

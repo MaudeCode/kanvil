@@ -257,6 +257,7 @@ export function useHeaderSearch(
   onChange: (value: string) => void,
   placeholder: string,
   persistent = false,
+  onSubmit?: () => void,
 ) {
   const wide = useContext(WideNavigation);
   const [handle] = useState(() => createSearchBarHandle(query));
@@ -281,6 +282,7 @@ export function useHeaderSearch(
       autoFocus: true,
       placeholder,
       onChangeText: (event) => onChange(event.nativeEvent.text),
+      onSearchButtonPress: onSubmit,
       onFocus: () => {
         focused.current = true;
         setSearching(true);
@@ -299,7 +301,7 @@ export function useHeaderSearch(
         setVisible(false);
       },
     }),
-    [handle, onChange, placeholder, persistent, wide],
+    [handle, onChange, onSubmit, placeholder, persistent, wide],
   );
   const setText = useCallback(
     (value: string) => {

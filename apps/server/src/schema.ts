@@ -390,7 +390,10 @@ export const comments = pgTable(
       .notNull()
       .references(() => tickets.id, { onDelete: "cascade" }),
   },
-  (table) => [index("comment_ticket").on(table.ticketId)],
+  (table) => [
+    index("comment_ticket").on(table.ticketId),
+    index("comment_body_trgm").using("gin", table.body.op("gin_trgm_ops")),
+  ],
 );
 // Epic discussion has workspace authorization; project comments retain their ticket-only keys.
 export const epicComments = pgTable(

@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm";
 import {
   claimSchema,
+  issuedKey,
   closedStates,
   defaultClaimMaxLeaseSeconds,
   eventCategories,
@@ -385,7 +386,6 @@ async function projectByRemote(db: Context["db"], actor: Actor, identifier: stri
     });
   return one(named);
 }
-const issuedKey = /^([A-Z][A-Z0-9]{1,9})-([1-9]\d{0,8})$/;
 export function ticketMatch(identifier: string) {
   const key = identifier.toUpperCase(),
     [, prefix, number] = issuedKey.exec(key) ?? [];
@@ -903,6 +903,7 @@ export function createDomain(
     "list_my_work",
     "search_tickets",
     "search_workspace",
+    "suggest_workspace",
   ]);
   // Reads another tracker and writes nothing here, so it runs outside the write lock like a read
   // and a slow source holds up no one.

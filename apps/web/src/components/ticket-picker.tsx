@@ -1,3 +1,4 @@
+import { createSearchDelay, previousSearch } from "@kanvil/client";
 import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, CornerLeftUp } from "lucide-react";
@@ -35,8 +36,15 @@ export function TicketPicker({
   const id = useId(),
     [open, setOpen] = useState(false),
     [query, setQuery] = useState("");
+  const [delay] = useState(createSearchDelay);
+  const request = api.ticketRows(
+    "list_tickets",
+    { projectId, q: query, archived: "include", limit: 30 },
+    delay,
+  );
   const matches = useQuery({
-    ...api.ticketRows("list_tickets", { projectId, q: query, archived: "include", limit: 30 }),
+    ...request,
+    placeholderData: previousSearch(request.queryKey[3]),
     enabled: open,
   });
   const selected = useQuery(api.ticketReference(projectId, value));
@@ -88,7 +96,10 @@ export function TicketPicker({
             aria-label={t("ticket.picker.searchLabel", { label })}
             placeholder={t("ticket.picker.searchPlaceholder")}
             value={query}
-            onValueChange={setQuery}
+            onValueChange={delay.onChange(setQuery)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) delay.flush();
+            }}
           />
           <CommandList>
             {allowClear && (
@@ -105,11 +116,12 @@ export function TicketPicker({
                 </CommandItem>
               </CommandGroup>
             )}
-            {matches.isPending ? (
+            {(matches.isPending || matches.isPlaceholderData) && (
               <div role="status" className="px-4 py-6 text-sm text-muted-foreground">
                 {t("ticket.picker.searching")}
               </div>
-            ) : !items.length ? (
+            )}
+            {!items.length && !matches.isFetching ? (
               <div role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">
                 {t("ticket.picker.empty")}
               </div>
@@ -117,6 +129,7 @@ export function TicketPicker({
               <CommandGroup>
                 {items.map((item) => (
                   <CommandItem
+                    disabled={matches.isPlaceholderData}
                     key={item.id}
                     value={item.id}
                     className="items-start py-2"

@@ -1,3 +1,5 @@
+import type { createSearchDelay } from "./search.ts";
+export { createSearchDelay, previousSearch } from "./search.ts";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import {
   ApiError,
@@ -134,21 +136,28 @@ export function createClient(options: {
   ): Promise<OutputOf<K, I>> {
     return parseOutput<K, I>(name, await send(operations[name], input, "/api/v1", signal));
   }
-  function query<K extends Operation, const I extends Input<K>>(name: K, input: I) {
+  function query<K extends Operation, const I extends Input<K>>(
+    name: K,
+    input: I,
+    delay?: ReturnType<typeof createSearchDelay>,
+  ) {
     return {
       queryKey: ["kanvil", options.baseUrl, name, input] as const,
-      queryFn: ({ signal }: { signal?: AbortSignal } = {}) => call(name, input, signal),
+      queryFn: ({ signal }: { signal?: AbortSignal } = {}) =>
+        delay ? delay.run(signal, () => call(name, input, signal)) : call(name, input, signal),
     };
   }
   // Keep the opt-in view in the cache key and on every page, including native infinite queries.
   function ticketRows<K extends "list_tickets" | "list_my_work" | "list_epic_tickets">(
     name: K,
     input: Input<K>,
+    delay?: ReturnType<typeof createSearchDelay>,
   ) {
     const listInput = { ...input, view: "list" as const };
     return {
-      ...query(name, listInput),
-      page: (offset: number, signal?: AbortSignal) => call(name, { ...listInput, offset }, signal),
+      ...query(name, listInput, delay),
+      page: (offset: number, signal?: AbortSignal) =>
+        query(name, { ...listInput, offset }, delay).queryFn(signal ? { signal } : {}),
     };
   }
   const api = {
@@ -349,8 +358,12 @@ export function createClient(options: {
         },
       });
     },
-    query<K extends Operation, const I extends Input<K>>(name: K, input: Exact<Input<K>, I>) {
-      return query<K, I>(name, input);
+    query<K extends Operation, const I extends Input<K>>(
+      name: K,
+      input: Exact<Input<K>, I>,
+      delay?: ReturnType<typeof createSearchDelay>,
+    ) {
+      return query<K, I>(name, input, delay);
     },
     ticketRows,
     ticketReference(projectId: string, ticketId: string | null) {

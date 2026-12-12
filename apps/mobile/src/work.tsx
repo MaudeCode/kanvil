@@ -1,10 +1,11 @@
+import { createSearchDelay, previousSearch } from "@kanvil/client";
 import { dueWindows, dueWindow, dueWindowLabel } from "@kanvil/contracts/schedule";
 import { createHeaderMenu, filterHeaderItem } from "./navigation-actions.tsx";
 import { sectionEntries, sectionHeaderIndices } from "./ticket-sections.ts";
 import { ProjectIcon } from "./project-icon.tsx";
 import { ProjectRow } from "./lists.tsx";
 import { View } from "react-native";
-import { useDeferredValue, useLayoutEffect, useState, useEffect, useMemo } from "react";
+import { useLayoutEffect, useState, useEffect, useMemo } from "react";
 import { useNavigation } from "@react-navigation/native";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { searchResultTypes, type SearchResult } from "@kanvil/contracts";
@@ -54,7 +55,8 @@ export function MyWork() {
     `${workspace.active?.id}:${byProject ? "project" : "due"}`,
   );
   const projects = useAllProjects();
-  const changeQuery = onQuery;
+  const [delay] = useState(createSearchDelay);
+  const changeQuery = delay.onChange(onQuery);
   const [filtering, setFiltering] = useState(false);
   useLayoutEffect(
     () =>
@@ -67,15 +69,19 @@ export function MyWork() {
       ),
     [navigation, query],
   );
-  const q = useDeferredValue(query);
-  const request = api.ticketRows("list_my_work", {
-    workspaceId: workspace.active?.id,
-    q,
-    sort: "due",
-    limit: 50,
-  });
+  const request = api.ticketRows(
+    "list_my_work",
+    {
+      workspaceId: workspace.active?.id,
+      q: query,
+      sort: "due",
+      limit: 50,
+    },
+    delay,
+  );
   const work = useInfiniteQuery({
     queryKey: [...request.queryKey, "pages"],
+    placeholderData: previousSearch(request.queryKey[3]),
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => request.page(pageParam, signal),
     getNextPageParam: (last, pages) => {
@@ -84,7 +90,7 @@ export function MyWork() {
     },
     enabled: !!workspace.active,
   });
-  useFetchRemaining(work, !!workspace.active);
+  useFetchRemaining(work, !!workspace.active && !work.isPlaceholderData);
   const rows = useMemo(() => work.data?.pages.flatMap((page) => page.items) ?? [], [work.data]);
   const now = useNow();
   const sections = byProject
@@ -117,6 +123,7 @@ export function MyWork() {
               />
             </ContextBar>
           )}
+          {work.isPlaceholderData && <Loading />}
           <ErrorNotice error={work.error ?? workspace.error} background={!!work.data} />
         </>
       }
@@ -127,10 +134,11 @@ export function MyWork() {
         keyExtractor={(item) => item.id}
         onRefresh={() => work.refetch()}
         onEndReached={() => {
-          if (work.hasNextPage && !work.isFetchingNextPage) void work.fetchNextPage();
+          if (!work.isPlaceholderData && work.hasNextPage && !work.isFetchingNextPage)
+            void work.fetchNextPage();
         }}
         ListEmptyComponent={
-          work.isLoading ? (
+          work.isPlaceholderData ? null : work.isLoading ? (
             <Loading />
           ) : (
             <EmptyState
@@ -201,6 +209,7 @@ export function MyWork() {
           label={t("native.tickets.searchPlaceholder")}
           value={query}
           onChangeText={changeQuery}
+          onSubmitEditing={delay.flush}
         />
         <Choice
           label={t("ticket.display.groupBy")}
@@ -231,11 +240,13 @@ export function Search() {
       navigation.navigate("Ticket", { projectId: item.project.id, ticketId: item.ticket.id });
     else selectProject(item.project.id);
   }
+  const [delay] = useState(createSearchDelay);
   const { options: searchOptions } = useHeaderSearch(
     query,
-    setQuery,
+    useMemo(() => delay.onChange(setQuery), [delay, setQuery]),
     t("shell.search.placeholder"),
     true,
+    delay.flush,
   );
   useLayoutEffect(
     () =>
@@ -267,7 +278,7 @@ export function Search() {
       ),
     [navigation, searchOptions, type],
   );
-  const q = useDeferredValue(query.trim());
+  const q = query.trim();
   const available = (projects.data ?? []).filter(
     (project) => project.workspaceId === workspace.active?.id && !project.archivedAt,
   );
@@ -279,7 +290,9 @@ export function Search() {
   const results = useInfiniteQuery({
     queryKey: [...api.query("search_workspace", input).queryKey, "pages"],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.call("search_workspace", { ...input, offset: pageParam }),
+    placeholderData: previousSearch(input),
+    queryFn: ({ pageParam, signal }) =>
+      api.query("search_workspace", { ...input, offset: pageParam }, delay).queryFn({ signal }),
     getNextPageParam: (last, pages) => {
       const count = pages.reduce((sum, page) => sum + page.items.length, 0);
       return count < last.total && count <= 1000 ? count : undefined;
@@ -292,6 +305,7 @@ export function Search() {
       scrollInsets
       header={
         <>
+          {results.isPlaceholderData && <Loading />}
           <ErrorNotice error={results.error} background={!!results.data} />
         </>
       }
@@ -319,10 +333,11 @@ export function Search() {
         }
         keyExtractor={(item) => `${item.type}:${item.id}`}
         onEndReached={() => {
-          if (results.hasNextPage && !results.isFetchingNextPage) void results.fetchNextPage();
+          if (!results.isPlaceholderData && results.hasNextPage && !results.isFetchingNextPage)
+            void results.fetchNextPage();
         }}
         ListEmptyComponent={
-          !q ? null : results.isLoading ? (
+          !q || results.isPlaceholderData ? null : results.isLoading ? (
             <Loading />
           ) : (
             <EmptyState icon="search" title={t("shell.search.noResults", { query: q })} />

@@ -1834,6 +1834,17 @@ describe("ticket operations on PostgreSQL", () => {
     const reader = await search(writer);
     expect(reader.counts).toEqual({ project: 0, ticket: 1, comment: 1, activity: 0 });
     expect(reader.items.map((item) => item.id)).toEqual([open.id, comment.id]);
+    const suggest = (q: string) =>
+      domain.execute("suggest_workspace", { q, workspaceId: project.workspaceId }, writer);
+    expect(await suggest(token)).toEqual({
+      items: reader.items,
+      hasMore: false,
+      engine: "postgres",
+      indexing: false,
+    });
+    expect((await suggest(secret.key)).items).toEqual([]);
+    expect((await suggest(`"Rotate ${token}"`)).items.map((item) => item.id)).toEqual([open.id]);
+    expect((await suggest(`"otate ${token}"`)).items).toEqual([]);
     expect((await search(outsider)).total).toBe(0);
     // Pages walk one stable order, and a type narrows the page without changing counts.
     const first = await search(owner, { limit: 2 }),
@@ -1883,6 +1894,18 @@ describe("ticket operations on PostgreSQL", () => {
       editor.user.id,
     ]);
     expect((await search(owner)).counts.activity).toBe(0);
+    // More hits than fit in the palette, including the exact ticket and its activity.
+    for (let i = 0; i < 7; i++)
+      await domain.execute(
+        "add_comment",
+        { projectId: project.id, ticketId: open.id, body: `Follow up on ${done.key} #${i}` },
+        owner,
+      );
+    const suggestions = await suggest(done.key.toLowerCase());
+    expect(suggestions.hasMore).toBe(true);
+    expect(suggestions.items).toHaveLength(8);
+    expect(suggestions.items[0]?.id).toBe(done.id);
+    expect(suggestions.items).toEqual((await search(writer, { q: done.key, limit: 8 })).items);
     await expect(domain.actor(editor.user.id)).rejects.toMatchObject({ code: "account_disabled" });
   });
   it("reports when PostgreSQL answers while an external index is behind", async () => {
@@ -1893,6 +1916,10 @@ describe("ticket operations on PostgreSQL", () => {
     });
     const result = await lagging.execute("search_workspace", { q: "anything" }, owner);
     expect(result).toMatchObject({ engine: "postgres", indexing: true });
+    expect(await lagging.execute("suggest_workspace", { q: "anything" }, owner)).toMatchObject({
+      engine: "postgres",
+      indexing: true,
+    });
   });
   it("lists open assigned work and recent activity only from accessible projects", async () => {
     const hidden = await domain.execute(

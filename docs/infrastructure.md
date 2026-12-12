@@ -41,6 +41,13 @@ Back up the database, `BETTER_AUTH_SECRET`, and every referenced S3 bucket. A da
 
 PostgreSQL searches ticket keys, titles, descriptions, acceptance criteria, labels, and scopes. It remains the default and the fallback when an optional search service is behind or unavailable.
 
+No external service is needed for the command palette or full results. Migration 0047 enables PostgreSQL’s `pg_trgm` extension in the Kanvil database and builds a GIN index on comment text. The standard PostgreSQL 18 image includes the extension. On a restricted installation without the extension files or permission to enable it, migration logs a notice and search continues by scanning comments. To enable the index later, install the matching PostgreSQL contrib package if needed and run the following as a database administrator in the Kanvil database. The concurrent build runs outside a transaction.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS comment_body_trgm ON comments USING gin (body gin_trgm_ops);
+```
+
 Choose **Search → Elasticsearch-compatible search** and a dedicated, unused index name. Kanvil records its instance identity in the index mapping and refuses to reset an index owned by another application or instance. The connection test verifies index creation, object write/read/delete, and ownership. Select no authentication, an API key, or username/password authentication. Switching methods clears credentials from the previous method.
 
 ```dotenv
