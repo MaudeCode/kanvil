@@ -40,6 +40,7 @@ import {
   ticketAliases,
   tickets,
 } from "./schema.ts";
+import { user } from "./auth-schema.ts";
 import { stagedUploadCutoff } from "./blob-storage.ts";
 import {
   staleContinuation,
@@ -533,6 +534,7 @@ export const predicateWhere = (filter: Parameters<typeof ticketPredicates>[0]) =
 // One description drives ORDER BY, boundary extraction and the lexicographic seek.
 // Project numbers are unique within a project. Cross-project lists also need the UUID.
 type SortTerm = { value: SQL | AnyColumn; direction?: "asc" | "desc"; nullable?: boolean };
+const assigneeName = sql<string>`lower(${user.name})`;
 const ordering = (terms: SortTerm[]) =>
   terms.map(({ value, direction }) =>
     direction === "desc" ? sql`${value} DESC NULLS LAST` : sql`${value} ASC NULLS LAST`,
@@ -554,7 +556,7 @@ function ticketOrder({
     status: sql`${rank(tickets.status, states)} * 1000 + (SELECT workflow_states.position FROM workflow_states WHERE workflow_states.id = tickets.state_id)`,
     difficulty: rank(tickets.difficulty, difficulties),
     kind: tickets.kind,
-    assignee: sql`(SELECT lower(name) FROM "user" WHERE id = ${tickets.assigneeId})`,
+    assignee: sql`(SELECT ${assigneeName} FROM ${user} WHERE ${user.id} = ${tickets.assigneeId})`,
     manual: tickets.position,
   };
   const nullable = ["labels", "due", "start", "difficulty", "assignee"].includes(sort);
@@ -649,7 +651,7 @@ async function continuationPage(
   ctx: Context,
   where: ReturnType<typeof and>,
   order: SortTerm[],
-  limit: number,
+  { limit, sort }: Pick<ParsedInput<"list_tickets">, "limit" | "sort">,
   columns: typeof listColumns | typeof ticketColumns,
   restrictedCount?: number,
 ) {
@@ -657,10 +659,22 @@ async function continuationPage(
   const by = ordering(order);
   // The external index can catch up or fall back without a new ticket event. Bind
   // the effective rank parameters and resolved project set as well as the request.
-  const signature = createHash("sha256")
-    .update(JSON.stringify(dialect.sqlToQuery(sql`${where} ORDER BY ${sql.join(by, sql`, `)}`)))
-    .digest("base64url");
-  if (after && after.ordering !== signature) return staleContinuation();
+  const signature = createHash("sha256").update(
+    JSON.stringify(dialect.sqlToQuery(sql`${where} ORDER BY ${sql.join(by, sql`, `)}`)),
+  );
+  // Profile renames have no ticket event. Bind the resolved ordering keys for just
+  // the matching assignees in the same repeatable-read snapshot as the page.
+  if (sort === "assignee") {
+    const assigned = ctx.db.select({ id: tickets.assigneeId }).from(tickets).where(where);
+    const names = await ctx.db
+      .select({ id: user.id, name: assigneeName })
+      .from(user)
+      .where(inArray(user.id, assigned))
+      .orderBy(user.id);
+    signature.update(JSON.stringify(names));
+  }
+  const fingerprint = signature.digest("base64url");
+  if (after && after.ordering !== fingerprint) return staleContinuation();
   const rows = await ctx.db
     .select(columns)
     .from(tickets)
@@ -687,7 +701,7 @@ async function continuationPage(
   const continuations = boundaries.slice(0, Math.ceil(total / limit) - 1).map((values, index) =>
     tokens.seal({
       scope,
-      ordering: signature,
+      ordering: fingerprint,
       total,
       asOf,
       values,
@@ -701,12 +715,12 @@ export async function collectionPage(
   ctx: Context,
   where: ReturnType<typeof and>,
   order: SortTerm[],
-  input: Pick<ParsedInput<"list_tickets">, "limit" | "offset" | "view">,
+  input: Pick<ParsedInput<"list_tickets">, "limit" | "offset" | "view" | "sort">,
   restrictedCount?: number,
 ) {
   const read = (columns: typeof listColumns | typeof ticketColumns) =>
     ctx.collection
-      ? continuationPage(ctx, where, order, input.limit, columns, restrictedCount)
+      ? continuationPage(ctx, where, order, input, columns, restrictedCount)
       : pageOf(ctx, where, ordering(order), input, columns);
   if (input.view === "full") return read(ticketColumns);
   const page = await read(listColumns);

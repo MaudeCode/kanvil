@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus
 import { eq, inArray, sql } from "drizzle-orm";
 import { parseQuery } from "./search.ts";
 import { createFixture, holdTicketRow } from "./test-fixture.ts";
+import { user } from "./auth-schema.ts";
 import { notifications, tickets as ticketTable } from "./schema.ts";
 import { createDomain, requireRow, type Actor, type Domain } from "./domain.ts";
 import { relationReference, relationChoices, type Project } from "@kanvil/contracts";
@@ -2137,6 +2138,63 @@ describe("ticket operations on PostgreSQL", () => {
           all.items.map((t) => t.id),
         );
       }
+    }
+  });
+  it("invalidates assignee continuations only for renames in the filtered list", async () => {
+    await domain.execute(
+      "set_member",
+      { projectId: project.id, email: "writer@example.test", role: "reader" },
+      owner,
+    );
+    for (const assigneeId of [writer.id, owner.id, writer.id, null])
+      await domain.execute(
+        "create_ticket",
+        { projectId: project.id, title: "Assignment", assigneeId },
+        owner,
+      );
+    const input = { projectId: project.id, sort: "assignee" as const, limit: 2 };
+    const start = () => domain.execute("list_tickets", { ...input, continuation: "start" }, owner);
+    const first = await start();
+    const filtered = { ...input, assigneeIdNot: [owner.id] };
+    const unaffected = await domain.execute(
+      "list_tickets",
+      { ...filtered, continuation: "start" },
+      owner,
+    );
+    expect(first.items.map((t) => t.assigneeId)).toEqual([owner.id, writer.id]);
+    const rename = (name: string) =>
+      fixture.database.db.update(user).set({ name }).where(eq(user.id, owner.id));
+    try {
+      // The display name moves across the boundary without a project event. The old
+      // page would still contain two rows, but lose the unassigned one.
+      await rename("Zulu");
+      await expect(
+        domain.execute(
+          "list_tickets",
+          { ...input, offset: 2, continuation: requireRow(first.continuations?.[0]) },
+          owner,
+        ),
+      ).rejects.toMatchObject({ code: "stale_continuation" });
+      const tail = await domain.execute(
+        "list_tickets",
+        { ...filtered, offset: 2, continuation: requireRow(unaffected.continuations?.[0]) },
+        owner,
+      );
+      expect(tail.items.map((row) => row.assigneeId)).toEqual([null]);
+      const fresh = await start();
+      const last = await domain.execute(
+        "list_tickets",
+        { ...input, offset: 2, continuation: requireRow(fresh.continuations?.[0]) },
+        owner,
+      );
+      expect([...fresh.items, ...last.items].map((t) => t.assigneeId)).toEqual([
+        writer.id,
+        writer.id,
+        owner.id,
+        null,
+      ]);
+    } finally {
+      await rename("Owner");
     }
   });
   it("rejects stale boundaries and rechecks access on each continuation", async () => {
