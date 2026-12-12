@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   and,
   asc,
@@ -23,6 +25,8 @@ import {
   events,
   evidence,
   epics,
+  priorityRank,
+  rank,
   projectPrefixes,
   projects,
   projectLabels,
@@ -38,6 +42,7 @@ import {
 } from "./schema.ts";
 import { stagedUploadCutoff } from "./blob-storage.ts";
 import {
+  staleContinuation,
   assertDefinitionMigration,
   assertVersion,
   assertWorkerClaim,
@@ -83,7 +88,6 @@ import {
   formatEvent,
   searchResultTypes,
   suggestionLimit,
-  priorities,
   states,
   ticketPredicates,
   ticketSummarySchema,
@@ -94,12 +98,6 @@ import {
 // Shared predicates so "open" and "overdue" mean one thing in filters, counts, and eligibility.
 export const openTicket = notInArray(tickets.status, [...closedStates]);
 export const overdueTicket = sql`${tickets.dueAt} < now()`;
-// Orders a column by its position in the contract's enum; values outside it sort last.
-const rank = (column: AnyColumn, values: readonly string[]) =>
-  sql`array_position(ARRAY[${sql.join(
-    values.map((value) => sql`${value}`),
-    sql`, `,
-  )}]::text[], ${column}::text)`;
 // Label names sort case-insensitively with a stable byte-order tiebreak.
 export const labelOrder = (column: AnyColumn | SQL | SQL.Aliased) => [
   asc(sql`lower(${column}) COLLATE "C"`),
@@ -479,12 +477,13 @@ export function labelUsage(
     .groupBy(labels.name);
 }
 // Windows run from the database clock: overdue is in the past, today and week look ahead.
-const dueWithin = (interval: string) =>
-  and(sql`${tickets.dueAt} >= now()`, sql`${tickets.dueAt} < now() + ${interval}::interval`);
-function dueWhere(due: ParsedInput<"list_tickets">["due"]) {
+function dueWhere(due: ParsedInput<"list_tickets">["due"], asOf?: string) {
+  const now = asOf ? sql`${asOf}::timestamptz` : sql`now()`;
+  const dueWithin = (interval: string) =>
+    and(sql`${tickets.dueAt} >= ${now}`, sql`${tickets.dueAt} < ${now} + ${interval}::interval`);
   switch (due) {
     case "overdue":
-      return and(overdueTicket, openTicket);
+      return and(sql`${tickets.dueAt} < ${now}`, openTicket);
     case "today":
       return and(dueWithin("1 day"), openTicket);
     case "week":
@@ -531,39 +530,43 @@ function predicateSQL({ field, operator, values }: TicketPredicate) {
 }
 export const predicateWhere = (filter: Parameters<typeof ticketPredicates>[0]) =>
   and(...ticketPredicates(filter).map(predicateSQL));
-// Every ticket listing orders the same way: the chosen sort, then the ticket number.
+// One description drives ORDER BY, boundary extraction and the lexicographic seek.
+// Project numbers are unique within a project. Cross-project lists also need the UUID.
+type SortTerm = { value: SQL | AnyColumn; direction?: "asc" | "desc"; nullable?: boolean };
+const ordering = (terms: SortTerm[]) =>
+  terms.map(({ value, direction }) =>
+    direction === "desc" ? sql`${value} DESC NULLS LAST` : sql`${value} ASC NULLS LAST`,
+  );
 function ticketOrder({
   sort = "priority",
   order,
-}: Pick<ParsedInput<"list_tickets">, "sort" | "order">) {
+}: Pick<ParsedInput<"list_tickets">, "sort" | "order">): SortTerm[] {
   const direction = order ?? defaultOrder[sort];
-  const by = (column: SQL | AnyColumn) =>
-    direction === "asc" ? sql`${column} ASC NULLS LAST` : sql`${column} DESC NULLS LAST`;
-  const primary: Record<typeof sort, SQL> = {
-    priority: by(rank(tickets.priority, priorities)),
-    updated: by(tickets.updatedAt),
-    created: by(tickets.createdAt),
-    title: by(sql`lower(${tickets.title})`),
-    labels: by(sql`(SELECT min(lower(label) COLLATE "C") FROM unnest(${tickets.labels}) AS label)`),
-    due: by(tickets.dueAt),
-    start: by(scheduleStart),
-    number: by(tickets.number),
-    // The state's category, then its place within the category.
-    status: by(
-      sql`${rank(tickets.status, states)} * 1000 + (SELECT workflow_states.position FROM workflow_states WHERE workflow_states.id = tickets.state_id)`,
-    ),
-    difficulty: by(rank(tickets.difficulty, difficulties)),
-    kind: by(tickets.kind),
-    assignee: by(sql`(SELECT lower(name) FROM "user" WHERE id = ${tickets.assigneeId})`),
-    manual: by(tickets.position),
+  const primary: Record<typeof sort, SQL | AnyColumn> = {
+    priority: priorityRank(tickets.priority),
+    updated: tickets.updatedAt,
+    created: tickets.createdAt,
+    title: sql`lower(${tickets.title})`,
+    labels: sql`(SELECT min(lower(label) COLLATE "C") FROM unnest(${tickets.labels}) AS label)`,
+    due: tickets.dueAt,
+    start: scheduleStart,
+    number: tickets.number,
+    status: sql`${rank(tickets.status, states)} * 1000 + (SELECT workflow_states.position FROM workflow_states WHERE workflow_states.id = tickets.state_id)`,
+    difficulty: rank(tickets.difficulty, difficulties),
+    kind: tickets.kind,
+    assignee: sql`(SELECT lower(name) FROM "user" WHERE id = ${tickets.assigneeId})`,
+    manual: tickets.position,
   };
-  return [primary[sort], asc(tickets.number)];
+  const nullable = ["labels", "due", "start", "difficulty", "assignee"].includes(sort);
+  return [
+    { value: primary[sort], direction, nullable },
+    ...(sort === "number" ? [] : [{ value: tickets.number }]),
+  ];
 }
-// Exact key matches first, then the search engine's relevance, then the most recently updated.
-const relevanceOrder = (q: string, relevance: SQL<number>) => [
-  sql`CASE WHEN ${ticketMatch(q)} THEN 0 ELSE 1 END`,
-  sql`${relevance} NULLS LAST`,
-  desc(tickets.updatedAt),
+const relevanceOrder = (q: string, relevance: SQL<number>): SortTerm[] => [
+  { value: sql`CASE WHEN ${ticketMatch(q)} THEN 0 ELSE 1 END` },
+  { value: relevance, nullable: true },
+  { value: tickets.updatedAt, direction: "desc" },
 ];
 // A ticket list's `q` keeps what search_tickets matches on PostgreSQL on every engine: the exact key
 // or ID, or every quoted phrase on its word boundaries and the free text as written. The external
@@ -578,7 +581,7 @@ async function listQuery(
   const where = or(ticketMatch(input.q), postgresSearch(input.q));
   if (input.sort) return { where, order: ticketOrder(input) };
   const match = await ctx.search.where(ctx.db, projectIds, input.q);
-  return { where, order: [...relevanceOrder(input.q, match.rank), asc(tickets.number)] };
+  return { where, order: [...relevanceOrder(input.q, match.rank), { value: tickets.number }] };
 }
 // Keep the Markdown columns available to search predicates without reading them into list rows.
 const ticketColumns = getTableColumns(tickets);
@@ -612,14 +615,101 @@ async function pageOf<Columns extends Partial<typeof ticketColumns>>(
       : 0);
   return { items: rows.map(({ total: _total, ...row }) => row), total };
 }
+// Preserve PostgreSQL precision (including timestamp microseconds) as text. Bind each
+// value back against its original expression so PostgreSQL infers the comparison type.
+function seek(order: SortTerm[], values: (string | null)[]) {
+  if (order.length !== values.length) return staleContinuation();
+  if (order.every((term) => term.direction !== "desc" && !term.nullable))
+    return sql`ROW(${sql.join(
+      order.map((term) => sql`${term.value}`),
+      sql`, `,
+    )}) > ROW(${sql.join(
+      values.map((v) => sql`${v}`),
+      sql`, `,
+    )})`;
+  const prefix: SQL[] = [];
+  const alternatives: SQL[] = [];
+  for (const [i, { value, direction, nullable }] of order.entries()) {
+    const boundary = values[i];
+    if (boundary !== null) {
+      const beyond =
+        direction === "desc" ? sql`${value} < ${boundary}` : sql`${value} > ${boundary}`;
+      alternatives.push(sql`(${and(...prefix, or(beyond, nullable ? isNull(value) : undefined))})`);
+      prefix.push(sql`${value} = ${boundary}`);
+    } else prefix.push(isNull(value));
+  }
+  return or(...alternatives);
+}
+const dialect = new PgDialect();
+const planRow = z.object({
+  total: z.number(),
+  boundaries: z.array(z.array(z.string().nullable())),
+});
+async function continuationPage(
+  ctx: Context,
+  where: ReturnType<typeof and>,
+  order: SortTerm[],
+  limit: number,
+  columns: typeof listColumns | typeof ticketColumns,
+  restrictedCount?: number,
+) {
+  const { tokens, scope, asOf, after } = requireRow(ctx.collection);
+  const by = ordering(order);
+  // The external index can catch up or fall back without a new ticket event. Bind
+  // the effective rank parameters and resolved project set as well as the request.
+  const signature = createHash("sha256")
+    .update(JSON.stringify(dialect.sqlToQuery(sql`${where} ORDER BY ${sql.join(by, sql`, `)}`)))
+    .digest("base64url");
+  if (after && after.ordering !== signature) return staleContinuation();
+  const rows = await ctx.db
+    .select(columns)
+    .from(tickets)
+    .where(and(where, after ? seek(order, after.values) : undefined))
+    .orderBy(...by)
+    .limit(limit);
+  if (after) {
+    if (rows.length !== Math.min(limit, after.total - after.offset)) return staleContinuation();
+    return { items: rows, total: after.total };
+  }
+  if (rows.length < limit) return { items: rows, total: rows.length, continuations: [] };
+  // Keep parallel loads and single-page retry. The one exact count also records
+  // just the last sort tuple of each complete page, without selecting ticket bodies.
+  const tuple = sql.join(
+    order.map((term) => sql`(${term.value})::text`),
+    sql`, `,
+  );
+  const result = await ctx.db.execute(sql`
+    SELECT count(*)::int AS total,
+      coalesce(json_agg(boundary ORDER BY ordinal) FILTER (WHERE ordinal % ${limit}=0),'[]') AS boundaries
+    FROM (SELECT row_number() OVER (ORDER BY ${sql.join(by, sql`, `)}) AS ordinal,
+      json_build_array(${tuple}) AS boundary FROM ${tickets} WHERE ${where ?? sql`true`}) AS ranked`);
+  const { total, boundaries } = planRow.parse(one(result.rows));
+  const continuations = boundaries.slice(0, Math.ceil(total / limit) - 1).map((values, index) =>
+    tokens.seal({
+      scope,
+      ordering: signature,
+      total,
+      asOf,
+      values,
+      offset: (index + 1) * limit,
+      restrictedCount,
+    }),
+  );
+  return { items: rows, total, continuations };
+}
 export async function collectionPage(
   ctx: Context,
   where: ReturnType<typeof and>,
-  order: SQL[],
+  order: SortTerm[],
   input: Pick<ParsedInput<"list_tickets">, "limit" | "offset" | "view">,
+  restrictedCount?: number,
 ) {
-  if (input.view === "full") return pageOf(ctx, where, order, input, ticketColumns);
-  const page = await pageOf(ctx, where, order, input, listColumns);
+  const read = (columns: typeof listColumns | typeof ticketColumns) =>
+    ctx.collection
+      ? continuationPage(ctx, where, order, input.limit, columns, restrictedCount)
+      : pageOf(ctx, where, ordering(order), input, columns);
+  if (input.view === "full") return read(ticketColumns);
+  const page = await read(listColumns);
   return input.view === "summary" ? { ...page, items: page.items.map(summarize) } : page;
 }
 const copySuffix = " (copy)";
@@ -1159,7 +1249,7 @@ export const ticketHandlers: Pick<
         : undefined,
       predicateWhere(input),
       input.archived === "include" ? undefined : eq(tickets.archived, input.archived === "only"),
-      dueWhere(input.due),
+      dueWhere(input.due, ctx.collection?.asOf),
       input.stateId ? eq(tickets.stateId, input.stateId) : undefined,
       input.scheduledFrom ? sql`${scheduleEnd} >= ${input.scheduledFrom}::timestamptz` : undefined,
       input.scheduledTo ? sql`${scheduleStart} < ${input.scheduledTo}::timestamptz` : undefined,
@@ -1169,7 +1259,10 @@ export const ticketHandlers: Pick<
   },
   async list_my_work(ctx, input) {
     const allowed = await accessibleProjectRows(ctx.db, ctx.actor, input.workspaceId, "exclude");
-    if (!allowed.length) return { items: [], total: 0, activity: [] };
+    if (!allowed.length) {
+      if (ctx.collection?.after) return staleContinuation();
+      return { items: [], total: 0, activity: [], ...(ctx.collection && { continuations: [] }) };
+    }
     const ids = allowed.map((row) => row.id),
       search = await listQuery(ctx, ids, input);
     const where = and(
@@ -1187,7 +1280,10 @@ export const ticketHandlers: Pick<
           .orderBy(desc(events.id))
           .limit(input.activity)
       : [];
-    return { ...(await collectionPage(ctx, where, search.order, input)), activity };
+    return {
+      ...(await collectionPage(ctx, where, [...search.order, { value: tickets.id }], input)),
+      activity,
+    };
   },
   async get_ticket(ctx, input) {
     const ticket = await getTicket(ctx, input.ticketId);
@@ -1465,7 +1561,7 @@ export const ticketHandlers: Pick<
           or(ticketMatch(input.q), match.where),
         ),
       )
-      .orderBy(...relevanceOrder(input.q, match.rank))
+      .orderBy(...ordering(relevanceOrder(input.q, match.rank)))
       .limit(input.limit);
     return {
       items: rows.flatMap((ticket) => {

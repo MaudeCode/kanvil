@@ -94,13 +94,16 @@ export function EpicDetail() {
     ...collection,
     queryFn: async ({ signal }) => {
       const items: Output<"list_epic_tickets">["items"] = [];
-      let total = Infinity,
-        restrictedCount = 0;
-      while (items.length < total) {
-        const page = await collection.page(items.length, signal);
+      const first = await collection.page(collection.initialPageParam, signal);
+      items.push(...first.items);
+      const { restrictedCount } = first;
+      while (items.length < first.total) {
+        const page = await collection.page(
+          collection.collectionPosition(items.length, first),
+          signal,
+        );
+        if (!page.items.length) break;
         items.push(...page.items);
-        restrictedCount = page.restrictedCount;
-        total = page.items.length ? page.total : items.length;
       }
       return { items, restrictedCount };
     },

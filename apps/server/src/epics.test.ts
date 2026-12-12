@@ -572,6 +572,17 @@ describe("Epics", () => {
     expect(seen.items.map((row) => row.id).toSorted()).toEqual(
       [joined.id, born.id, later.id].toSorted(),
     );
+    const first = await execute(
+      "list_epic_tickets",
+      { ...scope, limit: 2, continuation: "start" },
+      colleague,
+    );
+    const remaining = await execute(
+      "list_epic_tickets",
+      { ...scope, limit: 2, offset: 2, continuation: first.continuations?.[0] },
+      colleague,
+    );
+    expect(remaining).toEqual({ total: 3, restrictedCount: 1, items: seen.items.slice(2) });
     expect(seen).toMatchObject({ total: 3, restrictedCount: 1 });
     expect(JSON.stringify(seen)).not.toContain("Secret title");
     expect(await execute("get_epic", scope, colleague)).toMatchObject({ openTickets: 3 });

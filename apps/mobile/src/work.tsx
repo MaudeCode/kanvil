@@ -80,14 +80,11 @@ export function MyWork() {
     delay,
   );
   const work = useInfiniteQuery({
-    queryKey: [...request.queryKey, "pages"],
+    queryKey: [...request.queryKey, "collection"],
     placeholderData: previousSearch(request.queryKey[3]),
-    initialPageParam: 0,
+    initialPageParam: request.initialPageParam,
     queryFn: ({ pageParam, signal }) => request.page(pageParam, signal),
-    getNextPageParam: (last, pages) => {
-      const count = pages.reduce((sum, page) => sum + page.items.length, 0);
-      return count < last.total ? count : undefined;
-    },
+    getNextPageParam: request.getNextPageParam,
     enabled: !!workspace.active,
   });
   useFetchRemaining(work, !!workspace.active && !work.isPlaceholderData);

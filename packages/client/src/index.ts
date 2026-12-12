@@ -25,11 +25,35 @@ import {
   type Input,
   type Operation,
   type OutputOf,
+  type Output,
+  type ParsedInput,
   type PublicInput,
   type PublicOperation,
   type PublicOutput,
 } from "@kanvil/contracts";
 export { ApiError } from "@kanvil/contracts";
+
+export const staleCollection = (error: unknown) =>
+  error instanceof ApiError && error.code === "stale_continuation";
+type CollectionPosition = Pick<ParsedInput<"list_tickets">, "offset" | "continuation">;
+export type CollectionPage = Pick<Output<"list_tickets">, "total" | "continuations"> & {
+  items: readonly unknown[];
+};
+// The first page carries a boundary for each later page. Preserve the numeric offset
+// for page identity and older servers that do not return continuations.
+const initialPageParam: CollectionPosition = { offset: 0, continuation: "start" };
+function collectionPosition(offset: number, first: CollectionPage): CollectionPosition {
+  if (!offset) return initialPageParam;
+  return { offset, continuation: first.continuations?.[offset / first.items.length - 1] };
+}
+function getNextPageParam(
+  last: CollectionPage,
+  pages: CollectionPage[],
+): CollectionPosition | undefined {
+  const offset = pages.reduce((sum, page) => sum + page.items.length, 0);
+  if (!last.items.length || offset >= last.total) return undefined;
+  return pages[0] ? collectionPosition(offset, pages[0]) : undefined;
+}
 
 function randomRequestId() {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -156,8 +180,15 @@ export function createClient(options: {
     const listInput = { ...input, view: "list" as const };
     return {
       ...query(name, listInput, delay),
-      page: (offset: number, signal?: AbortSignal) =>
-        query(name, { ...listInput, offset }, delay).queryFn(signal ? { signal } : {}),
+      initialPageParam,
+      collectionPosition,
+      getNextPageParam,
+      page: (position: number | CollectionPosition, signal?: AbortSignal) =>
+        query(
+          name,
+          { ...listInput, ...(typeof position === "number" ? { offset: position } : position) },
+          delay,
+        ).queryFn(signal ? { signal } : {}),
     };
   }
   const api = {

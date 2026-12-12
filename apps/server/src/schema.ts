@@ -16,7 +16,8 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
+import { priorities } from "@kanvil/contracts";
 import { session, user } from "./auth-schema.ts";
 
 const time = (name: string) => timestamp(name, { withTimezone: true }).notNull().defaultNow();
@@ -273,6 +274,13 @@ export const workflowStates = pgTable(
     ),
   ],
 );
+// Keep the indexed expression identical to the list order, including enum order.
+export const rank = (column: SQLWrapper, values: readonly string[]) =>
+  sql`array_position(ARRAY[${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )}]::text[], ${column}::text)`.inlineParams();
+export const priorityRank = (column: SQLWrapper) => rank(column, priorities);
 export const tickets = pgTable(
   "tickets",
   {
@@ -329,6 +337,12 @@ export const tickets = pgTable(
       .where(sql`${table.epicId} IS NOT NULL`),
     index("ticket_project_position").on(table.projectId, table.position),
     index("ticket_state").on(table.stateId),
+    index("ticket_state_manual")
+      .on(table.projectId, table.stateId, table.position, table.number)
+      .where(sql`not ${table.archived}`),
+    index("ticket_state_priority")
+      .on(table.projectId, table.stateId, priorityRank(table.priority), table.number)
+      .where(sql`not ${table.archived}`),
     index("ticket_intake_credential")
       .on(table.intakeCredentialId)
       .where(sql`${table.intakeCredentialId} IS NOT NULL`),
