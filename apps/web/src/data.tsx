@@ -1,5 +1,5 @@
+import { cachedAction, liveRefresh } from "@kanvil/client/refresh";
 import { UserAvatar } from "./components/user-avatar.tsx";
-import { affectedBy, createRefreshQueue } from "./lib/refresh-queue.ts";
 import { createContext, useContext, useEffect, useState } from "react";
 import { createAuthClient } from "better-auth/react";
 import { adminClient, emailOTPClient } from "better-auth/client/plugins";
@@ -52,13 +52,7 @@ export function useOperation<K extends Operation>(
   before?: (saved: OutputOf<K, Input<K>>) => unknown,
 ) {
   const cache = useQueryClient();
-  return useMutation({
-    ...api.action(name),
-    onSuccess: async (saved) => {
-      await before?.(saved);
-      return cache.invalidateQueries({ queryKey: ["kanvil"] });
-    },
-  });
+  return useMutation(cachedAction(api, cache, name, before));
 }
 export const WorkspaceSelection = createContext<{
   active: Workspace | undefined;
@@ -96,20 +90,11 @@ export function useLive(projectId?: string) {
   useEffect(() => {
     if (restoring) return undefined;
     const controller = new AbortController();
-    const refresh = createRefreshQueue(
-      (events) =>
-        cache.invalidateQueries(
-          events
-            ? { predicate: (query) => events.some((event) => affectedBy(event)(query)) }
-            : { queryKey: ["kanvil"] },
-        ),
-      controller.signal,
-    );
     void api
       .watch({
         ...(projectId ? { projectId } : {}),
         signal: controller.signal,
-        invalidate: (event) => (event ? refresh.push(event) : refresh.flush()),
+        invalidate: liveRefresh(cache, controller.signal),
         onState: setState,
       })
       .catch(() => setState(t("shell.connection.signIn")));

@@ -1,3 +1,4 @@
+import { cachedAction, liveRefresh } from "@kanvil/client/refresh";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createAuthClient } from "better-auth/react";
@@ -6,7 +7,7 @@ import { expoClient } from "@better-auth/expo/client";
 import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsRestoring, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@kanvil/client";
 import {
   capabilitiesOf,
@@ -75,10 +76,7 @@ export function useConnection() {
 export function useOperation<K extends Operation>(name: K) {
   const { api } = useConnection(),
     cache = useQueryClient();
-  return useMutation({
-    ...api.action(name),
-    onSuccess: () => cache.invalidateQueries({ queryKey: ["kanvil"] }),
-  });
+  return useMutation(cachedAction(api, cache, name));
 }
 const WorkspaceSelection = createContext<{
   active: Workspace | undefined;
@@ -164,21 +162,23 @@ export function useProjectAccess(projectId: string) {
 }
 export function useLive() {
   const { api } = useConnection(),
+    restoring = useIsRestoring(),
     cache = useQueryClient(),
     [state, setState] = useState<"connecting" | "connected" | "offline" | "closed" | "signedOut">(
       "connecting",
     );
   useEffect(() => {
+    if (restoring) return undefined;
     const controller = new AbortController();
     void api
       .watch({
         signal: controller.signal,
-        invalidate: () => cache.invalidateQueries({ queryKey: ["kanvil"] }),
+        invalidate: liveRefresh(cache, controller.signal),
         onState: setState,
       })
       .catch(() => setState("signedOut"));
     return () => controller.abort();
-  }, [api, cache]);
+  }, [api, cache, restoring]);
   return state;
 }
 

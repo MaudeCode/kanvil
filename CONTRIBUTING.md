@@ -112,6 +112,12 @@ Project settings → Workflow lists the project's states by category; project ad
 
 The appearance picker uses System/Light/Dark wireframe tiles and paired theme orbs, following T3 Code's picker. `ThemePreview` shares wireframe and orb rendering; `ThemeProvider` owns the base theme, independent light/dark assignments, and system appearance. Keep assignment, persistence, legacy migration, and deletion fallback there. Selecting a whole theme clears the assignments; custom JSON import/export stays compatible. Adapted preview artwork is covered by the shipped third-party MIT notice.
 
+### Keeping cached tickets current
+
+Web and native `useOperation` hooks use `cachedAction` from `@kanvil/client/refresh`. Write responses and the live feed share the same rules. Returned ticket versions update existing full, summary and list entries, including paged and infinite queries. Filters, ordering, readiness and counts that can change still require server reads. Comment changes refresh the discussion, activity, notification and search surfaces, including My work when it includes activity. A newly added comment also changes the author's subscription.
+
+Use `liveRefresh` for each signed-in watcher. It combines events arriving during a refresh into a follow-up and ignores repeated delivery of the same ticket version or comment change. The initial checkpoint, replay reset and writes without enough change data trigger a full refresh of private queries. Public reads remain separate.
+
 ### Large ticket collections
 
 TicketList shares six request slots across its sections. First pages of expanded sections take priority over later pages, followed by collapsed sections. Requests use the query's abort signal, including while queued. Publish available rows in server order, batch intermediate updates and keep the scroll owner mounted through retries. Retry fetches only failed pages. While the collection is incomplete, keep individual selection and preview available, disable whole-list and section selection, and withhold bulk writes. The footer shows loading progress until the final count is available.

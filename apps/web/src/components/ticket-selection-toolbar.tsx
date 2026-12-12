@@ -2,7 +2,6 @@ import { sharedTicketValue as shared } from "@kanvil/contracts/drafts";
 import { useState } from "react";
 import { Archive, ArchiveRestore, Ellipsis, ListTodo, Rows3, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
 import { Trans } from "react-i18next";
 import { stateLabels, type TicketListRow } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
@@ -53,7 +52,6 @@ export function TicketSelectionToolbar({
 }) {
   const bulk = useOperation("bulk_update_tickets"),
     remove = useOperation("bulk_delete_tickets"),
-    cache = useQueryClient(),
     [busy, setBusy] = useState(false),
     [confirming, setConfirming] = useState<"archive" | "delete" | null>(null);
   const projectId = selected[0]?.projectId;
@@ -68,11 +66,6 @@ export function TicketSelectionToolbar({
     setBusy(true);
     try {
       await task();
-    } catch (error) {
-      // The server rolled the failed request back; reload so the selection carries current
-      // versions and a retry cannot resend stale ones.
-      await cache.invalidateQueries({ queryKey: ["kanvil"] });
-      throw error;
     } finally {
       setBusy(false);
     }
