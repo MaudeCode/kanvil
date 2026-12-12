@@ -21,7 +21,7 @@ import {
 } from "@kanvil/contracts/schedule";
 import { formatDate, formatNumber, formatList, t } from "@kanvil/contracts/i18n";
 import { nativeStatusColor } from "@kanvil/contracts/colors";
-import type { Ticket } from "@kanvil/contracts";
+import type { TicketListRow } from "@kanvil/contracts";
 import { useConnection } from "./data.tsx";
 import {
   nativeHeaderOptions,
@@ -57,8 +57,8 @@ export function TicketSchedule({
 }: {
   projectId: string;
   layout: "calendar" | "timeline";
-  tickets: Ticket[];
-  onOpen: (ticket: Ticket) => void;
+  tickets: TicketListRow[];
+  onOpen: (ticket: TicketListRow) => void;
   anchor: Date;
   range: { from: Date; to: Date };
   onAnchor: (date: Date) => void;
@@ -392,7 +392,7 @@ function CalendarMonth({
   range: { from: Date; to: Date };
   selected: Date;
   today: Date;
-  tickets: Ticket[];
+  tickets: TicketListRow[];
   onSelect: (date: Date) => void;
 }) {
   const color = usePalette(),

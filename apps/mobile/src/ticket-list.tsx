@@ -28,7 +28,7 @@ import {
   operations,
   ticketPredicates,
   type Input,
-  type Ticket,
+  type TicketListRow,
   type FilterField,
 } from "@kanvil/contracts";
 import { ticketLayouts } from "@kanvil/contracts/navigation";
@@ -91,11 +91,11 @@ import { ticketSections, sectionEntries, sectionHeaderIndices } from "./ticket-s
 
 function useTicketPages(input: Input<"list_tickets">, enabled: boolean) {
   const { api } = useConnection();
-  const request = { ...input, view: "full" as const };
+  const request = api.ticketRows("list_tickets", input);
   const result = useInfiniteQuery({
-    queryKey: [...api.query("list_tickets", request).queryKey, "pages"],
+    queryKey: [...request.queryKey, "pages"],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.call("list_tickets", { ...request, offset: pageParam }),
+    queryFn: ({ pageParam, signal }) => request.page(pageParam, signal),
     getNextPageParam: (last, pages) => {
       const count = pages.reduce((sum, page) => sum + page.items.length, 0);
       return count < last.total ? count : undefined;
@@ -133,9 +133,9 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     [query, setQuery] = useState(initial?.query ?? ""),
     [filtering, setFiltering] = useState(false),
     [name, setName] = useState(""),
-    [focused, setFocused] = useState<Ticket>(),
+    [focused, setFocused] = useState<TicketListRow>(),
     [selectedTicketId, setSelectedTicketId] = useState(initial?.selectedTicketId),
-    [selection, setSelection] = useState<Map<string, Ticket>>(() => new Map()),
+    [selection, setSelection] = useState<Map<string, TicketListRow>>(() => new Map()),
     [bulkOpen, setBulkOpen] = useState(false),
     [selecting, setSelecting] = useState(false),
     [error, setError] = useState<unknown>();
@@ -281,7 +281,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     () => navigation.navigate("Edit", { projectId }),
     [navigation, projectId],
   );
-  const [relocating, setRelocating] = useState<Ticket>();
+  const [relocating, setRelocating] = useState<TicketListRow>();
   const { actions: ticketActions, error: ticketActionError } = useTicketActions({
     projectId,
     ticket: visibleTicket,
@@ -348,7 +348,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     [applyBulk, projectId, versions],
   );
   const toggle = useCallback(
-    (ticket: Ticket) => {
+    (ticket: TicketListRow) => {
       const next = new Map(selection);
       if (next.has(ticket.id)) next.delete(ticket.id);
       else next.set(ticket.id, ticket);
@@ -642,7 +642,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     );
   }, [navigation, headerItems, leftItems, layout, selecting, selectedTicket, detailOnly]);
   const entries = sectionEntries(sections, collapsed, !!query.trim());
-  const open = (ticket: Ticket) => {
+  const open = (ticket: TicketListRow) => {
     if (selecting) toggle(ticket);
     else if (wide) {
       setSelectedTicketId(ticket.id);

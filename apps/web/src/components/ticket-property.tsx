@@ -37,7 +37,7 @@ import {
   type Epic,
   type Ticket,
   type Output,
-  type OutputOf,
+  type TicketListRow,
   type WorkflowState,
   presentWorkflow,
 } from "@kanvil/contracts";
@@ -111,7 +111,7 @@ export const propertyIcons: Record<PropertyName, typeof Bug> = {
   assignee: UserRound,
   epic: Layers,
 };
-const readers: { [P in PropertyName]: (ticket: Ticket) => PropertyValues[P] } = {
+const readers: { [P in PropertyName]: (ticket: TicketListRow) => PropertyValues[P] } = {
   status: statusValue,
   priority: (ticket) => ticket.priority,
   kind: (ticket) => ticket.kind,
@@ -119,7 +119,7 @@ const readers: { [P in PropertyName]: (ticket: Ticket) => PropertyValues[P] } = 
   assignee: (ticket) => ticket.assigneeId,
   epic: (ticket) => ticket.epicId,
 };
-export function propertyOf<P extends PropertyName>(ticket: Ticket, property: P) {
+export function propertyOf<P extends PropertyName>(ticket: TicketListRow, property: P) {
   return readers[property](ticket);
 }
 // A ticket edit as update_ticket takes it: a state is written by ID, never cleared.
@@ -617,7 +617,10 @@ function ChoiceList<V>({
 }
 
 // Applies an edit to a cached ticket.
-export function applyPatch<T extends Ticket>(row: T, { customFields, ...rest }: TicketChange): T {
+export function applyPatch<T extends TicketListRow>(
+  row: T,
+  { customFields, ...rest }: TicketChange,
+): T {
   if (!customFields) return { ...row, ...rest };
   const values = { ...row.customFields };
   for (const [id, value] of Object.entries(customFields))
@@ -644,18 +647,22 @@ export function useTicketChange(ticket?: Pick<Ticket, "id" | "projectId" | "vers
         ...(assignee === undefined ? {} : { assigneeId: assignee }),
         ...(epic === undefined ? {} : { epicId: epic }),
       };
+      // Long text belongs only to the detail cache, even during optimistic checklist edits.
+      const { description: _description, acceptanceCriteria: _criteria, ...rowPatch } = patch;
       // Show the edit at once in project lists and My work; the success invalidation or the
       // failure refetch settles it.
       for (const queryKey of [
         api.query("list_tickets", { projectId: target.projectId }).queryKey.slice(0, 3),
         api.query("list_my_work", {}).queryKey.slice(0, 3),
       ])
-        cache.setQueriesData<Pick<OutputOf<"list_tickets", { view: "full" }>, "items">>(
+        cache.setQueriesData<{ items: TicketListRow[] }>(
           { queryKey },
           (page) =>
             page && {
               ...page,
-              items: page.items.map((row) => (row.id === target.id ? applyPatch(row, patch) : row)),
+              items: page.items.map((row) =>
+                row.id === target.id ? applyPatch(row, rowPatch) : row,
+              ),
             },
         );
       cache.setQueriesData<Output<"get_ticket">>(

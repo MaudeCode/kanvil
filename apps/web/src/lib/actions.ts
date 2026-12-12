@@ -1,5 +1,5 @@
 import { Copy, FileText, GitBranch, Link2, Type, type LucideIcon } from "lucide-react";
-import type { Ticket } from "@kanvil/contracts";
+import type { Ticket, TicketListRow } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { formats, markdownFormats } from "./markdown.ts";
 import { ticketBranch, ticketMarkdown } from "./ticket-copy.ts";
@@ -106,21 +106,18 @@ export const shortcutGroups = actionCategories.map((category) => ({
     (action) => action.category === category,
   ),
 }));
-export type CopySource = Pick<
-  Ticket,
-  "id" | "projectId" | "key" | "title" | "description" | "acceptanceCriteria"
->;
+export type CopySource = TicketListRow | Ticket;
 export type CopyAction = {
   label: string;
   copied: string;
   icon: LucideIcon;
-  value: (ticket: CopySource) => string;
+  value: (ticket: CopySource) => string | undefined;
 };
 const copyAction = (
   label: () => string,
   copied: () => string,
   icon: LucideIcon,
-  value: (ticket: CopySource) => string,
+  value: CopyAction["value"],
 ): CopyAction => ({
   get label() {
     return label();
@@ -155,7 +152,7 @@ export const ticketCopyActions: CopyAction[] = [
     () => t("shell.copy.markdown.label"),
     () => t("shell.copy.markdown.copied"),
     FileText,
-    ticketMarkdown,
+    (ticket) => ("description" in ticket ? ticketMarkdown(ticket) : undefined),
   ),
   copyAction(
     () => t("shell.copy.branch.label"),

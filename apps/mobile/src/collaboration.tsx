@@ -47,15 +47,9 @@ export function Relations({
     [target, setTarget] = useState(""),
     [type, setType] = useState("blocks:outgoing");
   const [offset, setOffset] = useState(0);
-  const parent = useQuery({
-    ...api.query("get_ticket", {
-      projectId: ticket.projectId,
-      ticketId: ticket.parentId ?? ticket.id,
-    }),
-    enabled: !!ticket.parentId,
-  });
+  const parent = useQuery(api.ticketReference(ticket.projectId, ticket.parentId));
   const children = useQuery(
-    api.query("list_tickets", {
+    api.ticketRows("list_tickets", {
       projectId: ticket.projectId,
       parentId: ticket.id,
       archived: "include",
@@ -67,7 +61,7 @@ export function Relations({
       api.query("list_relations", { projectId: ticket.projectId, ticketId: ticket.id }),
     ),
     matches = useQuery({
-      ...api.query("list_tickets", { projectId: ticket.projectId, q: query, limit: 30 }),
+      ...api.ticketRows("list_tickets", { projectId: ticket.projectId, q: query, limit: 30 }),
       enabled: open && access.canWrite,
     });
   const add = useOperation("add_relation"),
@@ -89,8 +83,8 @@ export function Relations({
           title={
             parent.data
               ? t("native.relations.parent", {
-                  key: parent.data.ticket.key,
-                  title: parent.data.ticket.title,
+                  key: parent.data.key,
+                  title: parent.data.title,
                 })
               : t("native.relations.openParent")
           }

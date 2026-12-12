@@ -1,6 +1,35 @@
 import { expect, it, vi } from "vite-plus/test";
 import { createClient } from "./index.ts";
 
+it("keeps compact pages separate from full reads and carries the view across offsets", async () => {
+  const requests: URL[] = [];
+  const client = createClient({
+    baseUrl: "http://localhost:5180",
+    fetch: async (url) => {
+      requests.push(new URL(url instanceof Request ? url.url : url));
+      return Response.json({ items: [], total: 0 });
+    },
+  });
+  const filters = { projectId: "ABC", q: "detail", limit: 20 };
+  const full = client.query("list_tickets", filters);
+  const list = client.ticketRows("list_tickets", filters);
+  expect(list.queryKey).not.toEqual(full.queryKey);
+  await full.queryFn();
+  await list.queryFn();
+  await list.page(20);
+  expect(
+    requests.map(({ searchParams }) => [
+      searchParams.get("view"),
+      searchParams.get("offset"),
+      searchParams.get("q"),
+    ]),
+  ).toEqual([
+    ["full", "0", "detail"],
+    ["list", "0", "detail"],
+    ["list", "20", "detail"],
+  ]);
+});
+
 it("passes query cancellation to fetch and does not retry an aborted read", async () => {
   const controller = new AbortController();
   let start: ((signal: AbortSignal | null | undefined) => void) | undefined;

@@ -16,7 +16,7 @@ import type { ParsedInput } from "@kanvil/contracts";
 import { epics, epicComments, projects, tickets, workspaceMembers } from "./schema.ts";
 import { assertVersion, can, fail, one, workspace, type Context, type Handlers } from "./domain.ts";
 import { accessibleProjectRows } from "./project-access.ts";
-import { labelOrder, openTicket, pageOf, summarize } from "./ticket-operations.ts";
+import { labelOrder, openTicket, collectionPage } from "./ticket-operations.ts";
 import { user } from "./auth-schema.ts";
 import { publishWorkspace } from "./workspace-operations.ts";
 
@@ -214,15 +214,14 @@ export const epicHandlers: Pick<
       ),
       readable = await inReadableProjects(ctx);
     // Numbers repeat across projects, so creation order with the ID keeps pages stable.
-    const page = await pageOf(
+    const page = await collectionPage(
       ctx,
       and(members, readable),
       [asc(tickets.createdAt), asc(tickets.id)],
       input,
     );
     return {
-      items: input.view === "summary" ? page.items.map(summarize) : page.items,
-      total: page.total,
+      ...page,
       restrictedCount: await ctx.db.$count(tickets, and(members, not(readable))),
     };
   },

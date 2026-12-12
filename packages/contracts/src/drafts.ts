@@ -6,6 +6,7 @@ import {
   states,
   ticketFields,
   type Ticket,
+  type TicketListRow,
   type CustomField,
   type CustomFieldValue,
 } from "./index.ts";
@@ -25,7 +26,10 @@ export function parseCustomFieldDraft(
   return customFieldValueSchema(field).parse(normalized);
 }
 // A mixed selection must not present its first ticket's value as everyone's.
-export function sharedTicketValue<T>(selected: Ticket[], read: (ticket: Ticket) => T) {
+export function sharedTicketValue<T, Row extends TicketListRow = Ticket>(
+  selected: Row[],
+  read: (ticket: Row) => T,
+) {
   const [first, ...rest] = selected.map(read),
     key = JSON.stringify(first);
   return { value: first!, mixed: rest.some((value) => JSON.stringify(value) !== key) };

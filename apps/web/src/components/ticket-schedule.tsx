@@ -8,7 +8,7 @@ import {
 } from "date-fns";
 import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { Ticket } from "@kanvil/contracts";
+import type { TicketListRow } from "@kanvil/contracts";
 import { dateFormat, t } from "@kanvil/contracts/i18n";
 import { Button, EmptyState, IconButton, statusColor } from "../ui.tsx";
 import { TicketLink } from "./ticket-link.tsx";
@@ -31,7 +31,7 @@ const longDay = () => dateFormat({ dateStyle: "full" }),
   weekdayShort = () => dateFormat({ weekday: "short" }),
   weekdayNarrow = () => dateFormat({ weekday: "narrow" }),
   monthShort = () => dateFormat({ month: "short" });
-type Span = { ticket: Ticket; start: Date; end: Date };
+type Span = { ticket: TicketListRow; start: Date; end: Date };
 // The grid column of a day in the timeline; the ticket rail is column 1.
 const column = (day: number) => day + 2;
 const spanText = ({ start, end }: Span) =>
@@ -48,7 +48,7 @@ export function TicketSchedule({
   onAnchor,
 }: {
   layout: ScheduleLayout;
-  tickets: Ticket[];
+  tickets: TicketListRow[];
   anchor: Date;
   range: { from: Date; to: Date };
   // Null returns to today.
@@ -107,7 +107,7 @@ export function TicketSchedule({
   );
 }
 
-function Entry({ ticket, wrap = false }: { ticket: Ticket; wrap?: boolean }) {
+function Entry({ ticket, wrap = false }: { ticket: TicketListRow; wrap?: boolean }) {
   return (
     <TicketLink
       projectId={ticket.projectId}

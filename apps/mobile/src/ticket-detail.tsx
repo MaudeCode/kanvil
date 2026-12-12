@@ -4,7 +4,7 @@ import {
   formatTimestamp,
   readinessReasonText,
   ApiError,
-  type Ticket,
+  type TicketListRow,
 } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { ticketHeaderItems } from "./navigation-actions.tsx";
@@ -73,7 +73,7 @@ export function TicketContent({
     recover = useOperation("recover_claim");
   const [recovering, setRecovering] = useState(false),
     [reason, setReason] = useState(""),
-    [relocating, setRelocating] = useState<Ticket>();
+    [relocating, setRelocating] = useState<TicketListRow>();
   const more = useTicketActions({
     projectId,
     ticket: result.data?.ticket,

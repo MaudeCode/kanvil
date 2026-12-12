@@ -784,6 +784,12 @@ export const ticketSchema = z.object({
   updatedAt: timestamp,
 });
 export type Ticket = z.output<typeof ticketSchema>;
+// Editable collections need all public ticket fields except the two long Markdown bodies.
+export const ticketListRowSchema = ticketSchema.omit({
+  description: true,
+  acceptanceCriteria: true,
+});
+export type TicketListRow = z.output<typeof ticketListRowSchema>;
 // The compact row `view: "summary"` returns from ticket lists and searches: enough to triage a
 // result without its description and acceptance criteria.
 export const ticketSummarySchema = ticketSchema.pick({
@@ -808,6 +814,8 @@ export const ticketSummarySchema = ticketSchema.pick({
 export type TicketSummary = z.output<typeof ticketSummarySchema>;
 export const listView = z.enum(["summary", "full"]);
 const ticketView = { view: listView.default("full") };
+const collectionView = z.enum([...listView.options, "list"]);
+const collectionRow = z.union([ticketSchema, ticketListRowSchema, ticketSummarySchema]);
 // A full ticket or its summary, according to the requested view and operation default.
 const ticketRow = z.union([ticketSchema, ticketSummarySchema]);
 // A workspace's group of tickets from any of its projects, or from projects in any workspace when
@@ -2259,13 +2267,13 @@ export const operations = {
       epicId: z.uuid(),
       archived: ticketFilter.shape.archived,
       ...pagination,
-      ...ticketView,
+      view: collectionView.default("full"),
     }),
-    page(ticketRow).extend({ restrictedCount: count }),
+    page(collectionRow).extend({ restrictedCount: count }),
     "GET",
     "/workspaces/{workspaceId}/epics/{epicId}/tickets",
     "read",
-    'List an Epic\'s tickets across projects, oldest first, including projects in other workspaces when the Epic allows them. Only tickets of projects you can read appear; `restrictedCount` counts the rest without naming them. With `view: "summary"`, rows omit the description and acceptance criteria.',
+    'List an Epic\'s tickets across projects, oldest first, including projects in other workspaces when the Epic allows them. Only tickets of projects you can read appear; `restrictedCount` counts the rest without naming them. Use `view: "list"` for editable rows without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
   ),
   list_epic_comments: op(
     z.object({ workspaceId: z.uuid(), epicId: z.uuid(), ...pagination }),
@@ -2729,6 +2737,8 @@ export const operations = {
         ...ticketFilter.shape,
         sort: listSort,
         ...pagination,
+        // Exact ID for a parent or selected ticket label without fetching its body.
+        ticketId: z.uuid().optional(),
         // A ticket ID or key: only tickets linked to it by a relationship, in either direction.
         relatedTo: id.optional(),
         // Only tickets in this workflow state.
@@ -2739,14 +2749,14 @@ export const operations = {
         // overlaps [scheduledFrom, scheduledTo). Either bound alone also excludes undated tickets.
         scheduledFrom: timestamp.optional(),
         scheduledTo: timestamp.optional(),
-        ...ticketView,
+        view: collectionView.default("full"),
       })
       .superRefine(rejectConflicts),
-    page(ticketRow),
+    page(collectionRow),
     "GET",
     "/projects/{projectId}/tickets",
     "read",
-    'Search tickets with server-side filters, stable ordering, and pagination. Each property filter takes one value or a repeated list (any of them); its `Not` twin excludes values. `q` keeps only tickets whose key, title, description, acceptance criteria, labels, or scopes contain its text as written, or whose key or ID it names exactly; double-quoted segments are exact phrases that must each appear on word boundaries, so `"IME"` does not match `time` while unquoted `IME` does. With `q` and no `sort`, results order by relevance as in search_tickets; otherwise by `sort` (default `priority`). With `view: "summary"`, rows omit the description and acceptance criteria.',
+    'Search tickets with server-side filters, stable ordering, and pagination. `ticketId` restricts results to an exact UUID. Each property filter takes one value or a repeated list (any of them); its `Not` twin excludes values. `q` keeps only tickets whose key, title, description, acceptance criteria, labels, or scopes contain its text as written, or whose key or ID it names exactly; double-quoted segments are exact phrases that must each appear on word boundaries, so `"IME"` does not match `time` while unquoted `IME` does. With `q` and no `sort`, results order by relevance as in search_tickets; otherwise by `sort` (default `priority`). Use `view: "list"` for editable rows without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
   ),
   list_ticket_labels: op(
     projectInput.extend({ archived: ticketFilter.shape.archived }),
@@ -3185,6 +3195,7 @@ export const operations = {
   list_my_work: op(
     z
       .object({
+        view: z.enum(["full", "list"]).default("full"),
         workspaceId: z.uuid().optional(),
         q: ticketFilter.shape.q,
         sort: listSort,
@@ -3194,11 +3205,13 @@ export const operations = {
         ...pagination,
       })
       .strict(),
-    page(ticketSchema).extend({ activity: z.array(eventSchema).default([]) }),
+    page(z.union([ticketSchema, ticketListRowSchema])).extend({
+      activity: z.array(eventSchema).default([]),
+    }),
     "GET",
     "/my-work",
     "read",
-    "List open, unarchived tickets assigned to the current identity across every accessible project, optionally within one workspace, with the most recent accessible activity when `activity` is set. `q` and `sort` work as in list_tickets.",
+    "List open, unarchived tickets assigned to the current identity across every accessible project, optionally within one workspace, with the most recent accessible activity when `activity` is set. `q` and `sort` work as in list_tickets. Use view list to omit descriptions and acceptance criteria.",
     { mcp: "core" },
   ),
   list_eligible_tickets: op(
@@ -4035,15 +4048,15 @@ export const permissionScope = (permission: Permission): (typeof scopes)[number]
 export type Input<K extends Operation> = z.input<(typeof operations)[K]["input"]>;
 export type ParsedInput<K extends Operation> = z.output<(typeof operations)[K]["input"]>;
 export type Output<K extends Operation> = z.output<(typeof operations)[K]["output"]>;
-// Narrows an output to whole tickets when the request guarantees the full view.
-type FullTickets<T> = T extends Ticket
-  ? T
+// A collection view preserves pagination and activity alongside the requested row shape.
+type TicketsIn<T, Row> = T extends Ticket
+  ? Row
   : T extends TicketSummary
     ? never
     : T extends readonly (infer U)[]
-      ? FullTickets<U>[]
+      ? TicketsIn<U, Row>[]
       : T extends object
-        ? { [P in keyof T]: FullTickets<T[P]> }
+        ? { [P in keyof T]: TicketsIn<T[P], Row> }
         : T;
 type ViewOperation = {
   [K in Operation]: "view" extends keyof ParsedInput<K> ? K : never;
@@ -4053,16 +4066,18 @@ export type OutputOf<K extends Operation, I> = K extends "list_epics" | "list_el
   ? I extends { view: "full" }
     ? K extends "list_epics"
       ? { items: Output<"get_epic">[]; total: number }
-      : FullTickets<Output<K>>
+      : TicketsIn<Output<K>, Ticket>
     : Output<K>
   : K extends ViewOperation
     ? unknown extends I
       ? Output<K>
-      : "view" extends keyof I
-        ? "summary" extends I["view" & keyof I]
-          ? Output<K>
-          : FullTickets<Output<K>>
-        : FullTickets<Output<K>>
+      : I extends { view: "list" }
+        ? TicketsIn<Output<K>, TicketListRow>
+        : "view" extends keyof I
+          ? I["view" & keyof I] extends "full" | undefined
+            ? TicketsIn<Output<K>, Ticket>
+            : Output<K>
+          : TicketsIn<Output<K>, Ticket>
     : Output<K>;
 export function isOperation(name: string): name is Operation {
   return Object.hasOwn(operations, name);

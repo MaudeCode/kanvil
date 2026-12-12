@@ -1647,6 +1647,25 @@ describe("ticket operations on PostgreSQL", () => {
     );
     expect(page.total).toBe(50);
     for (const row of page.items) expect(Object.keys(row).toSorted()).toEqual(fields);
+    const list = await domain.execute(
+      "list_tickets",
+      { projectId: project.id, q: token, view: "list", limit: 50 },
+      owner,
+    );
+    expect(list.items.map((item) => item.id)).toEqual(page.items.map((item) => item.id));
+    expect(list.total).toBe(50);
+    const reference = await domain.execute(
+      "list_tickets",
+      { projectId: project.id, ticketId: created[1]!.id, view: "list", archived: "include" },
+      owner,
+    );
+    expect(reference.total).toBe(1);
+    expect(reference.items).toEqual(list.items.filter((row) => row.id === created[1]!.id));
+    for (const item of list.items) {
+      expect(item).toHaveProperty("assigneeId", null);
+      expect(item).not.toHaveProperty("description");
+      expect(item).not.toHaveProperty("acceptanceCriteria");
+    }
     const results = await domain.execute(
       "search_workspace",
       { q: token, type: "ticket", view: "summary", limit: 50 },
@@ -1894,6 +1913,7 @@ describe("ticket operations on PostgreSQL", () => {
         owner,
       );
     const later = await assign(project.id, "Assigned later", {
+      acceptanceCriteria: "Review the complete checklist",
       dueAt: new Date(Date.now() + 86_400_000).toISOString(),
     });
     const sooner = await assign(project.id, "Assigned sooner", {
@@ -1908,6 +1928,9 @@ describe("ticket operations on PostgreSQL", () => {
     const all = await work({ sort: "due", activity: 50 });
     expect(all.items.map((row) => row.id)).toEqual([sooner.id, later.id, elsewhere.id]);
     expect(all.total).toBe(3);
+    const compact = await work({ q: "complete checklist", view: "list", activity: 50 });
+    const { description: _body, acceptanceCriteria: _criteria, ...expected } = later;
+    expect(compact).toEqual({ items: [expected], total: 1, activity: all.activity });
     expect(all.activity.some((event) => event.projectId === hidden.id)).toBe(true);
     // Batches report the full total so clients can fetch every page.
     const batch = await work({ sort: "due", limit: 2, offset: 2 });

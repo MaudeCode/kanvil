@@ -77,7 +77,21 @@ test("sidebar resizing and contextual ticket and project actions work", async ({
   await expect(page.getByRole("menuitem", { name: "Project settings", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   const link = () => page.getByRole("link", { name: "Contextual ticket actions", exact: true });
+  const ticketPath = `/api/v1/projects/${project.id}/tickets/${ticket.id}`;
+  const allowDetails = await holdRequests(page, `**${ticketPath}`);
   await link().click({ button: "right" });
+  const markdown = page.getByRole("menuitem", { name: "Copy as Markdown", exact: true });
+  const edit = page.getByRole("menuitem", { name: "Edit ticket", exact: true });
+  try {
+    await expect(markdown).toBeDisabled();
+    await expect(edit).toBeDisabled();
+    await expect(page.getByRole("menuitem", { name: "Copy title", exact: true })).toBeEnabled();
+  } finally {
+    allowDetails();
+  }
+  await expect(markdown).toBeEnabled();
+  await expect(edit).toBeEnabled();
+  await page.unroute(`**${ticketPath}`);
   await page.getByRole("menuitem", { name: "Status", exact: true }).hover();
   await page.getByRole("menuitemradio", { name: "In progress", exact: true }).click();
   await expect(
@@ -124,10 +138,13 @@ test("sidebar resizing and contextual ticket and project actions work", async ({
   await page.getByLabel("Title", { exact: true }).fill("Edited from the context menu");
   await page.getByRole("button", { name: "Save ticket", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await stored()).toMatchObject({
+    description: ticket.description,
+    acceptanceCriteria: ticket.acceptanceCriteria,
+  });
   const edited = page.getByRole("link", { name: "Edited from the context menu", exact: true });
   // The menu's earlier ticket read is still cached; copies must use the refreshed row.
   // Its fresh read is held until the copy is checked, so the copy cannot wait for it.
-  const ticketPath = `/api/v1/projects/${project.id}/tickets/${ticket.id}`;
   const release = await holdRequests(page, `**${ticketPath}`);
   await edited.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Copy title", exact: true }).click();

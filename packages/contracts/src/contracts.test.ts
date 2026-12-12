@@ -287,7 +287,7 @@ describe("agent write contracts", () => {
   });
 });
 
-it("defaults eligibility to summaries and other ticket lists and searches to whole tickets", () => {
+it("keeps eligibility summaries, editable list rows and full ticket defaults distinct", () => {
   const ticket = ticketSchema.parse({
     title: "Whole ticket",
     description: "Body",
@@ -316,6 +316,17 @@ it("defaults eligibility to summaries and other ticket lists and searches to who
   });
   const project = { id: ticket.projectId, key: "OLD", name: "Old" };
   expect(operations.list_tickets.input.parse({ projectId: "p" }).view).toBe("full");
+  expect(operations.list_my_work.input.parse({}).view).toBe("full");
+  const { description: _body, acceptanceCriteria: _criteria, ...listRow } = ticket;
+  for (const operation of [
+    operations.list_tickets,
+    operations.list_my_work,
+    operations.list_epic_tickets,
+  ]) {
+    expect(
+      operation.output.parse({ items: [listRow], total: 1, restrictedCount: 0 }).items,
+    ).toEqual([listRow]);
+  }
   expect(operations.search_tickets.input.parse({ q: "x" }).view).toBe("full");
   expect(operations.search_workspace.input.parse({ q: "x" }).view).toBe("full");
   expect(operations.search_tickets.input.safeParse({ q: "x", view: "brief" }).success).toBe(false);

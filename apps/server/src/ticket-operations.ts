@@ -579,15 +579,26 @@ async function listQuery(
   const match = await ctx.search.where(ctx.db, projectIds, input.q);
   return { where, order: [...relevanceOrder(input.q, match.rank), asc(tickets.number)] };
 }
+// Keep the Markdown columns available to search predicates without reading them into list rows.
+const ticketColumns = getTableColumns(tickets);
+const {
+  description: _description,
+  acceptanceCriteria: _criteria,
+  position: _position,
+  intakeCredentialId: _intake,
+  ...listColumns
+} = ticketColumns;
+
 // One round trip returns the page and its total; a second count runs only for an empty page past the start.
-export async function pageOf(
+async function pageOf<Columns extends Partial<typeof ticketColumns>>(
   ctx: Context,
   where: ReturnType<typeof and>,
   order: SQL[],
   input: { limit: number; offset: number },
+  columns: Columns,
 ) {
   const rows = await ctx.db
-    .select({ ...getTableColumns(tickets), total: sql<number>`count(*) over()`.mapWith(Number) })
+    .select({ ...columns, total: sql<number>`count(*) over()`.mapWith(Number) })
     .from(tickets)
     .where(where)
     .orderBy(...order)
@@ -599,6 +610,16 @@ export async function pageOf(
       ? one(await ctx.db.select({ count: count() }).from(tickets).where(where)).count
       : 0);
   return { items: rows.map(({ total: _total, ...row }) => row), total };
+}
+export async function collectionPage(
+  ctx: Context,
+  where: ReturnType<typeof and>,
+  order: SQL[],
+  input: Pick<ParsedInput<"list_tickets">, "limit" | "offset" | "view">,
+) {
+  if (input.view === "full") return pageOf(ctx, where, order, input, ticketColumns);
+  const page = await pageOf(ctx, where, order, input, listColumns);
+  return input.view === "summary" ? { ...page, items: page.items.map(summarize) } : page;
 }
 const copySuffix = " (copy)";
 // Takes the context project's next number, its key under the current prefix, and a place at the
@@ -709,7 +730,7 @@ const hitRow = z.object({
   status: z.enum(states).nullable(),
 });
 // The row `view: "summary"` returns in place of the whole ticket.
-export const summarize = (ticket: typeof tickets.$inferSelect) =>
+export const summarize = (ticket: Pick<typeof tickets.$inferSelect, keyof typeof listColumns>) =>
   ticketSummarySchema.parse(json(ticket));
 const snippetLength = 240;
 // Up to 240 characters of `body` centred on the earliest literal match of a quoted phrase, the
@@ -967,6 +988,7 @@ export const ticketHandlers: Pick<
     await assertCustomFieldFilters(ctx, [project(ctx).id], input);
     const where = and(
       eq(tickets.projectId, project(ctx).id),
+      input.ticketId ? eq(tickets.id, input.ticketId) : undefined,
       parent ? eq(tickets.parentId, parent.id) : undefined,
       input.epicId ? eq(tickets.epicId, input.epicId) : undefined,
       related
@@ -995,8 +1017,7 @@ export const ticketHandlers: Pick<
       input.scheduledTo ? sql`${scheduleStart} < ${input.scheduledTo}::timestamptz` : undefined,
       search.where,
     );
-    const page = await pageOf(ctx, where, search.order, input);
-    return input.view === "summary" ? { ...page, items: page.items.map(summarize) } : page;
+    return collectionPage(ctx, where, search.order, input);
   },
   async list_my_work(ctx, input) {
     const allowed = await accessibleProjectRows(ctx.db, ctx.actor, input.workspaceId, "exclude");
@@ -1018,7 +1039,7 @@ export const ticketHandlers: Pick<
           .orderBy(desc(events.id))
           .limit(input.activity)
       : [];
-    return { ...(await pageOf(ctx, where, search.order, input)), activity };
+    return { ...(await collectionPage(ctx, where, search.order, input)), activity };
   },
   async get_ticket(ctx, input) {
     const ticket = await getTicket(ctx, input.ticketId);
@@ -1271,7 +1292,7 @@ export const ticketHandlers: Pick<
       openTicket,
       eq(tickets.archived, false),
     );
-    const page = await pageOf(ctx, where, [asc(tickets.number)], input);
+    const page = await pageOf(ctx, where, [asc(tickets.number)], input, ticketColumns);
     const eligibility = await readinessMany(ctx, page.items);
     return {
       items: page.items.map((ticket) => ({

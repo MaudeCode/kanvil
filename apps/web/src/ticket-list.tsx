@@ -45,7 +45,7 @@ import {
   states,
   stateLabels,
   type CustomField,
-  type Ticket,
+  type TicketListRow,
   type Project,
   type Output,
 } from "@kanvil/contracts";
@@ -142,14 +142,14 @@ const features = tableFeatures({
 const emptyWorkflow: Output<"list_workflow_states"> = [];
 const emptyPages: Record<string, number> = {};
 const pageSize = 100;
-const ticketRowId = (ticket: Ticket) => ticket.id;
+const ticketRowId = (ticket: TicketListRow) => ticket.id;
 // A collapsible group of rows: a status, a project, or a due-date window.
 interface Section {
   id: string;
   label: string;
   heading: ReactNode;
   total: number;
-  has: (ticket: Ticket) => boolean;
+  has: (ticket: TicketListRow) => boolean;
 }
 function TicketSectionHeader({
   section,
@@ -201,7 +201,7 @@ const PropertyCell = memo(function TicketPropertyCell<P extends PropertyName>({
   value,
   iconOnly = false,
 }: {
-  ticket: Ticket;
+  ticket: TicketListRow;
   property: P;
   value: PropertyValues[P];
   iconOnly?: boolean;
@@ -227,7 +227,7 @@ const PropertyCell = memo(function TicketPropertyCell<P extends PropertyName>({
 // Built at render, so headers and accessible names follow the interface language.
 const ticketColumns = (
   locale: ReturnType<typeof activeLocale>,
-): ColumnDef<typeof features, Ticket>[] => [
+): ColumnDef<typeof features, TicketListRow>[] => [
   {
     id: "select",
     size: 44,
@@ -283,7 +283,7 @@ const ticketColumns = (
             variant={key === "labels" ? "secondary" : "outline"}
           />
         ),
-      }) satisfies ColumnDef<typeof features, Ticket>,
+      }) satisfies ColumnDef<typeof features, TicketListRow>,
   ),
   {
     accessorKey: "status",
@@ -364,10 +364,10 @@ const timeColumns = () =>
         cell: ({ row }) => (
           <RelativeTime value={row.original[key]} className="text-muted-foreground" />
         ),
-      }) satisfies ColumnDef<typeof features, Ticket>,
+      }) satisfies ColumnDef<typeof features, TicketListRow>,
   );
 // A project's custom field as a column; writers edit it inline like the built-in properties.
-function CustomFieldCell({ ticket, field }: { ticket: Ticket; field: CustomField }) {
+function CustomFieldCell({ ticket, field }: { ticket: TicketListRow; field: CustomField }) {
   const access = useProjectAccess(ticket.projectId),
     { change, pending } = useTicketChange(ticket),
     value = ticket.customFields[field.id];
@@ -383,7 +383,7 @@ function CustomFieldCell({ ticket, field }: { ticket: Ticket; field: CustomField
     />
   );
 }
-const fieldColumn = (field: CustomField): ColumnDef<typeof features, Ticket> => ({
+const fieldColumn = (field: CustomField): ColumnDef<typeof features, TicketListRow> => ({
   id: customFieldColumn(field.id),
   header: () => (
     <span className="block truncate px-3 text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
@@ -416,12 +416,12 @@ interface Placement {
   status?: StatusValue;
 }
 // A bare category leaves a ticket already in that category where it is, like a status-only write.
-const sameStatus = (ticket: Ticket, value: StatusValue) =>
+const sameStatus = (ticket: TicketListRow, value: StatusValue) =>
   value === (value.includes(":") ? statusValue(ticket) : ticket.status);
 // One server query series: a status section, a planning group, or the whole list. `status`,
 // `stateId`, and `archived` override the page's filters for that series.
 interface Fetch extends Omit<Section, "total"> {
-  status?: Ticket["status"];
+  status?: TicketListRow["status"];
   stateId?: string;
   archived?: TicketSearch["archived"];
 }
@@ -463,11 +463,11 @@ const TicketCells = memo(
     row,
     render: Render,
   }: {
-    row: DataRow<typeof features, Ticket>;
-    render: ReactTable<typeof features, Ticket>["FlexRender"];
+    row: DataRow<typeof features, TicketListRow>;
+    render: ReactTable<typeof features, TicketListRow>["FlexRender"];
     selected: boolean;
     visibility: string;
-    columns: ColumnDef<typeof features, Ticket>[];
+    columns: ColumnDef<typeof features, TicketListRow>[];
   }) {
     return (
       <>
@@ -527,7 +527,9 @@ export function TicketList({
   // neither is part of a saved view.
   const { peek, peekProject: _peekProject, period, ...filters } = route;
   const filterRoute = JSON.stringify(filters);
-  const [combinePages] = useState(() => createQuerySnapshot<{ items: Ticket[]; total: number }>());
+  const [combinePages] = useState(() =>
+    createQuerySnapshot<{ items: TicketListRow[]; total: number }>(),
+  );
   const search = useMemo(() => {
     const {
       peek: _peek,
@@ -613,7 +615,7 @@ export function TicketList({
                   ),
                   status: state.category,
                   stateId: state.id,
-                  has: (ticket: Ticket) => ticket.stateId === state.id,
+                  has: (ticket: TicketListRow) => ticket.stateId === state.id,
                 }))
             : grouping === "status"
               ? states
@@ -623,7 +625,7 @@ export function TicketList({
                     label: stateLabels[status],
                     heading: <TicketIndicator property="status" value={status} />,
                     status,
-                    has: (ticket: Ticket) => ticket.status === status,
+                    has: (ticket: TicketListRow) => ticket.status === status,
                   }))
               : [allTickets()],
     [grouping, search, workflowPending, project, workflow],
@@ -642,10 +644,9 @@ export function TicketList({
     combine: combinePages,
     queries: pageQueries.map(({ entry, offset }) =>
       project
-        ? api.query("list_tickets", {
+        ? api.ticketRows("list_tickets", {
             projectId: project.id,
             ...search,
-            view: "full",
             ...(entry.status ? { status: entry.status, statusNot: undefined } : {}),
             ...(entry.stateId ? { stateId: entry.stateId } : {}),
             ...(range
@@ -660,7 +661,7 @@ export function TicketList({
             offset,
             limit: pageSize,
           })
-        : api.query("list_my_work", {
+        : api.ticketRows("list_my_work", {
             workspaceId: "workspaceId" in scope ? scope.workspaceId : undefined,
             q: search.q,
             sort: search.sort,
@@ -717,7 +718,7 @@ export function TicketList({
     [fetches, pageQueries, pageData, renderPages, totals],
   );
   const latest = useMemo(() => {
-    const records = new Map<string, Ticket>();
+    const records = new Map<string, TicketListRow>();
     for (const group of groups)
       for (const ticket of group.data?.items ?? []) {
         const previous = records.get(ticket.id);
@@ -771,7 +772,7 @@ export function TicketList({
                 </span>
               ),
               total: all.filter((ticket) => ticket.projectId === id).length,
-              has: (ticket: Ticket) => ticket.projectId === id,
+              has: (ticket: TicketListRow) => ticket.projectId === id,
             }))
         : grouping === "due"
           ? [...dueWindows.map(([id]) => id), "none" as const].flatMap((id) => {
@@ -784,7 +785,7 @@ export function TicketList({
                       label,
                       heading: <span className="text-xs">{label}</span>,
                       total: count,
-                      has: (ticket: Ticket) => dueWindow(ticket, now) === id,
+                      has: (ticket: TicketListRow) => dueWindow(ticket, now) === id,
                     },
                   ]
                 : [];
@@ -1099,7 +1100,10 @@ export function TicketList({
     const { status, stateId } = parseStatus(value);
     return workflow.find((state) => state.id === stateId)?.name ?? stateLabels[status];
   };
-  const place = (ticket: Ticket, { anchor: neighborId, below = false, status }: Placement) => {
+  const place = (
+    ticket: TicketListRow,
+    { anchor: neighborId, below = false, status }: Placement,
+  ) => {
     const changed = status && !sameStatus(ticket, status) ? status : undefined,
       neighbor = neighborId ? latest.get(neighborId) : undefined;
     if (!neighbor && !changed) return;
@@ -1156,10 +1160,10 @@ export function TicketList({
         }),
     );
   };
-  const sectionOf = (ticket: Ticket) => sections.find((section) => section.has(ticket));
+  const sectionOf = (ticket: TicketListRow) => sections.find((section) => section.has(ticket));
   // Status steps work in any order; in the manual order the ticket arrives on top of its new
   // section. Top, up, down, and bottom need the manual order.
-  const targetFor = (ticket: Ticket, command: MoveCommand): Placement | undefined => {
+  const targetFor = (ticket: TicketListRow, command: MoveCommand): Placement | undefined => {
     if (command === "previous" || command === "next") {
       // A project steps through its workflow states; My work, across projects, through categories.
       const steps: StatusValue[] = workflow.length ? workflow.map(stateValue) : [...states],
@@ -1180,12 +1184,12 @@ export function TicketList({
         )
       : undefined;
   };
-  const runMove = (ticket: Ticket, placement: Placement) => {
+  const runMove = (ticket: TicketListRow, placement: Placement) => {
     followActive.current = true;
     place(ticket, placement);
   };
   // My work spans projects, so status steps check each ticket's own project, like inline edits.
-  const writable = (ticket: Ticket) =>
+  const writable = (ticket: TicketListRow) =>
     project
       ? canWrite
       : capabilitiesOf(
@@ -1197,7 +1201,7 @@ export function TicketList({
     if (ticket && placement) runMove(ticket, placement);
   };
   // The ticket menu lists the moves this list offers, disabled where there is nowhere to go.
-  const menuMoves = (ticket: Ticket) =>
+  const menuMoves = (ticket: TicketListRow) =>
     moveCommandNames
       .filter((command) => manual || command === "previous" || command === "next")
       .map((command) => {
@@ -1249,7 +1253,7 @@ export function TicketList({
       : undefined;
     if (ticket && status) place(ticket, { status, ...(last ? { anchor: last, below: true } : {}) });
   };
-  const openRow = (ticket: Ticket, event: MouseEvent<HTMLElement>) => {
+  const openRow = (ticket: TicketListRow, event: MouseEvent<HTMLElement>) => {
     if (event.defaultPrevented) return;
     // Pickers render in a portal; their clicks bubble through React but are not in the row.
     if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;

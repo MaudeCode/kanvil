@@ -14,6 +14,7 @@ import {
   relationChoices,
   parseRelationChoice,
   type Ticket,
+  type TicketListRow,
 } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { Trans } from "react-i18next";
@@ -50,15 +51,9 @@ export function Relations({ ticket }: { ticket: Ticket }) {
     [target, setTarget] = useState<string | null>(null),
     [offset, setOffset] = useState(0),
     [validationError, setValidationError] = useState<unknown>();
-  const parent = useQuery({
-    ...api.query("get_ticket", {
-      projectId: ticket.projectId,
-      ticketId: ticket.parentId ?? ticket.id,
-    }),
-    enabled: !!ticket.parentId,
-  });
+  const parent = useQuery(api.ticketReference(ticket.projectId, ticket.parentId));
   const children = useQuery(
-    api.query("list_tickets", {
+    api.ticketRows("list_tickets", {
       projectId: ticket.projectId,
       parentId: ticket.id,
       archived: "include",
@@ -69,7 +64,7 @@ export function Relations({ ticket }: { ticket: Ticket }) {
   // Linked tickets arrive in bounded batches, not one read per relationship row.
   const linked = useQueries({
     queries: Array.from({ length: Math.ceil((relations.data?.length ?? 0) / 100) }, (_, page) =>
-      api.query("list_tickets", {
+      api.ticketRows("list_tickets", {
         projectId: ticket.projectId,
         relatedTo: ticket.id,
         archived: "include",
@@ -124,7 +119,7 @@ export function Relations({ ticket }: { ticket: Ticket }) {
             <TicketLink
               projectId={ticket.projectId}
               ticketId={ticket.parentId}
-              ticket={parent.data?.ticket}
+              ticket={parent.data}
             />
           </ItemContent>
         </Item>
@@ -301,7 +296,7 @@ function ReferenceRow({
 }: {
   projectId: string;
   ticketId: string;
-  ticket: Ticket | undefined;
+  ticket: TicketListRow | undefined;
   canWrite: boolean;
   label?: string;
   action?: ReactNode;

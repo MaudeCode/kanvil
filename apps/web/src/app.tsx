@@ -353,7 +353,7 @@ function Home() {
 function WorkOverview({ workspaceId }: { workspaceId: string }) {
   const projects = useProjects(),
     work = useQuery(
-      api.query("list_my_work", {
+      api.ticketRows("list_my_work", {
         workspaceId,
         sort: "due",
         limit: homeTickets,

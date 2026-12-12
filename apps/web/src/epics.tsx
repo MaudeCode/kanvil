@@ -89,18 +89,15 @@ export function EpicDetail() {
   const access = useWorkspaceAccess(workspaceId),
     update = useOperation("update_epic");
   const [editing, setEditing] = useState(false);
+  const collection = api.ticketRows("list_epic_tickets", { workspaceId, epicId, limit: 100 });
   const members = useQuery({
-    ...api.query("list_epic_tickets", { workspaceId, epicId }),
+    ...collection,
     queryFn: async ({ signal }) => {
       const items: Output<"list_epic_tickets">["items"] = [];
       let total = Infinity,
         restrictedCount = 0;
       while (items.length < total) {
-        const page = await api.call(
-          "list_epic_tickets",
-          { workspaceId, epicId, limit: 100, offset: items.length },
-          signal,
-        );
+        const page = await collection.page(items.length, signal);
         items.push(...page.items);
         restrictedCount = page.restrictedCount;
         total = page.items.length ? page.total : items.length;
