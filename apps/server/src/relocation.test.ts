@@ -740,6 +740,30 @@ describe("project prefixes and ticket moves", () => {
     await expect(attempt(writer, requestId)).rejects.toMatchObject({ status: 404 });
   });
 
+  it("moves tickets in opposite directions without a lock cycle", async () => {
+    const source = await newProject(),
+      destination = await newProject();
+    const a = await newTicket(source),
+      b = await newTicket(destination);
+    const move = (ticket: typeof a, target: Project) =>
+      domain.execute(
+        "relocate_ticket",
+        {
+          projectId: ticket.projectId,
+          ticketId: ticket.id,
+          expectedVersion: ticket.version,
+          destinationProjectId: target.id,
+        },
+        owner,
+      );
+    const [there, back] = await Promise.all([move(a, destination), move(b, source)]);
+    expect([there.key, back.key]).toEqual([`${destination.key}-2`, `${source.key}-2`]);
+    for (const original of [a, b]) {
+      const resolved = await domain.execute("resolve_ticket", { ticketId: original.key }, owner);
+      expect(resolved.ticket.id).toBe(original.id);
+      expect(resolved.ticket.projectId).not.toBe(original.projectId);
+    }
+  });
   it("serializes concurrent allocations, moves, and prefix changes without reusing a key", async () => {
     const source = await newProject(),
       destination = await newProject();
