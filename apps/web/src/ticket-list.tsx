@@ -1,4 +1,9 @@
-import { createSearchDelay } from "@kanvil/client";
+import {
+  boundaryOffset,
+  createSearchDelay,
+  staleCollection,
+  type CollectionPage,
+} from "@kanvil/client";
 import { dueWindows, dueWindow, dueWindowLabel } from "@kanvil/contracts/schedule";
 import { toast } from "sonner";
 import { createPageQueue, createQuerySnapshot, usePageBatch } from "./lib/query-snapshot.ts";
@@ -14,7 +19,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Plus,
@@ -646,6 +651,7 @@ export function TicketList({
       ),
     [fetches, pages],
   );
+  const cache = useQueryClient();
   const queryState = useQueries({
     combine: combinePages,
     queries: pageQueries.map(({ entry, offset }) => {
@@ -676,16 +682,47 @@ export function TicketList({
             limit: pageSize,
           });
       const deprioritize = !board && collapsed.has(entry.id);
+      // Offsets keep row and retry identity. Each window supplies seek boundaries
+      // to its siblings, including after invalidation. Wait outside the bounded page queue.
+      const [namespace, base, name, input] = query.queryKey;
+      const key = (at: number) =>
+        [namespace, base, name, { ...input, offset: at }, "collection"] as const;
       return {
-        ...query,
+        queryKey: key(offset),
+        retry: (count: number, error: unknown) => count < 1 && !staleCollection(error),
         queryFn: ({ signal }: { signal: AbortSignal }) =>
-          delay.run(signal, () =>
-            loadPage(query.queryFn, signal, deprioritize ? "collapsed" : offset ? "more" : "first"),
-          ),
+          delay.run(signal, async () => {
+            let position = query.initialPageParam;
+            if (offset) {
+              const first = cache.getQueryCache().find<CollectionPage>({
+                queryKey: key(boundaryOffset(offset, pageSize)),
+                exact: true,
+              });
+              const page =
+                first?.state.fetchStatus === "fetching" ? await first.promise : first?.state.data;
+              if (!page) throw first?.state.error ?? new Error(t("ticket.list.retry"));
+              if (offset >= page.total) return { items: [], total: page.total };
+              position = query.collectionPosition(offset, page);
+            }
+            return loadPage(
+              () => query.page(position, signal),
+              signal,
+              deprioritize ? "collapsed" : offset ? "more" : "first",
+            );
+          }),
       };
     }),
   });
   const queries = queryState.states;
+  const restarted = useRef(false);
+  useEffect(() => {
+    if (queries.some((query) => query.isFetching)) return;
+    if (queries.some((query) => staleCollection(query.error))) {
+      if (restarted.current) return;
+      restarted.current = true;
+      for (const query of queries) void query.refetch();
+    } else restarted.current = false;
+  }, [queries]);
   const pending = queries.some((query) => query.isPending);
   const failed = queries.some((query) => query.error);
   const totalsKnown = pageQueries.every(

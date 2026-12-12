@@ -53,7 +53,7 @@ import {
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { user } from "./auth-schema.ts";
-import type { Sealer } from "./sealing.ts";
+import { createSealer, type Sealer } from "./sealing.ts";
 import type { ImportSources, MailMessage } from "./adapters/ports.ts";
 import {
   claims,
@@ -121,6 +121,12 @@ export interface Context {
   search: TicketSearchProvider;
   // Seals delivery settings; the application supplies a key derived from the instance secret.
   secrets: Sealer;
+  collection?: {
+    tokens: Sealer;
+    scope: string;
+    asOf: string;
+    after?: z.output<typeof continuationSchema>;
+  };
   db: Connection | Transaction;
   actor: Actor;
   project: Project | null;
@@ -855,18 +861,42 @@ function projectLocal(name: Operation, input: ParsedInput<Operation>) {
   );
 }
 
+const continuationSchema = z.object({
+  scope: z.string(),
+  ordering: z.string(),
+  offset: z.number(),
+  total: z.number(),
+  asOf: z.string(),
+  values: z.array(z.string().nullable()),
+  restrictedCount: z.number().optional(),
+});
+export const staleContinuation = () =>
+  fail(409, "stale_continuation", "Restart the collection from the first page");
+function decodeContinuation(tokens: Sealer, token: string) {
+  try {
+    return continuationSchema.parse(tokens.unseal(token));
+  } catch {
+    return staleContinuation();
+  }
+}
+
 export function createDomain(
   database: Database,
   services: {
     blobs?: BlobWriter;
     search?: TicketSearchProvider;
     secrets?: Sealer;
+    continuationSecret?: string;
     publicUrl?: string;
     mail?: ((message: MailMessage) => Promise<void>) | undefined;
     sources?: ImportSources;
     claimMaxLeaseSeconds?: number;
   } = {},
 ) {
+  const tokens = createSealer(
+    services.continuationSecret ?? crypto.randomUUID(),
+    "kanvil:collection:v1:",
+  );
   const handlers: Handlers = {
     ...workspaceHandlers,
     ...roleHandlers,
@@ -1000,6 +1030,57 @@ export function createDomain(
       return parseOutput<K, I>(name, json(await handler(ctx, input)));
     };
     const permission = operationPermission(name);
+    if ("continuation" in input && input.continuation) {
+      const { continuation, offset, ...filters } = input;
+      return database.db.transaction(
+        async (tx) => {
+          const ctx = await context(
+            tx,
+            actor,
+            spec.scope,
+            projectId,
+            workspaceId,
+            permission,
+            name,
+          );
+          // Project events have an indexed cursor. Cross-project lists use the instance-wide
+          // clock conservatively so changes to membership also restart a read.
+          const generation = ctx.project
+            ? sql<string>`coalesce((select max(id) from events where project_id=${ctx.project.id}),0)::text`
+            : eventClock.value;
+          const clock = one(
+            await tx
+              .select({ value: generation, now: sql<string>`now()::text` })
+              .from(eventClock)
+              .where(eq(eventClock.id, 1)),
+          );
+          const scope = createHash("sha256")
+            .update(
+              JSON.stringify([
+                name,
+                filters,
+                actor.id,
+                actor.ownerId,
+                actor.admin,
+                actor.projectIds,
+                ctx.project?.id,
+                clock.value.toString(),
+              ]),
+            )
+            .digest("base64url");
+          if (continuation === "start") {
+            if (offset !== 0) staleContinuation();
+            ctx.collection = { tokens, scope, asOf: clock.now };
+          } else {
+            const after = decodeContinuation(tokens, continuation);
+            if (after.scope !== scope || after.offset !== offset) staleContinuation();
+            ctx.collection = { tokens, scope, asOf: after.asOf, after };
+          }
+          return invoke(ctx);
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      );
+    }
     if (spec.method === "GET" || remoteReads.has(name))
       return invoke(
         await context(database.db, actor, spec.scope, projectId, workspaceId, permission, name),

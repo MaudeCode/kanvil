@@ -213,16 +213,20 @@ export const epicHandlers: Pick<
         archivedFilter(input.archived, tickets.archived),
       ),
       readable = await inReadableProjects(ctx);
+    const restrictedCount =
+      ctx.collection?.after?.restrictedCount ??
+      (await ctx.db.$count(tickets, and(members, not(readable))));
     // Numbers repeat across projects, so creation order with the ID keeps pages stable.
     const page = await collectionPage(
       ctx,
       and(members, readable),
-      [asc(tickets.createdAt), asc(tickets.id)],
+      [{ value: tickets.createdAt }, { value: tickets.id }],
       input,
+      restrictedCount,
     );
     return {
       ...page,
-      restrictedCount: await ctx.db.$count(tickets, and(members, not(readable))),
+      restrictedCount,
     };
   },
   async list_epic_comments(ctx, input) {

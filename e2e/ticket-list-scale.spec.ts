@@ -572,6 +572,23 @@ for (const mode of ["planning", "work"] as const) {
       data: { projectId: project.id, mode },
     });
     expect(seed.ok()).toBe(true);
+    // Lose one boundary during the initial load. The collection must regenerate exactly once.
+    let starts = 0,
+      interrupted = false;
+    if (mode === "planning")
+      await page.route(`**/projects/${project.id}/tickets?*`, async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.get("status") !== "backlog") return route.fallback();
+        if (params.get("continuation") === "start") starts++;
+        if (!interrupted && params.get("offset") === "100" && params.has("continuation")) {
+          interrupted = true;
+          return route.fulfill({
+            status: 409,
+            json: { error: { code: "stale_continuation", message: "Restart the collection" } },
+          });
+        }
+        return route.fallback();
+      });
     const url = mode === "planning" ? `/projects/${project.id}/planning` : "/my-work";
     if (mode === "work") {
       await page.goto(`/projects/${project.id}`);
@@ -579,6 +596,11 @@ for (const mode of ["planning", "work"] as const) {
       await page.getByRole("link", { name: "My work", exact: true }).click();
     } else await page.goto(url);
     await expect(page.locator("footer")).toHaveText("10,000 tickets", { timeout: 60_000 });
+    if (mode === "planning") {
+      expect(interrupted).toBe(true);
+      expect(starts).toBe(2);
+      await page.unroute(`**/projects/${project.id}/tickets?*`);
+    }
     expect(await page.locator(".ticket-row").count()).toBeLessThanOrEqual(120);
     await scrollEnd(page, ".table-scroll", page.locator(".ticket-row").last());
     await expect(page.locator(".ticket-row").last()).toContainText(`${key}-10000`);

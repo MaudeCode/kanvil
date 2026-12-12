@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus
 import { eq, inArray, sql } from "drizzle-orm";
 import { parseQuery } from "./search.ts";
 import { createFixture, holdTicketRow } from "./test-fixture.ts";
+import { user } from "./auth-schema.ts";
 import { notifications, tickets as ticketTable } from "./schema.ts";
 import { createDomain, requireRow, type Actor, type Domain } from "./domain.ts";
 import { relationReference, relationChoices, type Project } from "@kanvil/contracts";
@@ -1464,6 +1465,16 @@ describe("ticket operations on PostgreSQL", () => {
       expect(work.items.map((row) => row.id)).toEqual([titled.id, described.id]);
       expect(work.total).toBe(2);
     }
+    const input = { projectId, q: "oxlint", limit: 1 };
+    const first = await fuzzy.execute("list_tickets", { ...input, continuation: "start" }, owner);
+    ranked.push(requireRow(ranked.shift()));
+    await expect(
+      fuzzy.execute(
+        "list_tickets",
+        { ...input, offset: 1, continuation: first.continuations?.[0] },
+        owner,
+      ),
+    ).rejects.toMatchObject({ code: "stale_continuation" });
   });
   it("searches tickets by key or text across accessible projects", async () => {
     const other = await domain.execute(
@@ -2021,6 +2032,17 @@ describe("ticket operations on PostgreSQL", () => {
     const all = await work({ sort: "due", activity: 50 });
     expect(all.items.map((row) => row.id)).toEqual([sooner.id, later.id, elsewhere.id]);
     expect(all.total).toBe(3);
+    // The same first number exists in both projects, so the UUID decides the tie.
+    const byNumber = await work({ sort: "number" });
+    const start = await work({ sort: "number", limit: 1, continuation: "start" });
+    const rest = await Promise.all(
+      (start.continuations ?? []).map((continuation, i) =>
+        work({ sort: "number", limit: 1, offset: i + 1, continuation }),
+      ),
+    );
+    expect([start, ...rest].flatMap((p) => p.items.map((t) => t.id))).toEqual(
+      byNumber.items.map((t) => t.id),
+    );
     const compact = await work({ q: "complete checklist", view: "list", activity: 50 });
     const { description: _body, acceptanceCriteria: _criteria, ...expected } = later;
     expect(compact).toEqual({ items: [expected], total: 1, activity: all.activity });
@@ -2050,9 +2072,221 @@ describe("ticket operations on PostgreSQL", () => {
       { projectId: hidden.id, email: "writer@example.test", role: null },
       owner,
     );
+    await expect(
+      work({ sort: "number", limit: 1, offset: 1, continuation: start.continuations?.[0] }),
+    ).rejects.toMatchObject({ code: "stale_continuation" });
     const revoked = await work({ sort: "due", activity: 50 });
     expect([revoked.items.map((row) => row.id), revoked.total]).toEqual([[sooner.id, later.id], 2]);
     expect(revoked.activity.some((event) => event.projectId === hidden.id)).toBe(false);
+  });
+  it("bounds each continuation plan and carries the original count through the last page", async () => {
+    await seedBlockers(132);
+    const base = { projectId: project.id, sort: "number" as const, limit: 1 };
+    const read = (offset: number, continuation: string) =>
+      domain.execute("list_tickets", { ...base, offset, continuation }, owner);
+    const first = await read(0, "start");
+    expect(first.continuations).toHaveLength(64);
+    const second = await read(64, requireRow(first.continuations?.at(-1)));
+    expect(second.items.map((row) => row.number)).toEqual([65]);
+    expect(second.continuations).toHaveLength(64);
+    const third = await read(128, requireRow(second.continuations?.at(-1)));
+    expect(third.continuations).toHaveLength(3);
+    const last = await read(131, requireRow(third.continuations?.at(-1)));
+    expect(last.items.map((row) => row.number)).toEqual([132]);
+    expect([first, second, third, last].map((page) => page.total)).toEqual([132, 132, 132, 132]);
+  });
+  it("seeks every page in stable server order including ties, nulls and relevance", async () => {
+    const base = { projectId: project.id, view: "list" as const };
+    const empty = await domain.execute("list_tickets", { ...base, continuation: "start" }, owner);
+    expect(empty).toEqual({ items: [], total: 0, continuations: [] });
+    for (let n = 0; n < 7; n++) {
+      await domain.execute(
+        "create_ticket",
+        {
+          projectId: project.id,
+          title: n < 3 ? "Find this" : "Other",
+          description: "Find this",
+          priority: n % 2 ? "low" : "high",
+          dueAt: n < 3 ? "2026-03-04T00:00:00Z" : null,
+          labels: n % 2 ? ["x"] : [],
+          assigneeId: n % 2 ? owner.id : null,
+        },
+        owner,
+      );
+    }
+    for (const sort of [
+      "manual",
+      "number",
+      "priority",
+      "title",
+      "created",
+      "updated",
+      "status",
+      "assignee",
+      "difficulty",
+      "kind",
+      "labels",
+      "due",
+      "start",
+      undefined,
+    ] as const) {
+      for (const order of ["asc", "desc"] as const) {
+        const input = { ...base, order, ...(sort ? { sort } : { q: "Find" }) };
+        const all = await domain.execute("list_tickets", input, owner);
+        expect(all).not.toHaveProperty("continuations");
+        const first = await domain.execute(
+          "list_tickets",
+          { ...input, limit: 2, continuation: "start" },
+          owner,
+        );
+        expect(first.continuations).toHaveLength(3);
+        const rest = await Promise.all(
+          (first.continuations ?? []).map((continuation, i) =>
+            domain.execute(
+              "list_tickets",
+              { ...input, limit: 2, offset: 2 * (i + 1), continuation },
+              owner,
+            ),
+          ),
+        );
+        expect(rest.map((p) => p.total)).toEqual([7, 7, 7]);
+        expect([first, ...rest].flatMap((p) => p.items.map((t) => t.id))).toEqual(
+          all.items.map((t) => t.id),
+        );
+      }
+    }
+  });
+  it("invalidates assignee continuations only for renames in the filtered list", async () => {
+    await domain.execute(
+      "set_member",
+      { projectId: project.id, email: "writer@example.test", role: "reader" },
+      owner,
+    );
+    for (const assigneeId of [writer.id, owner.id, writer.id, null])
+      await domain.execute(
+        "create_ticket",
+        { projectId: project.id, title: "Assignment", assigneeId },
+        owner,
+      );
+    const input = { projectId: project.id, sort: "assignee" as const, limit: 2 };
+    const start = () => domain.execute("list_tickets", { ...input, continuation: "start" }, owner);
+    const first = await start();
+    const filtered = { ...input, assigneeIdNot: [owner.id] };
+    const unaffected = await domain.execute(
+      "list_tickets",
+      { ...filtered, continuation: "start" },
+      owner,
+    );
+    expect(first.items.map((t) => t.assigneeId)).toEqual([owner.id, writer.id]);
+    const rename = (name: string) =>
+      fixture.database.db.update(user).set({ name }).where(eq(user.id, owner.id));
+    try {
+      // The display name moves across the boundary without a project event. The old
+      // page would still contain two rows, but lose the unassigned one.
+      await rename("Zulu");
+      await expect(
+        domain.execute(
+          "list_tickets",
+          { ...input, offset: 2, continuation: requireRow(first.continuations?.[0]) },
+          owner,
+        ),
+      ).rejects.toMatchObject({ code: "stale_continuation" });
+      const tail = await domain.execute(
+        "list_tickets",
+        { ...filtered, offset: 2, continuation: requireRow(unaffected.continuations?.[0]) },
+        owner,
+      );
+      expect(tail.items.map((row) => row.assigneeId)).toEqual([null]);
+      const fresh = await start();
+      const last = await domain.execute(
+        "list_tickets",
+        { ...input, offset: 2, continuation: requireRow(fresh.continuations?.[0]) },
+        owner,
+      );
+      expect([...fresh.items, ...last.items].map((t) => t.assigneeId)).toEqual([
+        writer.id,
+        writer.id,
+        owner.id,
+        null,
+      ]);
+    } finally {
+      await rename("Owner");
+    }
+  });
+  it("rejects stale boundaries and rechecks access on each continuation", async () => {
+    await createTitled("one", "two", "three");
+    const grant = (role: "reader" | null) =>
+      domain.execute(
+        "set_member",
+        { projectId: project.id, email: "writer@example.test", role },
+        owner,
+      );
+    await grant("reader");
+    const base = {
+      projectId: project.id,
+      sort: "manual" as const,
+      limit: 1,
+      view: "list" as const,
+    };
+    const start = async () =>
+      requireRow(
+        (await domain.execute("list_tickets", { ...base, continuation: "start" }, writer))
+          .continuations?.[0],
+      );
+    const continuation = await start();
+    const next = { ...base, offset: 1, continuation };
+    for (const args of [
+      { ...next, order: "desc" },
+      { ...next, q: "three" },
+      { ...next, offset: 2 },
+      { ...next, continuation: "garbage" },
+    ]) {
+      await expect(domain.execute("list_tickets", args, writer)).rejects.toMatchObject({
+        code: "stale_continuation",
+      });
+    }
+    await expect(domain.execute("list_tickets", next, owner)).rejects.toMatchObject({
+      code: "stale_continuation",
+    });
+    await projectTicket((await otherProject()).id, "Unrelated");
+    expect(
+      (await domain.execute("list_tickets", next, writer)).items.map((row) => row.title),
+    ).toEqual(["two"]);
+    const added = await ticket("later");
+    await expect(domain.execute("list_tickets", next, writer)).rejects.toMatchObject({
+      code: "stale_continuation",
+    });
+    const fresh = await start();
+    await domain.execute(
+      "delete_ticket",
+      { projectId: project.id, ticketId: added.id, expectedVersion: 1 },
+      owner,
+    );
+    await expect(
+      domain.execute("list_tickets", { ...next, continuation: fresh }, writer),
+    ).rejects.toMatchObject({ code: "stale_continuation" });
+    const beforeMove = await start();
+    const [a, b] = (
+      await domain.execute("list_tickets", { projectId: project.id, sort: "manual" }, owner)
+    ).items;
+    await domain.execute(
+      "move_ticket",
+      {
+        projectId: project.id,
+        ticketId: requireRow(b).id,
+        before: requireRow(a).id,
+        expectedVersion: 1,
+      },
+      owner,
+    );
+    await expect(
+      domain.execute("list_tickets", { ...next, continuation: beforeMove }, writer),
+    ).rejects.toMatchObject({ code: "stale_continuation" });
+    const last = await start();
+    await grant(null);
+    await expect(
+      domain.execute("list_tickets", { ...next, continuation: last }, writer),
+    ).rejects.toMatchObject({ status: 404 });
   });
   it("stores due dates and filters and sorts by them", async () => {
     const soon = new Date(Date.now() + 3_600_000).toISOString(),

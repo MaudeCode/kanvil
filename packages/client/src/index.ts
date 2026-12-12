@@ -3,6 +3,7 @@ export { createSearchDelay, previousSearch } from "./search.ts";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import {
   ApiError,
+  continuationWindow,
   errorSchema,
   eventSchema,
   streamErrorSchema,
@@ -25,11 +26,42 @@ import {
   type Input,
   type Operation,
   type OutputOf,
+  type Output,
+  type ParsedInput,
   type PublicInput,
   type PublicOperation,
   type PublicOutput,
 } from "@kanvil/contracts";
 export { ApiError } from "@kanvil/contracts";
+
+export const staleCollection = (error: unknown) =>
+  error instanceof ApiError && error.code === "stale_continuation";
+type CollectionPosition = Pick<ParsedInput<"list_tickets">, "offset" | "continuation">;
+export type CollectionPage = Pick<Output<"list_tickets">, "total" | "continuations"> & {
+  items: readonly unknown[];
+};
+// Each window starts on the previous window's last page. Wait for that page outside
+// the network queue so it always has a slot to load the next set of boundaries.
+export const boundaryOffset = (offset: number, limit: number) =>
+  Math.floor(Math.max(0, offset - 1) / (limit * continuationWindow)) * limit * continuationWindow;
+const initialPageParam: CollectionPosition = { offset: 0, continuation: "start" };
+function collectionPosition(offset: number, first: CollectionPage): CollectionPosition {
+  if (!offset) return initialPageParam;
+  const limit = first.items.length;
+  const index = (offset - boundaryOffset(offset, limit)) / limit - 1;
+  return { offset, continuation: first.continuations?.[index] };
+}
+function getNextPageParam(
+  last: CollectionPage,
+  pages: CollectionPage[],
+): CollectionPosition | undefined {
+  const offset = pages.reduce((sum, page) => sum + page.items.length, 0);
+  if (!last.items.length || offset >= last.total) return undefined;
+  const limit = pages[0]?.items.length;
+  if (!limit) return undefined;
+  const first = pages[boundaryOffset(offset, limit) / limit];
+  return first ? collectionPosition(offset, first) : undefined;
+}
 
 function randomRequestId() {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -156,8 +188,15 @@ export function createClient(options: {
     const listInput = { ...input, view: "list" as const };
     return {
       ...query(name, listInput, delay),
-      page: (offset: number, signal?: AbortSignal) =>
-        query(name, { ...listInput, offset }, delay).queryFn(signal ? { signal } : {}),
+      initialPageParam,
+      collectionPosition,
+      getNextPageParam,
+      page: (position: number | CollectionPosition, signal?: AbortSignal) =>
+        query(
+          name,
+          { ...listInput, ...(typeof position === "number" ? { offset: position } : position) },
+          delay,
+        ).queryFn(signal ? { signal } : {}),
     };
   }
   const api = {

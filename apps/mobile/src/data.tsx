@@ -1,5 +1,5 @@
 import { cachedAction, liveRefresh } from "@kanvil/client/refresh";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createAuthClient } from "better-auth/react";
 import { adminClient, emailOTPClient } from "better-auth/client/plugins";
@@ -8,7 +8,7 @@ import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import { useIsRestoring, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createClient } from "@kanvil/client";
+import { createClient, staleCollection } from "@kanvil/client";
 import {
   capabilitiesOf,
   permissions,
@@ -186,16 +186,26 @@ export function useLive() {
 export function useFetchRemaining(
   result: {
     hasNextPage: boolean;
-    isFetchingNextPage: boolean;
+    isFetching: boolean;
     isError: boolean;
+    error: unknown;
+    refetch: () => Promise<unknown>;
     fetchNextPage: () => Promise<unknown>;
   },
   enabled = true,
 ) {
-  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = result;
+  const { hasNextPage, isFetching, isError, error, refetch, fetchNextPage } = result;
+  const restarted = useRef(false);
   useEffect(() => {
-    if (enabled && hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
-  }, [enabled, hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
+    if (!enabled || isFetching) return;
+    if (staleCollection(error) && !restarted.current) {
+      restarted.current = true;
+      void refetch();
+    } else if (!isError) {
+      if (hasNextPage) void fetchNextPage();
+      else restarted.current = false;
+    }
+  }, [enabled, hasNextPage, isFetching, isError, error, refetch, fetchNextPage]);
 }
 
 const CurrentTime = createContext(0);

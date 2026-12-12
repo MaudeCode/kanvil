@@ -71,6 +71,24 @@ it("keeps compact pages separate from full reads and carries the view across off
   await full.queryFn();
   await list.queryFn();
   await list.page(20);
+  const first = { items: [{}, {}], total: 5, continuations: ["second", "third"] };
+  const second = { items: [{}, {}], total: 5 };
+  const position = list.getNextPageParam(second, [first, second]);
+  if (!position) throw new Error("Missing next page");
+  await list.page(position);
+  const windowHead = { items: [{}, {}], total: 132, continuations: ["next window"] };
+  const pages = [
+    ...Array.from({ length: 64 }, () => ({ items: [{}, {}], total: 132 })),
+    windowHead,
+  ];
+  expect(list.getNextPageParam(windowHead, pages)).toEqual({
+    offset: 130,
+    continuation: "next window",
+  });
+  expect(requests[3]?.searchParams.get("continuation")).toBe("third");
+  expect(
+    list.getNextPageParam({ items: [{}], total: 5 }, [first, second, { items: [{}], total: 5 }]),
+  ).toBeUndefined();
   expect(
     requests.map(({ searchParams }) => [
       searchParams.get("view"),
@@ -81,6 +99,7 @@ it("keeps compact pages separate from full reads and carries the view across off
     ["full", "0", "detail"],
     ["list", "0", "detail"],
     ["list", "20", "detail"],
+    ["list", "4", "detail"],
   ]);
 });
 

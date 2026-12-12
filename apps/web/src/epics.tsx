@@ -94,13 +94,17 @@ export function EpicDetail() {
     ...collection,
     queryFn: async ({ signal }) => {
       const items: Output<"list_epic_tickets">["items"] = [];
-      let total = Infinity,
-        restrictedCount = 0;
-      while (items.length < total) {
-        const page = await collection.page(items.length, signal);
+      let first = await collection.page(collection.initialPageParam, signal);
+      items.push(...first.items);
+      const { restrictedCount } = first;
+      while (items.length < first.total) {
+        const page = await collection.page(
+          collection.collectionPosition(items.length, first),
+          signal,
+        );
+        if (!page.items.length) break;
+        if (page.continuations) first = page;
         items.push(...page.items);
-        restrictedCount = page.restrictedCount;
-        total = page.items.length ? page.total : items.length;
       }
       return { items, restrictedCount };
     },
@@ -114,7 +118,12 @@ export function EpicDetail() {
     },
     (id) => document.getElementById(`epic-ticket-${id}`)?.querySelector<HTMLElement>("a") ?? null,
   );
-  const epic = result.data;
+  // A realtime refresh can replace the refetch that the inline save awaited. Keep
+  // the confirmed fields and version while the detail query catches up with the save.
+  const epic =
+    result.data && update.data?.id === result.data.id && update.data.version > result.data.version
+      ? { ...result.data, ...update.data }
+      : result.data;
   const change = (
     fields: Omit<Input<"update_epic">, "workspaceId" | "epicId" | "expectedVersion" | "requestId">,
   ) => {

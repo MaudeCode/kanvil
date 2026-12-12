@@ -140,6 +140,7 @@ async function initializeApplication(
     repositories = adapters.repositories(config);
   const auth = adapters.auth(database, config),
     domain = createDomain(database, {
+      continuationSecret: config.BETTER_AUTH_SECRET,
       blobs,
       search,
       secrets,

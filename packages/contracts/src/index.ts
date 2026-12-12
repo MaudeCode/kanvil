@@ -330,6 +330,14 @@ const pagination = {
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 };
+// "start" asks for independent page boundaries. Later reads pair a token with its offset.
+const collectionPagination = {
+  ...pagination,
+  continuation: z.string().min(1).max(16384).optional(),
+};
+// The last token of a full window opens the next one without another exact count.
+export const continuationWindow = 64;
+const boundaries = { continuations: z.array(z.string()).max(continuationWindow).optional() };
 const mutation = { requestId: z.uuid().optional() };
 // Manual placement names one neighbor in the shared order, never a numeric position.
 const placement = { before: id.optional(), after: id.optional() };
@@ -2279,10 +2287,10 @@ export const operations = {
       workspaceId: z.uuid(),
       epicId: z.uuid(),
       archived: ticketFilter.shape.archived,
-      ...pagination,
+      ...collectionPagination,
       view: collectionView.default("full"),
     }),
-    page(collectionRow).extend({ restrictedCount: count }),
+    page(collectionRow).extend({ ...boundaries, restrictedCount: count }),
     "GET",
     "/workspaces/{workspaceId}/epics/{epicId}/tickets",
     "read",
@@ -2749,7 +2757,7 @@ export const operations = {
       .extend({
         ...ticketFilter.shape,
         sort: listSort,
-        ...pagination,
+        ...collectionPagination,
         // Exact ID for a parent or selected ticket label without fetching its body.
         ticketId: z.uuid().optional(),
         // A ticket ID or key: only tickets linked to it by a relationship, in either direction.
@@ -2765,7 +2773,7 @@ export const operations = {
         view: collectionView.default("full"),
       })
       .superRefine(rejectConflicts),
-    page(collectionRow),
+    page(collectionRow).extend(boundaries),
     "GET",
     "/projects/{projectId}/tickets",
     "read",
@@ -3222,10 +3230,11 @@ export const operations = {
         order: ticketFilter.shape.order,
         // How many of the most recent accessible events to return alongside the tickets.
         activity: z.coerce.number().int().min(0).max(50).default(0),
-        ...pagination,
+        ...collectionPagination,
       })
       .strict(),
     page(z.union([ticketSchema, ticketListRowSchema])).extend({
+      ...boundaries,
       activity: z.array(eventSchema).default([]),
     }),
     "GET",

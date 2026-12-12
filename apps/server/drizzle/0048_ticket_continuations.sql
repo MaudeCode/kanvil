@@ -1,0 +1,2 @@
+CREATE INDEX "ticket_state_manual" ON "tickets" USING btree ("project_id","state_id","position","number") WHERE not "tickets"."archived";--> statement-breakpoint
+CREATE INDEX "ticket_state_priority" ON "tickets" USING btree ("project_id","state_id",array_position(ARRAY['urgent', 'high', 'medium', 'low', 'none']::text[], "priority"::text),"number") WHERE not "tickets"."archived";
