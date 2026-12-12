@@ -13,6 +13,7 @@ import { errorEnvelope, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { applicationVersion } from "./version.ts";
+import { operationLimit, searchOperations } from "./mcp-search.ts";
 import type { createAccess } from "./access.ts";
 
 const operationNames = Object.keys(operations).filter(isOperation);
@@ -93,14 +94,7 @@ function findOperation({
       inputSchema: z.toJSONSchema(toolInput(operation), { io: "input" }),
     };
   }
-  const terms = query.toLowerCase().split(/\s+/);
-  return {
-    operations: operationNames
-      .map(summary)
-      .filter((row) =>
-        terms.every((term) => `${row.name} ${row.description}`.toLowerCase().includes(term)),
-      ),
-  };
+  return searchOperations(operationNames.map(summary), query);
 }
 
 // The text block repeats the result for clients that read only `content` (MCP 2025-06-18).
@@ -180,8 +174,7 @@ export function createMcp(
         server.registerTool(
           "find_operation",
           {
-            description:
-              "Find an operation that is not a listed tool. `query` matches names and descriptions and marks each match as read or write; `name` returns one operation with its input JSON Schema, method, and scope.",
+            description: `Find up to ${operationLimit} operations matching any query word in the name or description, marked read or write. Narrow the query if the full match count (total) exceeds the rows returned. Use name for one operation's input JSON Schema, method, and scope.`,
             inputSchema: {
               query: z.string().max(200).optional(),
               name: z.string().max(80).optional(),
