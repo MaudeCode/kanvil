@@ -240,12 +240,22 @@ export default {
     // A bulk edit failed after {{done, number}} tickets were already changed.
     partlyApplied_one: "Applied to {{done, number}} of {{count, number}} ticket",
     partlyApplied_other: "Applied to {{done, number}} of {{count, number}} tickets",
+    // Progress while a multi-batch bulk edit is running.
+    progress:
+      "Updating {{done, number}} of {{count, number}} ({{batch, number}}/{{batches, number}})",
+    updating_one: "Updating {{count, number}} ticket",
+    updating_other: "Updating {{count, number}} tickets",
+    // Summary on the toolbar after a partial bulk failure.
+    remaining: "{{done, number}} of {{count, number}} updated · {{remaining, number}} remaining",
+    retryRemaining_one: "Retry {{count, number}} remaining ticket",
+    retryRemaining_other: "Retry {{count, number}} remaining tickets",
     mixedDue: "Mixed due dates",
     fields: "Fields",
     more: "More actions",
     moveTo: "Move to {{status}}",
     // The change name in "Restore applied to 3 tickets".
     restoreChange: "Restore",
+    archiveChange: "Archive",
     restore: "Restore selected",
     archive: "Archive selected",
     delete: "Delete selected",
