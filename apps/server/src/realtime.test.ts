@@ -399,4 +399,50 @@ describe("realtime wakeups and stream hub", () => {
     expect(hub.activeCount()).toBe(0);
     hub.close();
   });
+
+  it("never coalesces scope resolution across credentials with different read authorization", async () => {
+    const bus = fakeSource();
+    let releaseScope!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseScope = resolve;
+    });
+    let resolveCalls = 0;
+    const hub = createEventStreamHub(
+      bus.source,
+      {
+        resolveEventScope: async (_identity, projectId): Promise<EventScope> => {
+          resolveCalls++;
+          await gate;
+          return { kind: "project", projectId: projectId ?? projectA };
+        },
+        readEventClock: async () => ({ floor: 0n, value: 1n }),
+        readEventBatch: async () => ({ items: [], cursor: 1n }),
+      },
+      { revalidate: async (_req, actor) => actor },
+    );
+
+    const readable = makeActor({
+      id: "user-1",
+      machine: true,
+      ownerId: "key-read-quarantine",
+      scopes: ["read", "quarantine"],
+      projectIds: [projectA],
+    });
+    const quarantineOnly = makeActor({
+      id: "user-1",
+      machine: true,
+      ownerId: "key-quarantine-only",
+      scopes: ["quarantine"],
+      projectIds: [projectA],
+    });
+
+    const allowed = hub.resolveInitialScope(readable, projectA);
+    const rejected = hub.resolveInitialScope(quarantineOnly, projectA);
+
+    await expect(rejected).rejects.toMatchObject({ status: 403, code: "insufficient_scope" });
+    releaseScope();
+    await expect(allowed).resolves.toEqual({ kind: "project", projectId: projectA });
+    expect(resolveCalls).toBe(1);
+    hub.close();
+  });
 });

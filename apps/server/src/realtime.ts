@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { z } from "zod";
 import { ApiError } from "@kanvil/contracts";
 import type { Config } from "./config.ts";
-import { canAccessQuarantined } from "./project-access.ts";
+import { canAccessQuarantined, hasScope } from "./project-access.ts";
 import type { Actor, Domain, EventBatch, EventClock, EventScope } from "./domain.ts";
 import type { AccessControl } from "./access.ts";
 
@@ -201,6 +201,7 @@ function scopeKey(identity: Actor, rawProjectId?: string) {
   return JSON.stringify([
     identity.id,
     identity.admin,
+    hasScope(identity, "read"),
     canAccessQuarantined(identity),
     identity.projectIds ? [...identity.projectIds].toSorted() : null,
     rawProjectId ?? null,
@@ -279,6 +280,9 @@ export function createEventStreamHub(
   }
 
   function resolveScope(identity: Actor, rawProjectId?: string) {
+    if (!hasScope(identity, "read")) {
+      return Promise.reject(new ApiError(403, "insufficient_scope", "Read permission is required"));
+    }
     return coalesce(inFlightScope, scopeKey(identity, rawProjectId), () =>
       domain.resolveEventScope(identity, rawProjectId),
     );

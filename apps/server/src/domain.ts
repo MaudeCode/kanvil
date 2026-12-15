@@ -4,6 +4,7 @@ import {
   accessibleProjectRows,
   accessibleProjectsWhere,
   canAccessQuarantined,
+  hasScope,
   intakeOnly,
   projectAccess,
   readsProject,
@@ -263,23 +264,7 @@ export const intakeHoldReason = "Untrusted intake: human triage required";
 // Only a trusted writer can clear the hold that intake creation forces.
 export const intakeQuarantined = (ticket: Pick<Ticket, "holdReason">) =>
   ticket.holdReason === intakeHoldReason;
-export { intakeOnly };
-// Beyond creating tickets, an intake credential may attach files to the quarantined tickets it
-// created; `getTicket` hides every other ticket from it.
-const intakeOperations = new Set<Operation>([
-  "create_ticket",
-  "upload_attachment",
-  "list_attachments",
-]);
-const operationalScopes = new Set<(typeof scopes)[number]>(["read", "write", "claim", "admin"]);
-export const hasScope = (actor: Actor, scope: (typeof scopes)[number], operation?: Operation) =>
-  intakeOnly(actor)
-    ? !!operation && intakeOperations.has(operation)
-    : scope === "quarantine"
-      ? actor.scopes.includes("quarantine")
-      : actor.scopes.includes("admin") ||
-        actor.scopes.includes(scope) ||
-        (scope === "read" && actor.scopes.some((value) => operationalScopes.has(value)));
+export { hasScope, intakeOnly };
 function requireScope(actor: Actor, scope: (typeof scopes)[number], operation?: Operation) {
   if (!hasScope(actor, scope, operation))
     fail(403, "insufficient_scope", `This credential requires ${scope} permission`);
