@@ -287,6 +287,10 @@ test("inline uploads stage before the ticket exists and attach exactly once", as
   await expect(raw(page, "Description")).toHaveValue(/draft\.png/);
   const draft = /\((.+)\)/.exec(await raw(page, "Description").inputValue())?.[1] ?? "";
   await page.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard draft", exact: true })
+    .getByRole("button", { name: "Discard draft", exact: true })
+    .click();
   await expect(raw(page, "Description")).toHaveValue("");
   await expect.poll(async () => (await page.request.get(draft)).status()).toBe(404);
 

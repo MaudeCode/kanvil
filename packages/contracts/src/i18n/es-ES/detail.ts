@@ -101,6 +101,34 @@ export default {
     staleDescription:
       "Su borrador sigue usando la versión {{version}}; para guardar se requerirá la versión actual.",
     discardAndReload: "Descartar borrador y recargar",
+    conflictRegion: "Cambios en conflicto",
+    conflictSummary_one:
+      "Actualizado de v{{from}} a v{{to}}. Revisa {{count, number}} campo en conflicto antes de guardar.",
+    conflictSummary_many:
+      "Actualizado de v{{from}} a v{{to}}. Revisa {{count, number}} campos en conflicto antes de guardar.",
+    conflictSummary_other:
+      "Actualizado de v{{from}} a v{{to}}. Revisa {{count, number}} campos en conflicto antes de guardar.",
+    conflictMissingBase_one:
+      "Este borrador guardado no tiene versión base original. Revisa {{count, number}} campo distinto respecto a v{{version}}.",
+    conflictMissingBase_many:
+      "Este borrador guardado no tiene versión base original. Revisa {{count, number}} campos distintos respecto a v{{version}}.",
+    conflictMissingBase_other:
+      "Este borrador guardado no tiene versión base original. Revisa {{count, number}} campos distintos respecto a v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} otro campo se combinó automáticamente.",
+    conflictAutoMerged_many: "{{count, number}} otros campos se combinaron automáticamente.",
+    conflictAutoMerged_other: "{{count, number}} otros campos se combinaron automáticamente.",
+    autoMerged: "Cambios de v{{version}} combinados ({{fields}}). Se conservaron tus ediciones.",
+    yourDraft: "Tu borrador",
+    serverVersion: "Actual (v{{version}})",
+    keepMine: "Conservar el mío",
+    useCurrent: "Usar el actual",
+    applyChoices: "Aplicar selecciones",
+    discardConfirm: "¿Eliminar tus cambios sin guardar y recargar el ticket actual?",
+    discardNewConfirm: "¿Eliminar tu borrador sin guardar?",
+    scheduleField: "Fechas",
+    scheduleConstraint: "La fecha de inicio debe ser anterior o igual a la fecha límite.",
+    requiredConstraint: "Se requiere al menos un valor.",
+    limitConstraint: "Los elementos combinados superan el límite.",
     titlePlaceholder: "Título del ticket",
     descriptionPlaceholder: "Añada contexto, requisitos o pasos para reproducirlo…",
     criteriaPlaceholder: "- [ ] ¿Qué demostrará que está completo?",

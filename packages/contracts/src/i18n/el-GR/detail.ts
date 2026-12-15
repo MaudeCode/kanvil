@@ -101,6 +101,32 @@ export default {
     staleDescription:
       "Το πρόχειρό σας χρησιμοποιεί ακόμη την έκδοση {{version}}· η αποθήκευση θα απαιτήσει την τρέχουσα έκδοση.",
     discardAndReload: "Απόρριψη πρόχειρου και επαναφόρτωση",
+    conflictRegion: "Συγκρουόμενες αλλαγές",
+    conflictSummary_one:
+      "Ενημερώθηκε από v{{from}} σε v{{to}}. Ελέγξτε {{count, number}} συγκρουόμενο πεδίο πριν από την αποθήκευση.",
+    conflictSummary_other:
+      "Ενημερώθηκε από v{{from}} σε v{{to}}. Ελέγξτε {{count, number}} συγκρουόμενα πεδία πριν από την αποθήκευση.",
+    conflictMissingBase_one:
+      "Αυτό το αποθηκευμένο πρόχειρο δεν έχει αρχική βάση. Ελέγξτε {{count, number}} διαφορετικό πεδίο σε σχέση με την v{{version}}.",
+    conflictMissingBase_other:
+      "Αυτό το αποθηκευμένο πρόχειρο δεν έχει αρχική βάση. Ελέγξτε {{count, number}} διαφορετικά πεδία σε σχέση με την v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} άλλο πεδίο συγχωνεύτηκε αυτόματα.",
+    conflictAutoMerged_other: "{{count, number}} άλλα πεδία συγχωνεύτηκαν αυτόματα.",
+    autoMerged:
+      "Συγχωνεύτηκαν ενημερώσεις από την v{{version}} ({{fields}}). Οι αλλαγές σας διατηρήθηκαν.",
+    yourDraft: "Το πρόχειρό σας",
+    serverVersion: "Τρέχον (v{{version}})",
+    keepMine: "Διατήρηση δικού μου",
+    useCurrent: "Χρήση τρέχοντος",
+    applyChoices: "Εφαρμογή επιλογών",
+    discardConfirm:
+      "Να αφαιρεθούν οι μη αποθηκευμένες αλλαγές σας και να επαναφορτωθεί το τρέχον δελτίο;",
+    discardNewConfirm: "Να αφαιρεθεί το μη αποθηκευμένο πρόχειρό σας;",
+    scheduleField: "Πρόγραμμα",
+    scheduleConstraint:
+      "Η ημερομηνία έναρξης πρέπει να είναι ίδια ή προγενέστερη της ημερομηνίας λήξης.",
+    requiredConstraint: "Απαιτείται τουλάχιστον μία τιμή.",
+    limitConstraint: "Τα συνδυασμένα στοιχεία υπερβαίνουν το όριο.",
     titlePlaceholder: "Τίτλος δελτίου",
     descriptionPlaceholder: "Προσθέστε πλαίσιο, απαιτήσεις ή βήματα αναπαραγωγής…",
     criteriaPlaceholder: "- [ ] Τι θα δείξει ότι ολοκληρώθηκε;",

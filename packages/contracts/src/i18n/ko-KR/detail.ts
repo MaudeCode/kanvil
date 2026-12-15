@@ -100,6 +100,25 @@ export default {
     staleDescription:
       "초안이 아직 버전 {{version}}을(를) 사용합니다. 저장하려면 현재 버전이 필요합니다.",
     discardAndReload: "초안 삭제 후 새로고침",
+    conflictRegion: "충돌하는 편집",
+    conflictSummary_other:
+      "v{{from}}에서 v{{to}}로 업데이트되었습니다. 저장하기 전에 충돌하는 필드 {{count, number}}개를 검토하세요.",
+    conflictMissingBase_other:
+      "저장된 초안에 원본 기준이 없습니다. v{{version}}과 다른 필드 {{count, number}}개를 검토하세요.",
+    conflictAutoMerged_other: "다른 필드 {{count, number}}개는 자동으로 병합되었습니다.",
+    autoMerged:
+      "v{{version}} 변경 사항이 병합되었습니다({{fields}}). 내 편집 내용은 유지되었습니다.",
+    yourDraft: "내 초안",
+    serverVersion: "현재(v{{version}})",
+    keepMine: "내 값 유지",
+    useCurrent: "현재 값 사용",
+    applyChoices: "선택 적용",
+    discardConfirm: "저장하지 않은 변경 내용을 삭제하고 현재 티켓을 다시 불러올까요?",
+    discardNewConfirm: "저장하지 않은 초안을 삭제할까요?",
+    scheduleField: "일정",
+    scheduleConstraint: "시작일은 마감일보다 이전이거나 같아야 합니다.",
+    requiredConstraint: "최소 하나의 값이 필요합니다.",
+    limitConstraint: "결합된 항목이 제한을 초과합니다.",
     titlePlaceholder: "티켓 제목",
     descriptionPlaceholder: "배경, 요구 사항 또는 재현 방법 추가…",
     criteriaPlaceholder: "- [ ] 완료되었음을 무엇으로 알 수 있나요?",

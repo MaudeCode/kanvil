@@ -100,6 +100,30 @@ export default {
     staleDescription:
       "Вашиот нацрт сè уште ја користи верзијата {{version}}; за зачувување ќе биде потребна тековната верзија.",
     discardAndReload: "Отфрли нацрт и вчитај повторно",
+    conflictRegion: "Конфликтни измени",
+    conflictSummary_one:
+      "Ажурирано од v{{from}} на v{{to}}. Прегледајте {{count, number}} конфликтно поле пред зачувување.",
+    conflictSummary_other:
+      "Ажурирано од v{{from}} на v{{to}}. Прегледајте {{count, number}} конфликтни полиња пред зачувување.",
+    conflictMissingBase_one:
+      "Овој зачуван нацрт нема оригинална основа. Прегледајте {{count, number}} различно поле во однос на v{{version}}.",
+    conflictMissingBase_other:
+      "Овој зачуван нацрт нема оригинална основа. Прегледајте {{count, number}} различни полиња во однос на v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} друго поле беше автоматски споено.",
+    conflictAutoMerged_other: "{{count, number}} други полиња беа автоматски споени.",
+    autoMerged: "Споени се ажурирања од v{{version}} ({{fields}}). Вашите измени се зачувани.",
+    yourDraft: "Вашиот нацрт",
+    serverVersion: "Тековно (v{{version}})",
+    keepMine: "Задржи го моето",
+    useCurrent: "Користи тековно",
+    applyChoices: "Примени избори",
+    discardConfirm:
+      "Да ги отстраните незачуваните измени и повторно да го вчитате тековниот тикет?",
+    discardNewConfirm: "Да го отстраните незачуваниот нацрт?",
+    scheduleField: "Распоред",
+    scheduleConstraint: "Датумот на почеток мора да биде на или пред крајниот рок.",
+    requiredConstraint: "Потребна е барем една вредност.",
+    limitConstraint: "Комбинираните ставки го надминуваат ограничувањето.",
     titlePlaceholder: "Наслов на тикетот",
     descriptionPlaceholder: "Додајте контекст, барања или чекори за репродукција…",
     criteriaPlaceholder: "- [ ] Што ќе покаже дека ова е завршено?",

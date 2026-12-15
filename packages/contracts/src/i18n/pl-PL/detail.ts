@@ -109,6 +109,39 @@ export default {
     staleDescription:
       "Wersja robocza nadal używa wersji {{version}}; zapisanie będzie wymagać bieżącej wersji.",
     discardAndReload: "Odrzuć wersję roboczą i odśwież",
+    conflictRegion: "Konfliktujące zmiany",
+    conflictSummary_one:
+      "Zaktualizowano z v{{from}} do v{{to}}. Przed zapisaniem sprawdź {{count, number}} konfliktujące pole.",
+    conflictSummary_few:
+      "Zaktualizowano z v{{from}} do v{{to}}. Przed zapisaniem sprawdź {{count, number}} konfliktujące pola.",
+    conflictSummary_many:
+      "Zaktualizowano z v{{from}} do v{{to}}. Przed zapisaniem sprawdź {{count, number}} konfliktujących pól.",
+    conflictSummary_other:
+      "Zaktualizowano z v{{from}} do v{{to}}. Przed zapisaniem sprawdź {{count, number}} konfliktujących pól.",
+    conflictMissingBase_one:
+      "Ta zapisana wersja robocza nie ma pierwotnej podstawy. Sprawdź {{count, number}} różniące się pole względem v{{version}}.",
+    conflictMissingBase_few:
+      "Ta zapisana wersja robocza nie ma pierwotnej podstawy. Sprawdź {{count, number}} różniące się pola względem v{{version}}.",
+    conflictMissingBase_many:
+      "Ta zapisana wersja robocza nie ma pierwotnej podstawy. Sprawdź {{count, number}} różniących się pól względem v{{version}}.",
+    conflictMissingBase_other:
+      "Ta zapisana wersja robocza nie ma pierwotnej podstawy. Sprawdź {{count, number}} różniących się pól względem v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} inne pole zostało scalone automatycznie.",
+    conflictAutoMerged_few: "{{count, number}} inne pola zostały scalone automatycznie.",
+    conflictAutoMerged_many: "{{count, number}} innych pól zostało scalonych automatycznie.",
+    conflictAutoMerged_other: "{{count, number}} innych pól zostało scalonych automatycznie.",
+    autoMerged: "Scalono zmiany z v{{version}} ({{fields}}). Twoje zmiany zostały zachowane.",
+    yourDraft: "Twoja wersja robocza",
+    serverVersion: "Bieżąca (v{{version}})",
+    keepMine: "Zachowaj moje",
+    useCurrent: "Użyj bieżącej",
+    applyChoices: "Zastosuj wybory",
+    discardConfirm: "Usunąć niezapisane zmiany i ponownie wczytać bieżące zadanie?",
+    discardNewConfirm: "Usunąć niezapisaną wersję roboczą?",
+    scheduleField: "Harmonogram",
+    scheduleConstraint: "Data rozpoczęcia musi być nie późniejsza niż termin.",
+    requiredConstraint: "Wymagana jest co najmniej jedna wartość.",
+    limitConstraint: "Połączone elementy przekraczają limit.",
     titlePlaceholder: "Tytuł zadania",
     descriptionPlaceholder: "Dodaj kontekst, wymagania lub kroki odtworzenia…",
     // A Markdown checklist item; keep the leading "- [ ] ".

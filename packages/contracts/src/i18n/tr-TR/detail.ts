@@ -100,6 +100,30 @@ export default {
     staleDescription:
       "Taslağınız hâlâ {{version}} sürümünü kullanıyor; kaydetmek için güncel sürüm gerekecek.",
     discardAndReload: "Taslağı at ve yeniden yükle",
+    conflictRegion: "Çakışan düzenlemeler",
+    conflictSummary_one:
+      "v{{from}} sürümünden v{{to}} sürümüne güncellendi. Kaydetmeden önce {{count, number}} çakışan alanı inceleyin.",
+    conflictSummary_other:
+      "v{{from}} sürümünden v{{to}} sürümüne güncellendi. Kaydetmeden önce {{count, number}} çakışan alanı inceleyin.",
+    conflictMissingBase_one:
+      "Bu kayıtlı taslağın özgün temeli yok. v{{version}} sürümüne göre farklı olan {{count, number}} alanı inceleyin.",
+    conflictMissingBase_other:
+      "Bu kayıtlı taslağın özgün temeli yok. v{{version}} sürümüne göre farklı olan {{count, number}} alanı inceleyin.",
+    conflictAutoMerged_one: "Diğer {{count, number}} alan otomatik olarak birleştirildi.",
+    conflictAutoMerged_other: "Diğer {{count, number}} alan otomatik olarak birleştirildi.",
+    autoMerged: "v{{version}} güncellemeleri birleştirildi ({{fields}}). Düzenlemeleriniz korundu.",
+    yourDraft: "Taslağınız",
+    serverVersion: "Güncel (v{{version}})",
+    keepMine: "Benimkini koru",
+    useCurrent: "Günceli kullan",
+    applyChoices: "Seçimleri uygula",
+    discardConfirm:
+      "Kaydedilmemiş değişikliklerinizi kaldırıp güncel talebi yeniden yüklemek istiyor musunuz?",
+    discardNewConfirm: "Kaydedilmemiş taslağınızı kaldırmak istiyor musunuz?",
+    scheduleField: "Takvim",
+    scheduleConstraint: "Başlangıç tarihi bitiş tarihinde veya öncesinde olmalıdır.",
+    requiredConstraint: "En az bir değer gereklidir.",
+    limitConstraint: "Birleştirilen öğeler sınırı aşıyor.",
     titlePlaceholder: "Talep başlığı",
     descriptionPlaceholder: "Bağlam, gereksinimler veya yeniden üretme adımları ekleyin…",
     criteriaPlaceholder: "- [ ] Bunun tamamlandığını ne gösterecek?",

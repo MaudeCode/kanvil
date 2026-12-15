@@ -101,6 +101,35 @@ export default {
     staleDescription:
       "La bozza usa ancora la versione {{version}}; per salvare servirà la versione corrente.",
     discardAndReload: "Scarta bozza e ricarica",
+    conflictRegion: "Modifiche in conflitto",
+    conflictSummary_one:
+      "Aggiornato da v{{from}} a v{{to}}. Controlla {{count, number}} campo in conflitto prima di salvare.",
+    conflictSummary_many:
+      "Aggiornato da v{{from}} a v{{to}}. Controlla {{count, number}} campi in conflitto prima di salvare.",
+    conflictSummary_other:
+      "Aggiornato da v{{from}} a v{{to}}. Controlla {{count, number}} campi in conflitto prima di salvare.",
+    conflictMissingBase_one:
+      "Questa bozza salvata non ha una versione di base originale. Controlla {{count, number}} campo diverso rispetto a v{{version}}.",
+    conflictMissingBase_many:
+      "Questa bozza salvata non ha una versione di base originale. Controlla {{count, number}} campi diversi rispetto a v{{version}}.",
+    conflictMissingBase_other:
+      "Questa bozza salvata non ha una versione di base originale. Controlla {{count, number}} campi diversi rispetto a v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} altro campo unito automaticamente.",
+    conflictAutoMerged_many: "{{count, number}} altri campi uniti automaticamente.",
+    conflictAutoMerged_other: "{{count, number}} altri campi uniti automaticamente.",
+    autoMerged:
+      "Aggiornamenti da v{{version}} uniti ({{fields}}). Le tue modifiche sono state conservate.",
+    yourDraft: "La tua bozza",
+    serverVersion: "Attuale (v{{version}})",
+    keepMine: "Mantieni il mio",
+    useCurrent: "Usa attuale",
+    applyChoices: "Applica scelte",
+    discardConfirm: "Rimuovere le modifiche non salvate e ricaricare il ticket attuale?",
+    discardNewConfirm: "Rimuovere la bozza non salvata?",
+    scheduleField: "Pianificazione",
+    scheduleConstraint: "La data di inizio deve essere precedente o uguale alla scadenza.",
+    requiredConstraint: "È richiesto almeno un valore.",
+    limitConstraint: "Gli elementi combinati superano il limite.",
     titlePlaceholder: "Titolo del ticket",
     descriptionPlaceholder: "Aggiungi contesto, requisiti o passaggi per riprodurre…",
     criteriaPlaceholder: "- [ ] Cosa dimostrerà che è completato?",

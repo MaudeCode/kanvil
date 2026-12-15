@@ -228,6 +228,10 @@ test("owner setup, tickets, discussion, attachments, credentials, and realtime c
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Local unsaved draft");
   await expect(page.getByRole("button", { name: "Save ticket", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Discard draft and reload", exact: true }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard draft and reload", exact: true })
+    .getByRole("button", { name: "Discard draft and reload", exact: true })
+    .click();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Changed by another agent");
   await page.getByRole("button", { name: "Close", exact: true }).click();
   for (let index = 0; index < 54; index++) {

@@ -100,6 +100,25 @@ export default {
     staleDescription:
       "Draf Anda masih menggunakan versi {{version}}; penyimpanan memerlukan versi terbaru.",
     discardAndReload: "Buang draf dan muat ulang",
+    conflictRegion: "Suntingan yang bertentangan",
+    conflictSummary_other:
+      "Diperbarui dari v{{from}} ke v{{to}}. Tinjau {{count, number}} bidang yang bertentangan sebelum menyimpan.",
+    conflictMissingBase_other:
+      "Draf tersimpan ini tidak memiliki dasar awal. Tinjau {{count, number}} bidang yang berbeda terhadap v{{version}}.",
+    conflictAutoMerged_other: "{{count, number}} bidang lainnya digabungkan secara otomatis.",
+    autoMerged:
+      "Pembaruan dari v{{version}} digabungkan ({{fields}}). Suntingan Anda dipertahankan.",
+    yourDraft: "Draf Anda",
+    serverVersion: "Saat ini (v{{version}})",
+    keepMine: "Pertahankan milik saya",
+    useCurrent: "Gunakan saat ini",
+    applyChoices: "Terapkan pilihan",
+    discardConfirm: "Hapus perubahan yang belum disimpan dan muat ulang tiket saat ini?",
+    discardNewConfirm: "Hapus draf yang belum disimpan?",
+    scheduleField: "Jadwal",
+    scheduleConstraint: "Tanggal mulai harus pada atau sebelum tanggal jatuh tempo.",
+    requiredConstraint: "Setidaknya satu nilai diperlukan.",
+    limitConstraint: "Item gabungan melebihi batas.",
     titlePlaceholder: "Judul tiket",
     descriptionPlaceholder: "Tambahkan konteks, persyaratan, atau langkah reproduksi…",
     criteriaPlaceholder: "- [ ] Apa yang menunjukkan bahwa ini sudah selesai?",

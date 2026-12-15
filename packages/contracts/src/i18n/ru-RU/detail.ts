@@ -101,6 +101,39 @@ export default {
     staleDescription:
       "Черновик основан на версии {{version}}; для сохранения потребуется текущая версия.",
     discardAndReload: "Отменить черновик и перезагрузить",
+    conflictRegion: "Конфликтующие изменения",
+    conflictSummary_one:
+      "Обновлено с v{{from}} до v{{to}}. Проверьте {{count, number}} конфликтующее поле перед сохранением.",
+    conflictSummary_few:
+      "Обновлено с v{{from}} до v{{to}}. Проверьте {{count, number}} конфликтующих поля перед сохранением.",
+    conflictSummary_many:
+      "Обновлено с v{{from}} до v{{to}}. Проверьте {{count, number}} конфликтующих полей перед сохранением.",
+    conflictSummary_other:
+      "Обновлено с v{{from}} до v{{to}}. Проверьте {{count, number}} конфликтующих полей перед сохранением.",
+    conflictMissingBase_one:
+      "У этого сохранённого черновика нет исходной базы. Проверьте {{count, number}} отличающееся поле относительно v{{version}}.",
+    conflictMissingBase_few:
+      "У этого сохранённого черновика нет исходной базы. Проверьте {{count, number}} отличающихся поля относительно v{{version}}.",
+    conflictMissingBase_many:
+      "У этого сохранённого черновика нет исходной базы. Проверьте {{count, number}} отличающихся полей относительно v{{version}}.",
+    conflictMissingBase_other:
+      "У этого сохранённого черновика нет исходной базы. Проверьте {{count, number}} отличающихся полей относительно v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} другое поле объединено автоматически.",
+    conflictAutoMerged_few: "{{count, number}} других поля объединены автоматически.",
+    conflictAutoMerged_many: "{{count, number}} других полей объединены автоматически.",
+    conflictAutoMerged_other: "{{count, number}} других полей объединены автоматически.",
+    autoMerged: "Изменения из v{{version}} объединены ({{fields}}). Ваши правки сохранены.",
+    yourDraft: "Ваш черновик",
+    serverVersion: "Текущая (v{{version}})",
+    keepMine: "Оставить моё",
+    useCurrent: "Использовать текущее",
+    applyChoices: "Применить выбор",
+    discardConfirm: "Удалить несохранённые изменения и перезагрузить текущий тикет?",
+    discardNewConfirm: "Удалить несохранённый черновик?",
+    scheduleField: "Сроки",
+    scheduleConstraint: "Дата начала должна быть не позже срока выполнения.",
+    requiredConstraint: "Требуется хотя бы одно значение.",
+    limitConstraint: "Объединённые элементы превышают лимит.",
     titlePlaceholder: "Название тикета",
     descriptionPlaceholder: "Добавьте контекст, требования или шаги воспроизведения…",
     criteriaPlaceholder: "- [ ] Что покажет, что работа завершена?",

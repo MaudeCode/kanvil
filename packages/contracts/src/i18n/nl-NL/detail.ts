@@ -100,6 +100,30 @@ export default {
     staleDescription:
       "Je concept gebruikt nog versie {{version}}; voor opslaan is de huidige versie nodig.",
     discardAndReload: "Concept verwijderen en opnieuw laden",
+    conflictRegion: "Conflicterende wijzigingen",
+    conflictSummary_one:
+      "Bijgewerkt van v{{from}} naar v{{to}}. Controleer {{count, number}} conflicterend veld voordat je opslaat.",
+    conflictSummary_other:
+      "Bijgewerkt van v{{from}} naar v{{to}}. Controleer {{count, number}} conflicterende velden voordat je opslaat.",
+    conflictMissingBase_one:
+      "Dit opgeslagen concept heeft geen oorspronkelijke basis. Controleer {{count, number}} afwijkend veld ten opzichte van v{{version}}.",
+    conflictMissingBase_other:
+      "Dit opgeslagen concept heeft geen oorspronkelijke basis. Controleer {{count, number}} afwijkende velden ten opzichte van v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} ander veld is automatisch samengevoegd.",
+    conflictAutoMerged_other: "{{count, number}} andere velden zijn automatisch samengevoegd.",
+    autoMerged:
+      "Wijzigingen uit v{{version}} samengevoegd ({{fields}}). Je eigen wijzigingen zijn behouden.",
+    yourDraft: "Jouw concept",
+    serverVersion: "Huidig (v{{version}})",
+    keepMine: "Behoud mijn versie",
+    useCurrent: "Gebruik huidige",
+    applyChoices: "Keuzes toepassen",
+    discardConfirm: "Niet-opgeslagen wijzigingen verwijderen en het huidige ticket opnieuw laden?",
+    discardNewConfirm: "Niet-opgeslagen concept verwijderen?",
+    scheduleField: "Planning",
+    scheduleConstraint: "De startdatum moet op of voor de einddatum liggen.",
+    requiredConstraint: "Ten minste één waarde is vereist.",
+    limitConstraint: "De gecombineerde items overschrijden de limiet.",
     titlePlaceholder: "Tickettitel",
     descriptionPlaceholder: "Voeg context, vereisten of reproductiestappen toe…",
     criteriaPlaceholder: "- [ ] Waaraan zie je dat dit klaar is?",
