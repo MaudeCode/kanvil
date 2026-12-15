@@ -1,7 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
 import { icons } from "@iconify-json/lucide";
 import { decodeImage } from "./blob-storage.ts";
-import { and, arrayOverlaps, count, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  arrayOverlaps,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import { user } from "./auth-schema.ts";
 import { permissions, roles, ticketFilter } from "@kanvil/contracts";
 import { z } from "zod";
@@ -18,7 +30,7 @@ import {
   workspaces,
   workspaceMembers,
 } from "./schema.ts";
-import { openTicket, overdueTicket } from "./ticket-operations.ts";
+import { labelOrder, openTicket, overdueTicket } from "./ticket-operations.ts";
 import {
   accountByEmail,
   assertGrantable,
@@ -94,6 +106,7 @@ export const projectHandlers: Pick<
   | "set_member"
   | "list_views"
   | "save_view"
+  | "update_view"
   | "delete_view"
 > = {
   async get_project(ctx) {
@@ -495,35 +508,95 @@ export const projectHandlers: Pick<
       .select()
       .from(views)
       .where(and(eq(views.projectId, project(ctx).id), eq(views.userId, ctx.actor.id)))
-      .orderBy(views.name);
+      .orderBy(desc(views.pinned), ...labelOrder(views.name), asc(views.id));
     return rows.map((row) => ({ ...row, filters: ticketFilter.parse(row.filters) }));
   },
   async save_view(ctx, input) {
-    return one(
+    const projectId = project(ctx).id;
+    if (input.isDefault)
+      await ctx.db
+        .update(views)
+        .set({ isDefault: false, version: sql`${views.version} + 1` })
+        .where(
+          and(
+            eq(views.projectId, projectId),
+            eq(views.userId, ctx.actor.id),
+            eq(views.isDefault, true),
+          ),
+        );
+    const created = one(
       await ctx.db
         .insert(views)
         .values({
-          projectId: project(ctx).id,
+          projectId,
           userId: ctx.actor.id,
           name: input.name,
           filters: input.filters,
+          pinned: input.pinned,
+          isDefault: input.isDefault,
         })
-        .returning({ id: views.id }),
+        .returning(),
     );
+    return { ...created, filters: ticketFilter.parse(created.filters) };
+  },
+  async update_view(ctx, input) {
+    const projectId = project(ctx).id;
+    const current = one(
+      await ctx.db
+        .select()
+        .from(views)
+        .where(
+          and(
+            eq(views.projectId, projectId),
+            eq(views.userId, ctx.actor.id),
+            eq(views.id, input.viewId),
+          ),
+        ),
+    );
+    assertVersion(current, input.expectedVersion, "saved view", "saving");
+    if (input.isDefault === true && !current.isDefault)
+      await ctx.db
+        .update(views)
+        .set({ isDefault: false, version: sql`${views.version} + 1` })
+        .where(
+          and(
+            eq(views.projectId, projectId),
+            eq(views.userId, ctx.actor.id),
+            eq(views.isDefault, true),
+            ne(views.id, current.id),
+          ),
+        );
+    const updated = one(
+      await ctx.db
+        .update(views)
+        .set({
+          ...(input.name !== undefined && { name: input.name }),
+          ...(input.filters !== undefined && { filters: input.filters }),
+          ...(input.pinned !== undefined && { pinned: input.pinned }),
+          ...(input.isDefault !== undefined && { isDefault: input.isDefault }),
+          version: current.version + 1,
+        })
+        .where(eq(views.id, current.id))
+        .returning(),
+    );
+    return { ...updated, filters: ticketFilter.parse(updated.filters) };
   },
   async delete_view(ctx, input) {
-    one(
+    const current = one(
       await ctx.db
-        .delete(views)
+        .select()
+        .from(views)
         .where(
           and(
             eq(views.projectId, project(ctx).id),
             eq(views.userId, ctx.actor.id),
             eq(views.id, input.viewId),
           ),
-        )
-        .returning(),
+        ),
     );
+    if (input.expectedVersion !== undefined)
+      assertVersion(current, input.expectedVersion, "saved view", "deleting");
+    await ctx.db.delete(views).where(eq(views.id, current.id));
     return { ok: true };
   },
 };

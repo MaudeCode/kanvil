@@ -1,7 +1,7 @@
 import { type Locator } from "@playwright/test";
 import { expect, test } from "./test.ts";
 import { signIn, useEmailLogin } from "./auth.ts";
-import { choose, openSearch, settingsLink } from "./controls.ts";
+import { choose, expectTicketCount, openSearch, settingsLink, ticketRows } from "./controls.ts";
 
 async function expectCenteredWatermark(state: Locator) {
   const title = state.locator('[data-slot="empty-title"]');
@@ -325,6 +325,159 @@ test("workspace member roles control project actions and removal revokes access"
       .click();
     await expect(row).toHaveCount(0);
     expect((await reader.request.get(`/api/v1/projects/${shared.id}`)).status()).toBe(404);
+  } finally {
+    await context.close();
+  }
+});
+
+test("My work filters by accessible workspace projects, blocks inaccessible projects, and preserves search, sort, reload, and history", async ({
+  page,
+  browser,
+}) => {
+  await signIn(page);
+  const workspace = await (
+    await page.request.post("/api/v1/workspaces", {
+      data: { name: "My work filter space", slug: "my-work-filter-space" },
+    })
+  ).json();
+  const otherWorkspace = await (
+    await page.request.post("/api/v1/workspaces", {
+      data: { name: "Other work space", slug: "other-work-space" },
+    })
+  ).json();
+  const projectA = await (
+    await page.request.post("/api/v1/projects", {
+      data: { workspaceId: workspace.id, visibility: "workspace", key: "MWPA", name: "Work Alpha" },
+    })
+  ).json();
+  const projectB = await (
+    await page.request.post("/api/v1/projects", {
+      data: { workspaceId: workspace.id, visibility: "workspace", key: "MWPB", name: "Work Beta" },
+    })
+  ).json();
+  const privateC = await (
+    await page.request.post("/api/v1/projects", {
+      data: { workspaceId: workspace.id, visibility: "private", key: "MWPC", name: "Hidden Vault" },
+    })
+  ).json();
+  const otherProject = await (
+    await page.request.post("/api/v1/projects", {
+      data: {
+        workspaceId: otherWorkspace.id,
+        visibility: "workspace",
+        key: "MWPD",
+        name: "Foreign Project",
+      },
+    })
+  ).json();
+  const email = "mywork-member@example.test",
+    password = "My work member password 456!";
+  const createdUser = await (
+    await page.request.post("/api/auth/admin/create-user", {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { email, password, name: "My work member", role: "user" },
+    })
+  ).json();
+  const memberId: string = createdUser.user.id;
+  for (const wsId of [workspace.id, otherWorkspace.id]) {
+    expect(
+      (
+        await page.request.post(`/api/v1/workspaces/${wsId}/members`, {
+          data: { email, role: "writer" },
+        })
+      ).ok(),
+    ).toBe(true);
+  }
+  const ticketA1 = await (
+    await page.request.post(`/api/v1/projects/${projectA.id}/tickets`, {
+      data: { title: "Alpha sprint low", priority: "low", assigneeId: memberId },
+    })
+  ).json();
+  const ticketA2 = await (
+    await page.request.post(`/api/v1/projects/${projectA.id}/tickets`, {
+      data: { title: "Alpha sprint urgent", priority: "urgent", assigneeId: memberId },
+    })
+  ).json();
+  await page.request.post(`/api/v1/projects/${projectA.id}/tickets`, {
+    data: { title: "Alpha backlog note", priority: "high", assigneeId: memberId },
+  });
+  await page.request.post(`/api/v1/projects/${projectB.id}/tickets`, {
+    data: { title: "Beta sprint item", priority: "urgent", assigneeId: memberId },
+  });
+  await page.request.post(`/api/v1/projects/${otherProject.id}/tickets`, {
+    data: { title: "Foreign sprint item", priority: "urgent", assigneeId: memberId },
+  });
+
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const member = await context.newPage();
+    await member.goto("/login");
+    await useEmailLogin(member);
+    await member.getByLabel("Email", { exact: true }).fill(email);
+    await member.getByLabel("Password", { exact: true }).fill(password);
+    await member.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(member.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await member.getByRole("button", { name: "Switch workspace", exact: true }).click();
+    await member.getByRole("menuitemradio", { name: "My work filter space", exact: true }).click();
+    await member.goto("/my-work");
+    await expectTicketCount(member, 4);
+
+    // Slash shortcut opens the unified My work Filters popup and focuses Search tickets.
+    await member.keyboard.press("/");
+    const searchBox = member.getByRole("searchbox", { name: "Search tickets", exact: true });
+    await expect(searchBox).toBeFocused();
+    await searchBox.fill("sprint");
+    // Only accessible active-workspace projects appear in the Project selector.
+    await member
+      .locator('[data-slot="popover-content"]')
+      .getByRole("combobox", { name: "Project", exact: true })
+      .click();
+    await expect(member.getByRole("option", { name: "Work Alpha", exact: true })).toBeVisible();
+    await expect(member.getByRole("option", { name: "Work Beta", exact: true })).toBeVisible();
+    await expect(member.getByRole("option", { name: "Hidden Vault", exact: true })).toHaveCount(0);
+    await expect(member.getByRole("option", { name: "Foreign Project", exact: true })).toHaveCount(
+      0,
+    );
+    await member.getByRole("option", { name: "Work Alpha", exact: true }).click();
+    await member.keyboard.press("Escape");
+
+    await expectTicketCount(member, 2);
+    await expect(
+      member.getByRole("button", { name: "Project: Work Alpha", exact: true }),
+    ).toBeVisible();
+    await expect(member.getByRole("button", { name: "Search: sprint", exact: true })).toBeVisible();
+    // Change sort via Display popover and verify order + URL persist across reload and history.
+    await member.getByRole("button", { name: "Display", exact: true }).click();
+    await choose(member, "Order by", "Title");
+    await member.keyboard.press("Escape");
+    await expect(ticketRows(member).first()).toContainText("Alpha sprint low");
+    await expect(member).toHaveURL(new RegExp(`projectId=${projectA.id}`));
+    await expect(member).toHaveURL(/q=sprint/);
+    await expect(member).toHaveURL(/sort=title/);
+
+    await member.reload();
+    await expectTicketCount(member, 2);
+    await expect(ticketRows(member).first()).toContainText("Alpha sprint low");
+
+    // Open a ticket and go back in history; My work keeps its project filter, search, sort, and total.
+    await member.getByRole("link", { name: ticketA2.title, exact: true }).click();
+    await expect(member).toHaveURL(new RegExp(`/projects/${projectA.id}/tickets/${ticketA2.id}$`));
+    await member.goBack();
+    await expect(member).toHaveURL(new RegExp(`/my-work\\?.*projectId=${projectA.id}`));
+    await expectTicketCount(member, 2);
+    await expect(ticketRows(member).first()).toContainText(ticketA1.title);
+
+    // Direct URLs to an inaccessible or cross-workspace project return zero tickets and clear cleanly.
+    for (const blocked of [privateC.id, otherProject.id]) {
+      await member.goto(`/my-work?projectId=${blocked}`);
+      await expectTicketCount(member, 0);
+      await expect(member.getByText("No matching tickets", { exact: true })).toBeVisible();
+    }
+    await member
+      .locator('[data-slot="empty"]')
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await expectTicketCount(member, 4);
   } finally {
     await context.close();
   }

@@ -8,7 +8,7 @@ import type {
   Response as BrowserResponse,
 } from "@playwright/test";
 import { z } from "zod";
-import { setLayout, setProperty, signOut, holdRequests, openSearch } from "./controls.ts";
+import { setLayout, setProperty, signOut, holdRequests, openTicketSearch } from "./controls.ts";
 import { expect, test } from "./test.ts";
 import { signIn } from "./auth.ts";
 
@@ -841,7 +841,7 @@ test("reconciles 10,000 tickets through failed pages, middle moves and realtime 
     `**${path}?*`,
     (request) => new URL(request.url()).searchParams.get("q") === "held",
   );
-  await (await openSearch(page, "Search tickets")).fill("held");
+  await (await openTicketSearch(page)).fill("held");
   await held;
   await page.getByRole("link", { name: "Other stress scope", exact: true }).click();
   release();
@@ -892,7 +892,7 @@ if (benchmark) {
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
 
-    const search = await openSearch(page, "Search tickets");
+    const search = await openTicketSearch(page);
     const key = "ACTIONS-9999";
     const start = performance.now();
     await search.fill(key);

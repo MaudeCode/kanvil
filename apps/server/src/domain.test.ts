@@ -4797,4 +4797,306 @@ describe("ticket operations on PostgreSQL", () => {
       ).unreadCommentCount,
     ).toBe(80);
   });
+
+  it("narrows list_my_work by projectId within accessible workspace projects only", async () => {
+    const secondWorkspace = await domain.execute(
+      "create_workspace",
+      { name: "Other Space", slug: "other-space" },
+      owner,
+    );
+    const accessibleA = project;
+    const accessibleB = await domain.execute(
+      "create_project",
+      { workspaceId: project.workspaceId, key: "WORKB", name: "Work B", visibility: "workspace" },
+      owner,
+    );
+    const privateOther = await domain.execute(
+      "create_project",
+      {
+        workspaceId: project.workspaceId,
+        key: "PRIVW",
+        name: "Private Work",
+        visibility: "private",
+      },
+      owner,
+    );
+    const archivedProject = await domain.execute(
+      "create_project",
+      {
+        workspaceId: project.workspaceId,
+        key: "ARCHW",
+        name: "Archived Work",
+        visibility: "workspace",
+      },
+      owner,
+    );
+    const otherWorkspaceProject = await domain.execute(
+      "create_project",
+      {
+        workspaceId: secondWorkspace.id,
+        key: "OTHERW",
+        name: "Other Space Work",
+        visibility: "workspace",
+      },
+      owner,
+    );
+    await domain.execute(
+      "set_member",
+      { projectId: accessibleA.id, email: "writer@example.test", role: "writer" },
+      owner,
+    );
+    await domain.execute(
+      "set_member",
+      { projectId: accessibleB.id, email: "writer@example.test", role: "writer" },
+      owner,
+    );
+    await domain.execute(
+      "set_member",
+      { projectId: archivedProject.id, email: "writer@example.test", role: "writer" },
+      owner,
+    );
+    await domain.execute(
+      "set_member",
+      { projectId: otherWorkspaceProject.id, email: "writer@example.test", role: "writer" },
+      owner,
+    );
+    const member = writer;
+
+    const aLow = await domain.execute(
+      "create_ticket",
+      {
+        projectId: accessibleA.id,
+        title: "Alpha triage low",
+        priority: "low",
+        assigneeId: member.id,
+      },
+      owner,
+    );
+    const aUrgent = await domain.execute(
+      "create_ticket",
+      {
+        projectId: accessibleA.id,
+        title: "Alpha triage urgent",
+        priority: "urgent",
+        assigneeId: member.id,
+      },
+      owner,
+    );
+    await domain.execute(
+      "create_ticket",
+      {
+        projectId: accessibleA.id,
+        title: "Alpha unrelated",
+        priority: "high",
+        assigneeId: member.id,
+      },
+      owner,
+    );
+    await domain.execute(
+      "create_ticket",
+      {
+        projectId: accessibleB.id,
+        title: "Beta triage",
+        priority: "urgent",
+        assigneeId: member.id,
+      },
+      owner,
+    );
+    await domain.execute(
+      "create_ticket",
+      {
+        projectId: archivedProject.id,
+        title: "Archived triage",
+        priority: "urgent",
+        assigneeId: member.id,
+      },
+      owner,
+    );
+    await domain.execute(
+      "archive_project",
+      { projectId: archivedProject.id, expectedVersion: archivedProject.version, archived: true },
+      owner,
+    );
+    await domain.execute(
+      "create_ticket",
+      { projectId: otherWorkspaceProject.id, title: "Other space triage", assigneeId: member.id },
+      owner,
+    );
+    await domain.execute(
+      "create_ticket",
+      { projectId: privateOther.id, title: "Secret owner ticket", assigneeId: owner.id },
+      owner,
+    );
+
+    const filtered = await domain.execute(
+      "list_my_work",
+      {
+        workspaceId: project.workspaceId,
+        projectId: accessibleA.id,
+        q: "triage",
+        sort: "priority",
+        order: "asc",
+      },
+      member,
+    );
+    expect(filtered.total).toBe(2);
+    expect(filtered.items.map((item) => item.id)).toEqual([aUrgent.id, aLow.id]);
+    // Equivalent uppercase UUID representations match the same accessible project.
+    const upperFiltered = await domain.execute(
+      "list_my_work",
+      {
+        workspaceId: project.workspaceId,
+        projectId: accessibleA.id.toUpperCase(),
+        q: "triage",
+        sort: "priority",
+        order: "asc",
+      },
+      member,
+    );
+    expect(upperFiltered.total).toBe(2);
+    expect(upperFiltered.items.map((item) => item.id)).toEqual([aUrgent.id, aLow.id]);
+
+    // Inaccessible private project, cross-workspace project, archived project, and unknown UUID
+    // all return empty results without leaking existence.
+    for (const blockedProjectId of [
+      privateOther.id,
+      otherWorkspaceProject.id,
+      archivedProject.id,
+      "99999999-9999-4999-8999-999999999999",
+    ]) {
+      const empty = await domain.execute(
+        "list_my_work",
+        { workspaceId: project.workspaceId, projectId: blockedProjectId },
+        member,
+      );
+      expect(empty.total).toBe(0);
+      expect(empty.items).toEqual([]);
+    }
+  });
+
+  it("updates saved views in place with version checks, pinned ordering, one personal default, and user isolation", async () => {
+    await domain.execute(
+      "set_member",
+      { projectId: project.id, email: "writer@example.test", role: "reader" },
+      owner,
+    );
+    const member = writer;
+
+    const alpha = await domain.execute(
+      "save_view",
+      { projectId: project.id, name: "Alpha queue", filters: { kind: ["bug"] } },
+      owner,
+    );
+    const zeta = await domain.execute(
+      "save_view",
+      {
+        projectId: project.id,
+        name: "Zeta critical",
+        filters: { kind: ["bug"], difficulty: ["high"] },
+        pinned: true,
+        isDefault: true,
+      },
+      owner,
+    );
+    expect(alpha).toMatchObject({ pinned: false, isDefault: false, version: 1 });
+    expect(zeta).toMatchObject({ pinned: true, isDefault: true, version: 1 });
+
+    // Pinned views order before unpinned views, then alphabetically.
+    const listed = await domain.execute("list_views", { projectId: project.id }, owner);
+    expect(listed.map((view) => view.id)).toEqual([zeta.id, alpha.id]);
+
+    // Update in place keeps the same ID and bumps version; stale expectedVersion fails.
+    const updated = await domain.execute(
+      "update_view",
+      {
+        projectId: project.id,
+        viewId: alpha.id,
+        expectedVersion: alpha.version,
+        name: "Alpha triage",
+        filters: { kindNot: ["chore"], difficulty: ["med", "high"] },
+        pinned: true,
+        isDefault: true,
+      },
+      owner,
+    );
+    expect(updated).toMatchObject({
+      id: alpha.id,
+      name: "Alpha triage",
+      pinned: true,
+      isDefault: true,
+      version: 2,
+    });
+    expect(updated.filters).toMatchObject({ kindNot: ["chore"], difficulty: ["med", "high"] });
+
+    // Promoting alpha to default cleared zeta's default and bumped zeta's version.
+    const afterPromote = await domain.execute("list_views", { projectId: project.id }, owner);
+    expect(
+      afterPromote.map((view) => [view.id, view.pinned, view.isDefault, view.version]),
+    ).toEqual([
+      [alpha.id, true, true, 2],
+      [zeta.id, true, false, 2],
+    ]);
+
+    // Stale edit and stale delete both reject with version_conflict.
+    await expect(
+      domain.execute(
+        "update_view",
+        { projectId: project.id, viewId: zeta.id, expectedVersion: 1, pinned: false },
+        owner,
+      ),
+    ).rejects.toMatchObject({ code: "version_conflict" });
+    await expect(
+      domain.execute(
+        "delete_view",
+        { projectId: project.id, viewId: alpha.id, expectedVersion: 1 },
+        owner,
+      ),
+    ).rejects.toMatchObject({ code: "version_conflict" });
+
+    // Another user cannot see, edit, or delete owner's views, and keeps independent personal defaults.
+    expect(await domain.execute("list_views", { projectId: project.id }, member)).toEqual([]);
+    await expect(
+      domain.execute(
+        "update_view",
+        { projectId: project.id, viewId: alpha.id, expectedVersion: 2, name: "Hijack" },
+        member,
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      domain.execute("delete_view", { projectId: project.id, viewId: alpha.id }, member),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    const memberDefault = await domain.execute(
+      "save_view",
+      {
+        projectId: project.id,
+        name: "Member default",
+        filters: { status: ["todo"] },
+        isDefault: true,
+      },
+      member,
+    );
+    expect(memberDefault.isDefault).toBe(true);
+    // Owner's default is unaffected by member's default.
+    expect(
+      (await domain.execute("list_views", { projectId: project.id }, owner)).find(
+        (view) => view.isDefault,
+      )?.id,
+    ).toBe(alpha.id);
+
+    // Deleting owner's default view leaves no default for owner while preserving member's default.
+    await domain.execute(
+      "delete_view",
+      { projectId: project.id, viewId: alpha.id, expectedVersion: 2 },
+      owner,
+    );
+    const ownerRemaining = await domain.execute("list_views", { projectId: project.id }, owner);
+    expect(ownerRemaining.map((view) => view.id)).toEqual([zeta.id]);
+    expect(ownerRemaining.some((view) => view.isDefault)).toBe(false);
+    expect(
+      (await domain.execute("list_views", { projectId: project.id }, member)).find(
+        (view) => view.isDefault,
+      )?.id,
+    ).toBe(memberDefault.id);
+  });
 });

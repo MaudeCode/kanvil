@@ -37,7 +37,7 @@ import {
   settingsSearchSchema,
   authSearchSchema,
   adminSearchSchema,
-  searchSchema,
+  projectSearchSchema,
   workSearchSchema,
   resultsSearchSchema,
   inboxSearchSchema,
@@ -745,13 +745,13 @@ function AdminSettingsPage() {
 const projectRoute = createRoute({
   getParentRoute: () => shell,
   path: "/projects/$projectId",
-  validateSearch: searchSchema,
+  validateSearch: projectSearchSchema,
   component: ProjectPage,
 });
 const planningRoute = createRoute({
   getParentRoute: () => shell,
   path: "/projects/$projectId/planning",
-  validateSearch: searchSchema,
+  validateSearch: projectSearchSchema,
   component: () => <ProjectPage planning />,
 });
 // Active work and planning share one page; planning reads its own route's params and search.
@@ -768,7 +768,8 @@ function ProjectPage({ planning = false }: { planning?: boolean }) {
       scope={{ project, planning }}
       search={search}
       onSearch={(next) => {
-        void navigate({ search: next, replace: true });
+        const { projectId: _projectId, ...projectSearch } = next;
+        void navigate({ search: projectSearch, replace: true });
       }}
     />
   ) : projects.isPending ? (

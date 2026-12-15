@@ -167,7 +167,7 @@ export const families: readonly Family[] = [
       "apps/server/src/cli/client.integration.test.ts": 3,
       "apps/server/src/consumers.test.ts": 4,
       "apps/server/src/custom-fields.test.ts": 8,
-      "apps/server/src/domain.test.ts": 74,
+      "apps/server/src/domain.test.ts": 76,
       "apps/server/src/epics.test.ts": 15,
       "apps/server/src/foundation.test.ts": 7,
       "apps/server/src/imports.test.ts": 9,
@@ -373,8 +373,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "ticket-list.spec.ts",
-    14,
-    "List selection, the bulk toolbar, keyboard highlight, the preview sheet, labels, saved views, the agent readiness filter, and claim eligibility.",
+    16,
+    "List selection, the bulk toolbar, keyboard highlight, the preview sheet, labels, unified filters, saved views, the agent readiness filter, and claim eligibility.",
   ),
   spec(
     "ticket-list-scale.spec.ts",
@@ -399,8 +399,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "workspaces.spec.ts",
-    6,
-    "Workspace switching, deep links, icons, empty-state layout, and role-gated controls.",
+    7,
+    "Workspace switching, deep links, icons, empty-state layout, role-gated controls, and My work workspace-scoped project filtering.",
   ),
   {
     name: "PocketID sign-in",

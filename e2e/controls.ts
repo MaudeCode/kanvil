@@ -22,9 +22,12 @@ export async function openSaveView(page: Page) {
   await page.getByRole("button", { name: "Ticket views", exact: true }).click();
   await page.getByRole("menuitem", { name: "Save current view", exact: true }).click();
 }
+export async function openTicketSearch(page: Page) {
+  await page.getByRole("button", { name: /^Filters(?: \(\d+\))?$/ }).click();
+  return page.getByRole("searchbox", { name: "Search tickets", exact: true });
+}
 export async function searchTickets(page: Page, text: string) {
-  await page.getByRole("button", { name: "Search tickets", exact: true }).click();
-  await page.getByRole("searchbox", { name: "Search tickets", exact: true }).fill(text);
+  await (await openTicketSearch(page)).fill(text);
   await page.keyboard.press("Escape");
 }
 export async function appearance(page: Page, option: string) {

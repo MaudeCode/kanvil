@@ -281,7 +281,7 @@ test("inbox previews updates, takes replies in place, and manages its entries", 
   await expect(composer).toHaveValue(reply);
   await page.unroute(comments);
   await sheet.getByRole("button", { name: "Comment", exact: true }).click();
-  await expect(sheet.locator("article").filter({ hasText: reply })).toBeVisible();
+  await expect(sheet.locator('article[id^="comment-"]').filter({ hasText: reply })).toBeVisible();
   await expect(composer).toHaveValue("");
 
   // Closing returns focus to the entry, which stays in Unread until the tab changes.

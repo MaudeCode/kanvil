@@ -476,6 +476,24 @@ export type EligibilityFilter = (typeof eligibilityFilters)[number];
 export const eligibilityFilterLabels = labelTable(eligibilityFilters, (value) =>
   t(`common.eligibilityFilter.${value}`),
 );
+// Fixed-value filter choices shared by web and native ticket lists; dynamic choices come from the project.
+export const fixedFilterChoices = () => ({
+  status: states.map((state) => ({ value: state, label: stateLabels[state] })),
+  priority: priorities.map((priority) => ({ value: priority, label: priorityLabels[priority] })),
+  kind: kinds.map((kind) => ({ value: kind, label: kindLabels[kind] })),
+  difficulty: difficulties.map((difficulty) => ({
+    value: difficulty,
+    label: difficultyLabels[difficulty],
+  })),
+  automation: automationFilters.map((value) => ({
+    value,
+    label: automationFilterLabels[value],
+  })),
+  eligibility: eligibilityFilters.map((value) => ({
+    value,
+    label: eligibilityFilterLabels[value],
+  })),
+});
 const requirementReasonCodes = new Set([
   "missing_description",
   "missing_acceptance_criteria",
@@ -715,6 +733,15 @@ export const ticketFilter = z
   })
   .strict()
   .superRefine(rejectConflicts);
+export const savedViewSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  filters: ticketFilter,
+  pinned: z.boolean().default(false),
+  isDefault: z.boolean().default(false),
+  version: version.default(1),
+});
+export type SavedView = z.output<typeof savedViewSchema>;
 // A ticket list's order. Left unset with `q`, the matches order by relevance, as in search_tickets;
 // otherwise by priority.
 const listSort = ticketFilter.shape.sort.unwrap().optional();
@@ -3553,6 +3580,7 @@ export const operations = {
       .object({
         view: z.enum(["full", "list"]).default("full"),
         workspaceId: z.uuid().optional(),
+        projectId: z.uuid().optional(),
         q: ticketFilter.shape.q,
         sort: listSort,
         order: ticketFilter.shape.order,
@@ -3568,7 +3596,7 @@ export const operations = {
     "GET",
     "/my-work",
     "read",
-    "List open, unarchived tickets assigned to the current identity across every accessible project, optionally within one workspace, with the most recent accessible activity when `activity` is set. `q` and `sort` work as in list_tickets. Use view list to omit descriptions and acceptance criteria.",
+    "List open, unarchived tickets assigned to the current identity across every accessible project, optionally narrowed to one workspace or one accessible project, with the most recent accessible activity when `activity` is set. `q` and `sort` work as in list_tickets. Use view list to omit descriptions and acceptance criteria.",
     { mcp: "core" },
   ),
   list_eligible_tickets: op(
@@ -4013,22 +4041,58 @@ export const operations = {
   ),
   list_views: op(
     projectInput,
-    z.array(z.object({ id: z.uuid(), name: z.string(), filters: ticketFilter })),
+    z.array(savedViewSchema),
     "GET",
     "/projects/{projectId}/views",
     "read",
-    "List your saved project views.",
+    "List your saved project views, pinned first then by name.",
   ),
   save_view: op(
-    projectInput.extend({ ...mutation, name: text.max(80), filters: ticketFilter }).strict(),
-    z.object({ id: z.uuid() }),
+    projectInput
+      .extend({
+        ...mutation,
+        name: text.max(80),
+        filters: ticketFilter,
+        pinned: z.boolean().default(false),
+        isDefault: z.boolean().default(false),
+      })
+      .strict(),
+    savedViewSchema,
     "POST",
     "/projects/{projectId}/views",
     "read",
-    "Save a personal filtered view.",
+    "Save a personal filtered view, optionally pinned or set as your default for this project.",
+  ),
+  update_view: op(
+    projectInput
+      .extend({
+        ...mutation,
+        viewId: z.uuid(),
+        expectedVersion: version,
+        name: text.max(80).optional(),
+        filters: ticketFilter.optional(),
+        pinned: z.boolean().optional(),
+        isDefault: z.boolean().optional(),
+      })
+      .strict()
+      .refine(
+        (value) =>
+          value.name !== undefined ||
+          value.filters !== undefined ||
+          value.pinned !== undefined ||
+          value.isDefault !== undefined,
+        "Provide at least one view field to update",
+      ),
+    savedViewSchema,
+    "PATCH",
+    "/projects/{projectId}/views/{viewId}",
+    "read",
+    "Update your own saved view in place with optimistic concurrency.",
   ),
   delete_view: op(
-    projectInput.extend({ ...mutation, viewId: z.uuid() }).strict(),
+    projectInput
+      .extend({ ...mutation, viewId: z.uuid(), expectedVersion: version.optional() })
+      .strict(),
     okSchema,
     "DELETE",
     "/projects/{projectId}/views/{viewId}",
