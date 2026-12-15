@@ -165,7 +165,7 @@ export const families: readonly Family[] = [
       "apps/server/src/blob-storage.test.ts": 3,
       "apps/server/src/calendar.test.ts": 3,
       "apps/server/src/cli/client.integration.test.ts": 3,
-      "apps/server/src/consumers.test.ts": 3,
+      "apps/server/src/consumers.test.ts": 4,
       "apps/server/src/custom-fields.test.ts": 8,
       "apps/server/src/domain.test.ts": 72,
       "apps/server/src/epics.test.ts": 15,
@@ -201,7 +201,7 @@ export const families: readonly Family[] = [
       "Adapters speak HTTP, SMTP, and OIDC to fakes on loopback, so request framing, headers, redirects, response limits, signatures, and the outbound sender's address checks run as in production, against PostgreSQL-backed services.",
     cases: {
       "apps/server/src/delivery.test.ts": 11,
-      "apps/server/src/http.test.ts": 47,
+      "apps/server/src/http.test.ts": 49,
       "apps/server/src/import-sources.test.ts": 26,
       "apps/server/src/instance.test.ts": 6,
       "apps/server/src/issue-sync.test.ts": 18,

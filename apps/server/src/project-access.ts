@@ -4,7 +4,9 @@ import {
   isSeededRole,
   permissions,
   roles,
+  scopes,
   seededPermissions,
+  type Operation,
   type Permission,
   type Role,
 } from "@kanvil/contracts";
@@ -13,6 +15,22 @@ import { user } from "./auth-schema.ts";
 import type { Actor, Context } from "./domain.ts";
 export const intakeOnly = (actor: Actor) =>
   actor.scopes.length > 0 && actor.scopes.every((scope) => scope === "intake");
+// Beyond creating tickets, an intake credential may attach files to the quarantined tickets it
+// created; `getTicket` hides every other ticket from it.
+const intakeOperations = new Set<Operation>([
+  "create_ticket",
+  "upload_attachment",
+  "list_attachments",
+]);
+const operationalScopes = new Set<(typeof scopes)[number]>(["read", "write", "claim", "admin"]);
+export const hasScope = (actor: Actor, scope: (typeof scopes)[number], operation?: Operation) =>
+  intakeOnly(actor)
+    ? !!operation && intakeOperations.has(operation)
+    : scope === "quarantine"
+      ? actor.scopes.includes("quarantine")
+      : actor.scopes.includes("admin") ||
+        actor.scopes.includes(scope) ||
+        (scope === "read" && actor.scopes.some((value) => operationalScopes.has(value)));
 // Machine actors (API keys and MCP OAuth clients) reach a quarantined project only when they hold
 // the `quarantine` scope, or hold exclusive `intake` scope under its own create/attach limits.
 export const canAccessQuarantined = (actor: Actor) =>
@@ -99,6 +117,29 @@ export async function projectAccess(
     permissions: (await permissionsOf(db, [result.roleId]))(result.roleId),
   };
 }
+// Shared authorization predicate for readable projects; used by project listings and event replay.
+export function accessibleProjectsWhere(
+  actor: Actor,
+  workspaceId?: string,
+  archived: "include" | "exclude" | "only" = "include",
+) {
+  return and(
+    isNull(projects.deletedAt),
+    archived === "include"
+      ? undefined
+      : archived === "only"
+        ? isNotNull(projects.archivedAt)
+        : isNull(projects.archivedAt),
+    workspaceId ? eq(projects.workspaceId, workspaceId) : undefined,
+    !canAccessQuarantined(actor) ? eq(projects.quarantined, false) : undefined,
+    actor.admin ? undefined : isNotNull(projectRoleSQL(actor.id, projects.id)),
+    actor.projectIds
+      ? actor.projectIds.length
+        ? inArray(projects.id, [...actor.projectIds])
+        : sql`false`
+      : undefined,
+  );
+}
 // Deleted projects never appear. Archived ones do unless the caller lists only active work.
 export async function accessibleProjectRows(
   db: Context["db"],
@@ -109,23 +150,6 @@ export async function accessibleProjectRows(
   return db
     .select()
     .from(projects)
-    .where(
-      and(
-        isNull(projects.deletedAt),
-        archived === "include"
-          ? undefined
-          : archived === "only"
-            ? isNotNull(projects.archivedAt)
-            : isNull(projects.archivedAt),
-        workspaceId ? eq(projects.workspaceId, workspaceId) : undefined,
-        !canAccessQuarantined(actor) ? eq(projects.quarantined, false) : undefined,
-        actor.admin ? undefined : isNotNull(projectRoleSQL(actor.id, projects.id)),
-        actor.projectIds
-          ? actor.projectIds.length
-            ? inArray(projects.id, [...actor.projectIds])
-            : sql`false`
-          : undefined,
-      ),
-    )
+    .where(accessibleProjectsWhere(actor, workspaceId, archived))
     .orderBy(projects.position, projects.name);
 }

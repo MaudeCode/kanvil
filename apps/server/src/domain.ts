@@ -2,11 +2,14 @@ import { writeLocalBlob, type BlobWriter } from "./blob-storage.ts";
 import { builtinSearch, type TicketSearchProvider } from "./search.ts";
 import {
   accessibleProjectRows,
+  accessibleProjectsWhere,
   canAccessQuarantined,
+  hasScope,
   intakeOnly,
   projectAccess,
   readsProject,
 } from "./project-access.ts";
+import { formatWakeup } from "./realtime.ts";
 import {
   and,
   arrayContains,
@@ -261,23 +264,7 @@ export const intakeHoldReason = "Untrusted intake: human triage required";
 // Only a trusted writer can clear the hold that intake creation forces.
 export const intakeQuarantined = (ticket: Pick<Ticket, "holdReason">) =>
   ticket.holdReason === intakeHoldReason;
-export { intakeOnly };
-// Beyond creating tickets, an intake credential may attach files to the quarantined tickets it
-// created; `getTicket` hides every other ticket from it.
-const intakeOperations = new Set<Operation>([
-  "create_ticket",
-  "upload_attachment",
-  "list_attachments",
-]);
-const operationalScopes = new Set<(typeof scopes)[number]>(["read", "write", "claim", "admin"]);
-export const hasScope = (actor: Actor, scope: (typeof scopes)[number], operation?: Operation) =>
-  intakeOnly(actor)
-    ? !!operation && intakeOperations.has(operation)
-    : scope === "quarantine"
-      ? actor.scopes.includes("quarantine")
-      : actor.scopes.includes("admin") ||
-        actor.scopes.includes(scope) ||
-        (scope === "read" && actor.scopes.some((value) => operationalScopes.has(value)));
+export { hasScope, intakeOnly };
 function requireScope(actor: Actor, scope: (typeof scopes)[number], operation?: Operation) {
   if (!hasScope(actor, scope, operation))
     fail(403, "insufficient_scope", `This credential requires ${scope} permission`);
@@ -623,7 +610,7 @@ export async function appendEvents(db: Context["db"], pending: NewEvent[]) {
     pending.map((item, index) => ({ ...item, id: first + BigInt(index) })),
     (batch) => db.insert(events).values(batch).returning(),
   );
-  await db.execute(sql`SELECT pg_notify('kanvil_events', ${clock.value.toString()})`);
+  await db.execute(sql`SELECT pg_notify('kanvil_events', ${formatWakeup(clock.value, rows)})`);
   await queueDestinations(db, rows);
   await queueIssueSync(db, rows);
   return rows;
@@ -1366,46 +1353,75 @@ export function createDomain(
   async function accessibleProjects(identity: Actor) {
     return accessibleProjectRows(database.db, identity);
   }
-  async function readEvents(identity: Actor, cursor: bigint, projectId?: string) {
+  async function resolveEventScope(identity: Actor, projectId?: string): Promise<EventScope> {
     if (!hasScope(identity, "read")) fail(403, "insufficient_scope", "Read permission is required");
-    const allowed = await accessibleProjects(identity),
-      named = !projectId
-        ? []
-        : namesRemote(projectId)
-          ? [await projectByRemote(database.db, identity, projectId)]
-          : await database.db
-              .select({ id: projects.id })
-              .from(projects)
-              .where(projectMatch(projectId));
-    const ids = allowed
-      .filter((row) => !projectId || named.some((match) => match.id === row.id))
-      .map((row) => row.id);
-    if (projectId && !ids.length) fail(404, "not_found", "Project was not found");
-    const clock = one(await database.db.select().from(eventClock).where(eq(eventClock.id, 1)));
+    if (projectId) {
+      if (namesRemote(projectId)) {
+        const matched = await projectByRemote(database.db, identity, projectId);
+        return { kind: "project", projectId: matched.id };
+      }
+      const matched = (
+        await database.db
+          .select({ id: projects.id })
+          .from(projects)
+          .where(and(accessibleProjectsWhere(identity), projectMatch(projectId)))
+          .limit(1)
+      )[0];
+      if (!matched) fail(404, "not_found", "Project was not found");
+      return { kind: "project", projectId: matched.id };
+    }
+    const rows = await database.db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(accessibleProjectsWhere(identity))
+      .orderBy(asc(projects.id));
+    return {
+      kind: "all",
+      projectIds: rows.map((row) => row.id),
+      actorId: identity.id,
+      admin: identity.admin,
+      canAccessQuarantined: canAccessQuarantined(identity),
+      restrictedProjectIds: identity.projectIds ? [...identity.projectIds].toSorted() : null,
+    };
+  }
+  async function readEventClock(): Promise<EventClock> {
+    const row = one(await database.db.select().from(eventClock).where(eq(eventClock.id, 1)));
+    return { floor: row.floor, value: row.value };
+  }
+  async function readEventBatch(scope: EventScope, cursor: bigint): Promise<EventBatch> {
+    const clock = await readEventClock();
     if (cursor < clock.floor || cursor > clock.value)
       fail(410, "snapshot_required", "Fetch a fresh snapshot before reconnecting", {
         cursor: clock.value.toString(),
       });
+    // The clock row stays locked until commit, so no committed event can exceed clock.value.
+    if (cursor === clock.value) return { items: [], cursor: clock.value };
+    const ids = scope.kind === "project" ? [scope.projectId] : scope.projectIds;
     // People a deletion or move cut off still receive the event that did it, so their clients drop
     // what they cached. The audience was recorded with the event; instance administrators read all.
-    const farewell = projectId
-      ? undefined
-      : and(
-          inArray(events.type, ["project.deleted", "project.transferred"]),
-          identity.projectIds ? inArray(events.projectId, [...identity.projectIds]) : undefined,
-          !canAccessQuarantined(identity)
-            ? sql`NOT EXISTS (SELECT 1 FROM ${projects} p WHERE p.id = ${events.projectId} AND p.quarantined)`
-            : undefined,
-          identity.admin
-            ? undefined
-            : inArray(
-                events.id,
-                database.db
-                  .select({ id: eventAudiences.eventId })
-                  .from(eventAudiences)
-                  .where(eq(eventAudiences.userId, identity.id)),
-              ),
-        );
+    const farewell =
+      scope.kind === "project"
+        ? undefined
+        : and(
+            inArray(events.type, ["project.deleted", "project.transferred"]),
+            scope.restrictedProjectIds
+              ? scope.restrictedProjectIds.length
+                ? inArray(events.projectId, [...scope.restrictedProjectIds])
+                : sql`false`
+              : undefined,
+            !scope.canAccessQuarantined
+              ? sql`NOT EXISTS (SELECT 1 FROM ${projects} p WHERE p.id = ${events.projectId} AND p.quarantined)`
+              : undefined,
+            scope.admin
+              ? undefined
+              : inArray(
+                  events.id,
+                  database.db
+                    .select({ id: eventAudiences.eventId })
+                    .from(eventAudiences)
+                    .where(eq(eventAudiences.userId, scope.actorId)),
+                ),
+          );
     const rows =
       ids.length || farewell
         ? await database.db
@@ -1413,7 +1429,7 @@ export function createDomain(
             .from(events)
             .where(
               and(
-                or(ids.length ? inArray(events.projectId, ids) : undefined, farewell),
+                or(ids.length ? inArray(events.projectId, [...ids]) : undefined, farewell),
                 gt(events.id, cursor),
               ),
             )
@@ -1422,6 +1438,10 @@ export function createDomain(
         : [];
     const last = rows.at(-1)?.id ?? cursor;
     return { items: rows, cursor: rows.length === 200 || last > clock.value ? last : clock.value };
+  }
+  async function readEvents(identity: Actor, cursor: bigint, projectId?: string) {
+    const scope = await resolveEventScope(identity, projectId);
+    return readEventBatch(scope, cursor);
   }
   async function snapshot(identity: Actor, identifier: string) {
     return database.db.transaction(
@@ -1482,9 +1502,27 @@ export function createDomain(
     readPublic,
     actor: resolveActor,
     accessibleProjects,
+    resolveEventScope,
+    readEventClock,
+    readEventBatch,
     readEvents,
     snapshot,
     database,
   };
 }
+export type EventScope =
+  | { readonly kind: "project"; readonly projectId: string }
+  | {
+      readonly kind: "all";
+      readonly projectIds: readonly string[];
+      readonly actorId: string;
+      readonly admin: boolean;
+      readonly canAccessQuarantined: boolean;
+      readonly restrictedProjectIds: readonly string[] | null;
+    };
+export type EventClock = { readonly floor: bigint; readonly value: bigint };
+export type EventBatch = {
+  readonly items: readonly (typeof events.$inferSelect)[];
+  readonly cursor: bigint;
+};
 export type Domain = ReturnType<typeof createDomain>;

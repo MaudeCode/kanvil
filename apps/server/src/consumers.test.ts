@@ -237,4 +237,113 @@ describe("reference consumers", () => {
     }
     expect(failures).toEqual([]);
   });
+  it("drains >200 ordered events without slow-subscriber blocking and never publishes rolled-back writes", async () => {
+    const { owner, project, key, fetch, client } = await setup();
+    const { domain } = application;
+    const { pool } = fixture.database;
+    const seed = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Rollback target" },
+      owner,
+    );
+    const startCursor = (await domain.snapshot(owner, project.id)).cursor;
+
+    // Open a slow reader that never pulls from its ReadableStream alongside a fast SDK subscriber.
+    const slowController = new AbortController();
+    const slowResponse = await fetch(
+      `${fixture.config.KANVIL_URL}/api/v1/events?projectId=${project.id}&cursor=${startCursor}`,
+      { headers: { Authorization: `Bearer ${key.key}` }, signal: slowController.signal },
+    );
+    expect(slowResponse.status).toBe(200);
+    const slowReader = slowResponse.body!.getReader();
+
+    const fastController = new AbortController();
+    const seenIds: bigint[] = [];
+    const seenTypes: string[] = [];
+    const seenCursors: string[] = [];
+    let connected!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      connected = resolve;
+    });
+    const fastTask = client.subscribe({
+      projectId: project.id,
+      cursor: startCursor,
+      signal: fastController.signal,
+      onCursor: (cursor) => {
+        seenCursors.push(cursor);
+        connected();
+      },
+      onEvent: (event) => {
+        seenIds.push(BigInt(event.id));
+        seenTypes.push(event.type);
+      },
+    });
+    try {
+      await ready;
+      // Force a rollback after appendEvents inside a write transaction: nothing uncommitted may leak.
+      await pool.query(
+        "ALTER TABLE mutation_receipts ADD CONSTRAINT refuse_sse_rollback CHECK (operation <> 'update_ticket') NOT VALID",
+      );
+      try {
+        await expect(
+          domain.execute(
+            "update_ticket",
+            {
+              projectId: project.id,
+              ticketId: seed.id,
+              expectedVersion: seed.version,
+              changes: { title: "Must not publish" },
+              requestId: crypto.randomUUID(),
+            },
+            owner,
+          ),
+        ).rejects.toMatchObject({ cause: { constraint: "refuse_sse_rollback" } });
+      } finally {
+        await pool.query("ALTER TABLE mutation_receipts DROP CONSTRAINT refuse_sse_rollback");
+      }
+
+      // Create 70 tickets and run two 70-ticket bulk updates -> 210 committed events (>200 page boundary).
+      const batchTickets: { id: string; version: number }[] = [];
+      for (let i = 0; i < 70; i++) {
+        const created = await domain.execute(
+          "create_ticket",
+          { projectId: project.id, title: `Burst ${i}` },
+          owner,
+        );
+        batchTickets.push({ id: created.id, version: created.version });
+      }
+      await domain.execute(
+        "bulk_update_tickets",
+        {
+          projectId: project.id,
+          tickets: batchTickets.map((t) => ({ ticketId: t.id, expectedVersion: t.version })),
+          changes: { priority: "high" },
+        },
+        owner,
+      );
+      await domain.execute(
+        "bulk_update_tickets",
+        {
+          projectId: project.id,
+          tickets: batchTickets.map((t) => ({ ticketId: t.id, expectedVersion: t.version + 1 })),
+          changes: { priority: "low" },
+        },
+        owner,
+      );
+
+      // Fast subscriber must drain all 210 ordered events while slowReader remains unconsumed.
+      await expect.poll(() => seenIds.length, { timeout: 10_000 }).toBe(210);
+      for (let i = 1; i < seenIds.length; i++) {
+        expect(seenIds[i]!).toBeGreaterThan(seenIds[i - 1]!);
+      }
+      expect(seenTypes.filter((type) => type === "ticket.created")).toHaveLength(70);
+      expect(seenTypes.filter((type) => type === "ticket.updated")).toHaveLength(140);
+      expect(BigInt(seenCursors.at(-1) ?? "0")).toBe(seenIds.at(-1)!);
+    } finally {
+      slowController.abort();
+      await slowReader.cancel().catch(() => {});
+      fastController.abort();
+      await fastTask;
+    }
+  });
 });
