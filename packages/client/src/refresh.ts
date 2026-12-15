@@ -20,17 +20,16 @@ type Change = Pick<ChangeEvent, "type" | "data" | "projectId" | "ticketId"> & { 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const collections = new Set(["list_tickets", "list_my_work", "list_epic_tickets"]);
-const readinessFields = new Set([
-  "status",
-  "stateId",
+const dependencyReadinessFields = new Set(["status", "stateId", "parentId"]);
+const eligibilityFilterFields = new Set([
+  ...dependencyReadinessFields,
   "archived",
   "automationReady",
   "holdReason",
   "description",
   "acceptanceCriteria",
-  "parentId",
+  "difficulty",
 ]);
-const filterOnlyReadinessFields = new Set([...readinessFields, "difficulty"]);
 const ticketOwnedReasonCodes = new Set([
   "not_open",
   "not_enabled",
@@ -100,13 +99,10 @@ function needsPage(
     if (input.epicId && fields.has("epicId")) return true;
     if (
       (input.eligibility || input.eligibilityNot) &&
-      [...fields].some((field) => filterOnlyReadinessFields.has(field))
+      [...fields].some((field) => eligibilityFilterFields.has(field))
     )
       return true;
-    if (
-      input.view === "list" &&
-      [...fields].some((field) => (saved ? readinessFields : filterOnlyReadinessFields).has(field))
-    )
+    if (input.view === "list" && [...fields].some((field) => dependencyReadinessFields.has(field)))
       return true;
     // dueWhere restricts relative windows to open tickets. Scheduled and undated
     // filters depend only on the presence of a date.

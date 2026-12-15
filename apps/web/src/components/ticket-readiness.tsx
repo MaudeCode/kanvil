@@ -48,14 +48,14 @@ export function TicketReadinessSummary({
   ticket,
   eligibilityFiltered = false,
 }: {
-  ticket: Pick<TicketListRow, "status" | "archived" | "readiness">;
+  ticket: Pick<TicketListRow, "status" | "archived" | "automationReady" | "readiness">;
   eligibilityFiltered?: boolean;
 }) {
   if (!ticket.readiness) return null;
   const closed = closedStates.some((state) => state === ticket.status);
   const items = readinessRowItems(ticket.readiness, {
     archived: ticket.archived,
-    includeRoutine: !closed || eligibilityFiltered,
+    includeRoutine: (!closed && ticket.automationReady) || eligibilityFiltered,
   });
   if (!items.length) return null;
   const [blockedPrefix, blockedSuffix] = splitTemplate(

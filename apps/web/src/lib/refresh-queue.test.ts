@@ -839,13 +839,35 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
     expect(listReads).toBe(0);
     expect(cache.getQueryData(listKey)).toMatchObject({ items: [{ readiness }] });
 
-    // Hold, status, cross-project dependency status, and claim events trigger refreshes.
+    // Local hold edit patches unfiltered list readiness in place while reloading eligibility filters.
     await cachedAction(api, cache, "update_ticket").onSuccess(
       { ...enabledTicket, holdReason: "Wait", version: 3 },
       { ...edit, expectedVersion: 2, changes: { holdReason: "Wait" } },
     );
-    expect(listReads).toBe(1);
+    expect(listReads).toBe(0);
     expect(filteredReads).toBe(1);
+    expect(cache.getQueryData(listKey)).toMatchObject({
+      items: [
+        {
+          readiness: {
+            ready: false,
+            reasons: expect.arrayContaining([{ code: "hold", message: "Wait" }]),
+          },
+        },
+      ],
+    });
+
+    // Remote hold event refreshes lists containing the ticket without reloading empty state sections.
+    await refreshCache(cache, [
+      {
+        type: "ticket.updated",
+        projectId: ticket.projectId,
+        ticketId: ticket.id,
+        data: { version: 4, changedFields: ["holdReason"] },
+      },
+    ]);
+    expect(listReads).toBe(1);
+    expect(filteredReads).toBe(2);
 
     await refreshCache(cache, [
       {
@@ -856,7 +878,7 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
       },
     ]);
     expect(listReads).toBe(2);
-    expect(filteredReads).toBe(2);
+    expect(filteredReads).toBe(3);
 
     // Reopening a previously completed cross-project blocker refreshes unfiltered rows and detail
     // even when cached readiness omitted the completed blocker; non-status edits stay ignored.
@@ -899,7 +921,7 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
       },
     ]);
     expect(listReads).toBe(3);
-    expect(filteredReads).toBe(3);
+    expect(filteredReads).toBe(4);
     expect(detailReads).toBe(1);
 
     await refreshCache(cache, [
@@ -911,7 +933,7 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
       },
     ]);
     expect(listReads).toBe(4);
-    expect(filteredReads).toBe(4);
+    expect(filteredReads).toBe(5);
 
     expect(
       nextClaimExpiry([

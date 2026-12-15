@@ -2483,7 +2483,7 @@ export function TicketRow({
   const readinessItems = ticket.readiness
     ? readinessRowItems(ticket.readiness, {
         archived: ticket.archived ?? false,
-        includeRoutine: !closed || eligibilityFiltered,
+        includeRoutine: (!closed && Boolean(ticket.automationReady)) || eligibilityFiltered,
       })
     : [];
   const readinessText = readinessItems.length ? formatReadinessSummary(readinessItems) : "";
