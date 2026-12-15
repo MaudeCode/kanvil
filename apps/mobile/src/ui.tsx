@@ -101,11 +101,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useConnection, useAllProjects, useNow, LiveStatus } from "./data.tsx";
 import { AfterSheet } from "./navigation.ts";
 import {
+  closedStates,
   errorMessage,
+  formatReadinessSummary,
   ApiError,
   mentionScheme,
   isPresetColor,
   projectIconColors,
+  readinessRowItems,
+  type Readiness,
   type Ticket,
   type CustomField,
   type CustomFieldValue,
@@ -2450,15 +2454,18 @@ export function TicketRow({
   active = false,
   selecting = false,
   showProject = false,
+  eligibilityFiltered = false,
   density = "compact",
 }: {
-  ticket: Pick<Ticket, "id" | "projectId" | "key" | "title" | "status"> & Partial<Ticket>;
+  ticket: Pick<Ticket, "id" | "projectId" | "key" | "title" | "status"> &
+    Partial<Ticket> & { readiness?: Readiness | undefined };
   onPress: () => void;
   onLongPress?: (() => void) | undefined;
   selected?: boolean | undefined;
   active?: boolean;
   selecting?: boolean;
   showProject?: boolean;
+  eligibilityFiltered?: boolean;
   density?: "standard" | "compact" | "schedule";
 }) {
   const schedule = density === "schedule";
@@ -2472,6 +2479,19 @@ export function TicketRow({
     !!ticket.dueAt &&
     new Date(ticket.dueAt).getTime() < now &&
     !["done", "cancelled"].includes(ticket.status);
+  const closed = closedStates.some((state) => state === ticket.status);
+  const readinessItems = ticket.readiness
+    ? readinessRowItems(ticket.readiness, {
+        archived: ticket.archived ?? false,
+        includeRoutine: !closed || eligibilityFiltered,
+      })
+    : [];
+  const readinessText = readinessItems.length ? formatReadinessSummary(readinessItems) : "";
+  const readinessTone = readinessItems.some((item) => item.kind === "recovery")
+    ? color.danger
+    : readinessItems.some((item) => item.kind === "ready")
+      ? color.accent
+      : color.muted;
   const catalog = useTicketCatalog(ticket.projectId, ticket.stateId, ticket.assigneeId);
   const spoken = formatList([
     ticket.key,
@@ -2509,6 +2529,7 @@ export function TicketRow({
         ]
       : []),
     ...(ticket.startAt || ticket.dueAt ? [ticketScheduleText(ticket)] : []),
+    ...(readinessText ? [readinessText] : []),
   ]);
   return (
     <Row
@@ -2551,86 +2572,93 @@ export function TicketRow({
         )
       }
       metadata={
-        <TicketTags
-          projectId={ticket.projectId}
-          tags={ticket.labels ?? []}
-          scopes={density === "standard" ? (ticket.scopes ?? []) : []}
-          preview={density !== "standard"}
-          prefix={
-            <>
-              {project && (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <ProjectIcon project={project} size={14} />
-                  <Body muted small>
-                    {project.name}
-                  </Body>
-                </View>
-              )}
-              <Text style={{ color: color.muted, fontSize: 13, fontVariant: ["tabular-nums"] }}>
-                {ticket.key}
-              </Text>
-              {ticket.priority !== undefined && ticket.priority !== "none" && (
-                <PropertyValue
-                  projectId={ticket.projectId}
-                  property="priority"
-                  value={ticket.priority}
-                  // What needs attention first says so in words; the rest stay a glyph.
-                  {...(ticket.priority === "urgent" || ticket.priority === "high"
-                    ? { pill: true }
-                    : { iconOnly: true })}
-                />
-              )}
-              {!schedule && ticket.kind !== undefined && (
-                <PropertyValue
-                  projectId={ticket.projectId}
-                  property="kind"
-                  value={ticket.kind}
-                  iconOnly
-                />
-              )}
-              {density === "standard" && ticket.difficulty && (
-                <PropertyValue
-                  projectId={ticket.projectId}
-                  property="difficulty"
-                  value={ticket.difficulty}
-                  iconOnly
-                />
-              )}
-              {!schedule && (ticket.dueAt || ticket.startAt) && (
-                <Text
-                  accessibilityLabel={
-                    ticket.dueAt
-                      ? t("native.ticket.due", { date: formatDate(ticket.dueAt) })
-                      : t("native.ticket.starts", { date: formatDate(ticket.startAt ?? "") })
-                  }
-                  style={{
-                    color: overdue ? color.foreground : color.muted,
-                    fontSize: 13,
-                    lineHeight: 18,
-                    ...(overdue
-                      ? {
-                          backgroundColor: tintedSurface(
-                            color.surface,
-                            color.foreground,
-                            color.danger,
-                          ),
-                          paddingHorizontal: 7,
-                          paddingVertical: 2,
-                          borderRadius: 5,
-                          overflow: "hidden",
-                        }
-                      : {}),
-                  }}
-                >
-                  {formatDate(ticket.dueAt ?? ticket.startAt ?? "", {
-                    month: "short",
-                    day: "numeric",
-                  })}
+        <View style={{ gap: 4 }}>
+          <TicketTags
+            projectId={ticket.projectId}
+            tags={ticket.labels ?? []}
+            scopes={density === "standard" ? (ticket.scopes ?? []) : []}
+            preview={density !== "standard"}
+            prefix={
+              <>
+                {project && (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    <ProjectIcon project={project} size={14} />
+                    <Body muted small>
+                      {project.name}
+                    </Body>
+                  </View>
+                )}
+                <Text style={{ color: color.muted, fontSize: 13, fontVariant: ["tabular-nums"] }}>
+                  {ticket.key}
                 </Text>
-              )}
-            </>
-          }
-        />
+                {ticket.priority !== undefined && ticket.priority !== "none" && (
+                  <PropertyValue
+                    projectId={ticket.projectId}
+                    property="priority"
+                    value={ticket.priority}
+                    // What needs attention first says so in words; the rest stay a glyph.
+                    {...(ticket.priority === "urgent" || ticket.priority === "high"
+                      ? { pill: true }
+                      : { iconOnly: true })}
+                  />
+                )}
+                {!schedule && ticket.kind !== undefined && (
+                  <PropertyValue
+                    projectId={ticket.projectId}
+                    property="kind"
+                    value={ticket.kind}
+                    iconOnly
+                  />
+                )}
+                {density === "standard" && ticket.difficulty && (
+                  <PropertyValue
+                    projectId={ticket.projectId}
+                    property="difficulty"
+                    value={ticket.difficulty}
+                    iconOnly
+                  />
+                )}
+                {!schedule && (ticket.dueAt || ticket.startAt) && (
+                  <Text
+                    accessibilityLabel={
+                      ticket.dueAt
+                        ? t("native.ticket.due", { date: formatDate(ticket.dueAt) })
+                        : t("native.ticket.starts", { date: formatDate(ticket.startAt ?? "") })
+                    }
+                    style={{
+                      color: overdue ? color.foreground : color.muted,
+                      fontSize: 13,
+                      lineHeight: 18,
+                      ...(overdue
+                        ? {
+                            backgroundColor: tintedSurface(
+                              color.surface,
+                              color.foreground,
+                              color.danger,
+                            ),
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 5,
+                            overflow: "hidden",
+                          }
+                        : {}),
+                    }}
+                  >
+                    {formatDate(ticket.dueAt ?? ticket.startAt ?? "", {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </Text>
+                )}
+              </>
+            }
+          />
+          {!schedule && readinessText !== "" && (
+            <Text style={{ color: readinessTone, fontSize: 12, lineHeight: 16 }} numberOfLines={2}>
+              {readinessText}
+            </Text>
+          )}
+        </View>
       }
       onPress={onPress}
       onLongPress={onLongPress}

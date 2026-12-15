@@ -1,6 +1,6 @@
 import { type Locator } from "@playwright/test";
 import { expect, test } from "./test.ts";
-import { signIn } from "./auth.ts";
+import { signIn, useEmailLogin } from "./auth.ts";
 import {
   choose,
   expectTicketCount,
@@ -304,6 +304,179 @@ test("the agent readiness filter keeps the tickets only people can do through a 
   await expectTicketCount(page, 2);
   await chooseTicketView(page, "Needs a person");
   await onlyPersonTicket();
+});
+
+test("the eligibility filter, saved views, row reasons, dependency links, restricted redaction, and expiry refresh work end to end", async ({
+  page,
+  browser,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "ELIGUX", name: "Claim eligibility" },
+    })
+  ).json();
+  const restricted = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "SECRETD", name: "Private dependency" },
+    })
+  ).json();
+  const secretBlocker = await (
+    await page.request.post(`/api/v1/projects/${restricted.id}/tickets`, {
+      data: { title: "Top secret blocker title" },
+    })
+  ).json();
+  const create = async (title: string, fields: Record<string, unknown> = {}) => {
+    const response = await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: {
+        title,
+        description: "Clear requirements.",
+        acceptanceCriteria: "Verified by tests.",
+        difficulty: "med",
+        automationReady: true,
+        ...fields,
+      },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  await create("Ready work");
+  const prerequisite = await create("Prerequisite work", { automationReady: false });
+  await create("Blocked work", { blockedBy: [prerequisite.id] });
+  await create("Missing requirements work", { difficulty: null });
+  await create("Held work", { holdReason: "Waiting on design" });
+  const expiring = await create("Expiring claim work");
+  const expiringClaim = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets/${expiring.id}/claim`, {
+      data: { workerId: "worker-expiring", leaseSeconds: 60 },
+    })
+  ).json();
+  await create("Restricted blocked work", { blockedBy: [secretBlocker.id] });
+
+  const detailFetches: string[] = [];
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (
+      request.method() === "GET" &&
+      pathname.startsWith(`/api/v1/projects/${project.id}/tickets/`) &&
+      pathname !== `/api/v1/projects/${project.id}/tickets`
+    )
+      detailFetches.push(pathname);
+  });
+
+  await page.goto(`/projects/${project.id}`);
+  await expectTicketCount(page, 7);
+  expect(detailFetches).toEqual([]);
+
+  const row = (title: string) =>
+    ticketRows(page).filter({ has: page.getByRole("link", { name: title, exact: true }) });
+  await expect(row("Ready work")).toContainText("Ready to claim");
+  await expect(row("Missing requirements work")).toContainText("Missing difficulty");
+  await expect(row("Held work")).toContainText("Held: Waiting on design");
+  await expect(row("Expiring claim work")).toContainText("Claimed by worker-expiring");
+  await expect(row("Blocked work")).toContainText(`Blocked by ${prerequisite.key}`);
+
+  // Clicking the accessible dependency link opens the preview sheet without leaving the list.
+  await row("Blocked work").getByRole("link", { name: prerequisite.key, exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: prerequisite.title });
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText("Agent work has not been enabled");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+
+  // Filter by Eligibility = Dependency blocked, persist through reload and saved view.
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  const eligibility = page.getByRole("combobox", { name: "Eligibility", exact: true });
+  await expect(eligibility).toBeVisible();
+  await eligibility.click();
+  await page.getByRole("option", { name: "Dependency blocked", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(ticketRows(page)).toHaveCount(2);
+  expect(new URL(page.url()).searchParams.get("eligibility")).toContain("blocked");
+  await openSaveView(page);
+  await page.getByLabel("View name", { exact: true }).fill("Blocked queue");
+  await page.getByRole("button", { name: "Save view", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expectTicketCount(page, 7);
+  await chooseTicketView(page, "Blocked queue");
+  await expect(ticketRows(page)).toHaveCount(2);
+
+  // Combine independent Agent readiness = Needs a person with Eligibility = Held.
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expectTicketCount(page, 7);
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("combobox", { name: "Agent readiness", exact: true }).click();
+  await page.getByRole("option", { name: "Needs a person", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("combobox", { name: "Eligibility", exact: true }).click();
+  await page.getByRole("option", { name: "Held", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(ticketRows(page)).toHaveCount(1);
+  await expect(ticketRows(page).first()).toContainText("Held work");
+
+  // Clear filters, expire the claim shortly in the future, and verify live expiry refresh + recovery wording.
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expectTicketCount(page, 7);
+  expect(
+    (
+      await page.request.post("/_fixtures/expire-claim", {
+        data: { claimId: expiringClaim.id, offsetMs: 400 },
+      })
+    ).ok(),
+  ).toBe(true);
+  // Reload once so the client sees the shortened expiresAt, then wait for automatic expiry refresh.
+  await page.reload();
+  await expect(row("Expiring claim work")).toContainText("Expired claim — recovery required");
+
+  // Completing the prerequisite live-refreshes Blocked work to Ready to claim.
+  expect(
+    (
+      await page.request.patch(`/api/v1/projects/${project.id}/tickets/${prerequisite.id}`, {
+        data: { expectedVersion: prerequisite.version, changes: { status: "done" } },
+      })
+    ).ok(),
+  ).toBe(true);
+  await expect(row("Blocked work")).toContainText("Ready to claim");
+
+  // Isolated reader without access to SECRETD sees restricted dependency wording and zero leaked data.
+  const email = `elig-reader-${crypto.randomUUID().slice(0, 8)}@example.test`;
+  const password = "Reader fixture password 42!";
+  expect(
+    (
+      await page.request.post("/api/auth/admin/create-user", {
+        headers: { Origin: new URL(page.url()).origin },
+        data: { name: "Elig Reader", email, password, role: "user" },
+      })
+    ).ok(),
+  ).toBe(true);
+  expect(
+    (
+      await page.request.post(`/api/v1/projects/${project.id}/members`, {
+        data: { email, role: "reader" },
+      })
+    ).ok(),
+  ).toBe(true);
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const reader = await context.newPage();
+    await reader.goto("/login");
+    await useEmailLogin(reader);
+    await reader.getByLabel("Email", { exact: true }).fill(email);
+    await reader.getByLabel("Password", { exact: true }).fill(password);
+    await reader.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(reader.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+    await reader.goto(`/projects/${project.id}`);
+    const restrictedRow = ticketRows(reader).filter({ hasText: "Restricted blocked work" });
+    await expect(restrictedRow).toContainText("Blocked by a restricted dependency");
+    await expect(restrictedRow).not.toContainText(secretBlocker.key);
+    await expect(restrictedRow).not.toContainText("Top secret blocker title");
+    await expect(restrictedRow.getByRole("link")).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
 });
 
 test("list properties persist and labels filter and sort the entire project", async ({ page }) => {

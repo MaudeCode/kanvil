@@ -399,23 +399,48 @@ const readinessCodes = [
 ] as const;
 // A readiness reason in the interface language; codes without wording keep the server's message.
 export function readinessReasonText(
-  reason: { code: string; message: string; ticketKey?: string | undefined },
+  reason: {
+    code: string;
+    message: string;
+    ticketKey?: string | undefined;
+    restricted?: boolean | undefined;
+    workerId?: string | undefined;
+  },
   worker?: string,
 ) {
   const code = readinessCodes.find((known) => known === reason.code);
   if (code) return t(`common.readinessReason.${code}`);
-  if (reason.code === "claimed" && worker) return t("common.readinessReason.claimed", { worker });
-  if (reason.code === "dependency" && reason.ticketKey)
-    return t("common.readinessReason.dependency", { key: reason.ticketKey });
+  const owner = worker ?? reason.workerId;
+  if (reason.code === "claimed" && owner)
+    return t("common.readinessReason.claimed", { worker: owner });
+  if (reason.code === "dependency")
+    return reason.restricted || !reason.ticketKey
+      ? t("common.readinessReason.restrictedDependency")
+      : t("common.readinessReason.dependency", { key: reason.ticketKey });
   return reason.message;
 }
-const reason = z.object({
+export const readinessReasonSchema = z.object({
   code: z.string(),
   message: z.string(),
   ticketId: z.uuid().optional(),
   // The related ticket's key, so clients can word the reason themselves.
   ticketKey: z.string().optional(),
+  // The related ticket's project when the caller can read it; omitted when restricted.
+  ticketProjectId: z.uuid().optional(),
+  // True when the related ticket belongs to a project the caller cannot read.
+  restricted: z.boolean().optional(),
+  // The worker holding an active or expired claim.
+  workerId: z.string().optional(),
+  // When an active claim expires, so clients can refresh when ownership lapses.
+  expiresAt: timestamp.optional(),
 });
+export type ReadinessReason = z.output<typeof readinessReasonSchema>;
+export const readinessSchema = z.object({
+  ready: z.boolean(),
+  reasons: z.array(readinessReasonSchema),
+});
+export type Readiness = z.output<typeof readinessSchema>;
+const reason = readinessReasonSchema;
 const projectRef = z.object({ id: z.uuid(), key: z.string(), name: z.string() });
 // Filterable ticket fields. Each takes one value or a list (any of them), and its `Not` twin
 // excludes values; the filters combine with AND. A legacy single value parses to a one-item list,
@@ -427,6 +452,7 @@ export const filterFieldNames = [
   "kind",
   "difficulty",
   "automation",
+  "eligibility",
   "label",
   "assigneeId",
   "customField",
@@ -437,12 +463,152 @@ export const automationFilters = ["ready", "manual"] as const;
 export const automationFilterLabels = labelTable(automationFilters, (value) =>
   t(`common.automationFilter.${value}`),
 );
+// Authoritative claim eligibility buckets derived from server readiness.
+export const eligibilityFilters = [
+  "ready",
+  "blocked",
+  "missing_requirements",
+  "held",
+  "claimed",
+  "expired_claim",
+] as const;
+export type EligibilityFilter = (typeof eligibilityFilters)[number];
+export const eligibilityFilterLabels = labelTable(eligibilityFilters, (value) =>
+  t(`common.eligibilityFilter.${value}`),
+);
+const requirementReasonCodes = new Set([
+  "missing_description",
+  "missing_acceptance_criteria",
+  "missing_difficulty",
+]);
+// Eligibility filter buckets matching an authoritative server readiness object.
+export function eligibilityCategories(readiness: Readiness): EligibilityFilter[] {
+  if (readiness.ready) return ["ready"];
+  const found: EligibilityFilter[] = [];
+  if (readiness.reasons.some((item) => item.code === "dependency")) found.push("blocked");
+  if (readiness.reasons.some((item) => requirementReasonCodes.has(item.code)))
+    found.push("missing_requirements");
+  if (readiness.reasons.some((item) => item.code === "hold")) found.push("held");
+  if (readiness.reasons.some((item) => item.code === "claimed")) found.push("claimed");
+  if (readiness.reasons.some((item) => item.code === "claim_recovery_required"))
+    found.push("expired_claim");
+  return found;
+}
+export type ReadinessDependencyLink = {
+  ticketId: string;
+  ticketKey: string;
+  ticketProjectId: string;
+};
+export type ReadinessSummaryItem =
+  | { kind: "ready"; text: string }
+  | { kind: "recovery"; text: string; detail: string }
+  | { kind: "claimed"; text: string }
+  | { kind: "hold"; text: string; reason: string }
+  | { kind: "dependencies"; links: ReadinessDependencyLink[]; restrictedCount: number }
+  | { kind: "missing"; text: string }
+  | { kind: "other"; code: string; text: string };
+// Concise, prioritized row reasons derived from authoritative server readiness.
+export function readinessRowItems(
+  readiness: Readiness,
+  options: { archived?: boolean; includeRoutine?: boolean } = {},
+): ReadinessSummaryItem[] {
+  if (readiness.ready) return [{ kind: "ready", text: t("common.eligibilitySummary.ready") }];
+  const { archived = false, includeRoutine = true } = options;
+  const items: ReadinessSummaryItem[] = [];
+  const recovery = readiness.reasons.find((item) => item.code === "claim_recovery_required");
+  if (recovery)
+    items.push({
+      kind: "recovery",
+      text: t("common.eligibilitySummary.recoveryRequired"),
+      detail: readinessReasonText(recovery),
+    });
+  const claimed = readiness.reasons.find((item) => item.code === "claimed");
+  if (claimed) items.push({ kind: "claimed", text: readinessReasonText(claimed) });
+  const hold = readiness.reasons.find((item) => item.code === "hold");
+  if (hold)
+    items.push({
+      kind: "hold",
+      text: t("common.eligibilitySummary.held", { reason: hold.message }),
+      reason: hold.message,
+    });
+  const links: ReadinessDependencyLink[] = [];
+  let restrictedCount = 0;
+  for (const item of readiness.reasons) {
+    if (item.code !== "dependency") continue;
+    if (!item.restricted && item.ticketId && item.ticketKey && item.ticketProjectId)
+      links.push({
+        ticketId: item.ticketId,
+        ticketKey: item.ticketKey,
+        ticketProjectId: item.ticketProjectId,
+      });
+    else restrictedCount++;
+  }
+  if (links.length || restrictedCount) items.push({ kind: "dependencies", links, restrictedCount });
+  if (includeRoutine) {
+    const missing: string[] = [];
+    if (readiness.reasons.some((item) => item.code === "missing_description"))
+      missing.push(t("common.eligibilitySummary.missingField.description"));
+    if (readiness.reasons.some((item) => item.code === "missing_acceptance_criteria"))
+      missing.push(t("common.eligibilitySummary.missingField.acceptanceCriteria"));
+    if (readiness.reasons.some((item) => item.code === "missing_difficulty"))
+      missing.push(t("common.eligibilitySummary.missingField.difficulty"));
+    if (missing.length)
+      items.push({
+        kind: "missing",
+        text: t("common.eligibilitySummary.missing", { fields: formatList(missing) }),
+      });
+    if (readiness.reasons.some((item) => item.code === "duplicate"))
+      items.push({
+        kind: "other",
+        code: "duplicate",
+        text: t("common.eligibilitySummary.duplicate"),
+      });
+    if (readiness.reasons.some((item) => item.code === "not_enabled"))
+      items.push({
+        kind: "other",
+        code: "not_enabled",
+        text: t("common.eligibilitySummary.notEnabled"),
+      });
+    if (readiness.reasons.some((item) => item.code === "not_open"))
+      items.push({
+        kind: "other",
+        code: "not_open",
+        text: archived
+          ? t("common.eligibilitySummary.archived")
+          : t("common.eligibilitySummary.notTodo"),
+      });
+    if (readiness.reasons.some((item) => item.code === "project_archived"))
+      items.push({
+        kind: "other",
+        code: "project_archived",
+        text: t("common.eligibilitySummary.projectArchived"),
+      });
+  }
+  return items;
+}
+export function formatReadinessDependencyText(
+  item: Extract<ReadinessSummaryItem, { kind: "dependencies" }>,
+): string {
+  const parts = [
+    ...item.links.map((link) => link.ticketKey),
+    ...(item.restrictedCount
+      ? [t("common.eligibilitySummary.restrictedDependency", { count: item.restrictedCount })]
+      : []),
+  ];
+  return t("common.eligibilitySummary.blockedBy", { dependencies: formatList(parts) });
+}
+export function formatReadinessSummary(items: readonly ReadinessSummaryItem[]): string {
+  return items
+    .map((item) => (item.kind === "dependencies" ? formatReadinessDependencyText(item) : item.text))
+    .join(" · ");
+}
 export const filterFields = {
   status: z.enum(states),
   priority: z.enum(priorities),
   kind: z.enum(kinds),
   difficulty: z.enum(difficulties),
   automation: z.enum(automationFilters),
+  eligibility: z.enum(eligibilityFilters),
   label: z.string().max(40),
   // A user id, or "none" for unassigned tickets.
   assigneeId: z.union([id, z.literal("none")]),
@@ -471,6 +637,8 @@ const filterShape = {
   difficultyNot: filterValues(filterFields.difficulty),
   automation: filterValues(filterFields.automation),
   automationNot: filterValues(filterFields.automation),
+  eligibility: filterValues(filterFields.eligibility),
+  eligibilityNot: filterValues(filterFields.eligibility),
   label: filterValues(filterFields.label),
   labelNot: filterValues(filterFields.label),
   assigneeId: filterValues(filterFields.assigneeId),
@@ -797,10 +965,15 @@ export const ticketSchema = z.object({
 });
 export type Ticket = z.output<typeof ticketSchema>;
 // Editable collections need all public ticket fields except the two long Markdown bodies.
-export const ticketListRowSchema = ticketSchema.omit({
-  description: true,
-  acceptanceCriteria: true,
-});
+export const ticketListRowSchema = ticketSchema
+  .omit({
+    description: true,
+    acceptanceCriteria: true,
+  })
+  .extend({
+    // Authoritative server eligibility on project list rows (`list_tickets` with `view: "list"`).
+    readiness: readinessSchema.optional(),
+  });
 export type TicketListRow = z.output<typeof ticketListRowSchema>;
 // The compact row `view: "summary"` returns from ticket lists and searches: enough to triage a
 // result without its description and acceptance criteria.
@@ -863,10 +1036,6 @@ export const snapshotSchema = z.object({
   cursor: z.string().regex(/^\d+$/),
 });
 export const checkpointSchema = z.object({ cursor: z.string().regex(/^\d+$/) });
-export const readinessSchema = z.object({
-  ready: z.boolean(),
-  reasons: z.array(reason),
-});
 export const claimSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
@@ -2913,7 +3082,7 @@ export const operations = {
     "GET",
     "/projects/{projectId}/tickets",
     "read",
-    'Search tickets with server-side filters, stable ordering, and pagination. `ticketId` restricts results to an exact UUID. Each property filter takes one value or a repeated list (any of them); its `Not` twin excludes values. `q` keeps only tickets whose key, title, description, acceptance criteria, labels, or scopes contain its text as written, or whose key or ID it names exactly; double-quoted segments are exact phrases that must each appear on word boundaries, so `"IME"` does not match `time` while unquoted `IME` does. With `q` and no `sort`, results order by relevance as in search_tickets; otherwise by `sort` (default `priority`). Use `view: "list"` for editable rows without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
+    'Search tickets with server-side filters, stable ordering, and pagination. `ticketId` restricts results to an exact UUID. Each property filter takes one value or a repeated list (any of them); its `Not` twin excludes values. `eligibility` filters by authoritative server readiness (`ready`, `blocked`, `missing_requirements`, `held`, `claimed`, `expired_claim`) independently of `automation`. `q` keeps only tickets whose key, title, description, acceptance criteria, labels, or scopes contain its text as written, or whose key or ID it names exactly; double-quoted segments are exact phrases that must each appear on word boundaries, so `"IME"` does not match `time` while unquoted `IME` does. With `q` and no `sort`, results order by relevance as in search_tickets; otherwise by `sort` (default `priority`). Use `view: "list"` for editable rows with server readiness and without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
   ),
   list_ticket_labels: op(
     projectInput.extend({ archived: ticketFilter.shape.archived }),

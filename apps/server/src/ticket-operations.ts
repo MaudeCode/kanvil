@@ -89,6 +89,7 @@ import {
   continuationWindow,
   defaultOrder,
   difficulties,
+  filterFields,
   operations,
   eventLabels,
   formatEvent,
@@ -98,6 +99,7 @@ import {
   ticketPredicates,
   ticketSummarySchema,
   type CustomFieldValue,
+  type EligibilityFilter,
   type TicketPredicate,
   type ParsedInput,
   type Output,
@@ -134,10 +136,34 @@ function assertSchedule(startAt: Date | null, dueAt: Date | null, key?: string) 
   fail(400, "validation_error", message, [{ path: "startAt", message }]);
 }
 
-async function readinessMany(ctx: Context, selected: (typeof tickets.$inferSelect)[]) {
+type ReadinessInput = Pick<
+  typeof tickets.$inferSelect,
+  "id" | "status" | "archived" | "automationReady" | "holdReason" | "difficulty"
+> &
+  Partial<Pick<typeof tickets.$inferSelect, "description" | "acceptanceCriteria">>;
+
+async function readinessMany(ctx: Context, selected: readonly ReadinessInput[], asOf?: Date) {
   const ids = selected.map((ticket) => ticket.id);
   const result = new Map<string, Output<"get_ticket">["readiness"]>();
   if (!ids.length) return result;
+  const at = asOf ?? (ctx.collection?.asOf ? new Date(ctx.collection.asOf) : ctx.now());
+  const needsPresence = selected.some(
+    (ticket) => ticket.description === undefined || ticket.acceptanceCriteria === undefined,
+  );
+  const presence = needsPresence
+    ? new Map(
+        (
+          await ctx.db
+            .select({
+              id: tickets.id,
+              hasDescription: sql<boolean>`${tickets.description} ~ '\\S'`,
+              hasAcceptanceCriteria: sql<boolean>`${tickets.acceptanceCriteria} ~ '\\S'`,
+            })
+            .from(tickets)
+            .where(inArray(tickets.id, ids))
+        ).map((row) => [row.id, row]),
+      )
+    : undefined;
   const blockers = await ctx.db
     .select({ targetId: relations.targetId, ticket: tickets })
     .from(relations)
@@ -149,8 +175,24 @@ async function readinessMany(ctx: Context, selected: (typeof tickets.$inferSelec
     .select({ sourceId: relations.sourceId })
     .from(relations)
     .where(and(inArray(relations.sourceId, ids), eq(relations.type, "duplicate")));
+  const here = project(ctx).id;
+  const elsewhere = blockers.some(
+    (row) => !complete(row.ticket.status) && row.ticket.projectId !== here,
+  );
+  const readable = new Set([
+    here,
+    ...(elsewhere ? await accessibleProjectRows(ctx.db, ctx.actor) : []).map((row) => row.id),
+  ]);
   for (const ticket of selected) {
     const reasons: Output<"get_ticket">["readiness"]["reasons"] = [];
+    const hasDescription =
+      ticket.description !== undefined
+        ? Boolean(ticket.description.trim())
+        : Boolean(presence?.get(ticket.id)?.hasDescription);
+    const hasAcceptanceCriteria =
+      ticket.acceptanceCriteria !== undefined
+        ? Boolean(ticket.acceptanceCriteria.trim())
+        : Boolean(presence?.get(ticket.id)?.hasAcceptanceCriteria);
     if (project(ctx).archivedAt)
       reasons.push({ code: "project_archived", message: "The project is archived" });
     if (ticket.status !== "todo" || ticket.archived)
@@ -158,9 +200,9 @@ async function readinessMany(ctx: Context, selected: (typeof tickets.$inferSelec
     if (!ticket.automationReady)
       reasons.push({ code: "not_enabled", message: "Agent work has not been enabled" });
     if (ticket.holdReason) reasons.push({ code: "hold", message: ticket.holdReason });
-    if (!ticket.description.trim())
+    if (!hasDescription)
       reasons.push({ code: "missing_description", message: "Add a description" });
-    if (!ticket.acceptanceCriteria.trim())
+    if (!hasAcceptanceCriteria)
       reasons.push({ code: "missing_acceptance_criteria", message: "Add acceptance criteria" });
     if (!ticket.difficulty)
       reasons.push({ code: "missing_difficulty", message: "Choose a difficulty" });
@@ -172,23 +214,34 @@ async function readinessMany(ctx: Context, selected: (typeof tickets.$inferSelec
     for (const dependency of dependencies)
       if (!complete(dependency.status) && !seen.has(dependency.id)) {
         seen.add(dependency.id);
-        reasons.push({
-          code: "dependency",
-          message: `${dependency.key} is unfinished`,
-          ticketId: dependency.id,
-          ticketKey: dependency.key,
-        });
+        if (readable.has(dependency.projectId)) {
+          reasons.push({
+            code: "dependency",
+            message: `${dependency.key} is unfinished`,
+            ticketId: dependency.id,
+            ticketKey: dependency.key,
+            ticketProjectId: dependency.projectId,
+          });
+        } else {
+          reasons.push({
+            code: "dependency",
+            message: "A restricted dependency is unfinished",
+            restricted: true,
+          });
+        }
       }
     if (duplicates.some((row) => row.sourceId === ticket.id))
       reasons.push({ code: "duplicate", message: "This ticket is marked as a duplicate" });
     const claim = ownership.find((row) => row.ticketId === ticket.id);
     if (claim) {
-      const expired = claim.expiresAt <= new Date();
+      const expired = claim.expiresAt <= at;
       reasons.push({
         code: expired ? "claim_recovery_required" : "claimed",
         message: expired
           ? "Confirm the previous worker stopped before recovering ownership"
           : `Claimed by ${claim.workerId}`,
+        workerId: claim.workerId,
+        ...(!expired ? { expiresAt: claim.expiresAt.toISOString() } : {}),
       });
     }
     result.set(ticket.id, { ready: reasons.length === 0, reasons });
@@ -202,7 +255,7 @@ function claimExpiry(ctx: Context, requested?: number) {
       path: "leaseSeconds",
       maximum: ctx.claimMaxLeaseSeconds,
     });
-  return new Date(Date.now() + leaseSeconds * 1000);
+  return new Date(ctx.now().getTime() + leaseSeconds * 1000);
 }
 export async function readiness(ctx: Context, ticket: typeof tickets.$inferSelect) {
   return requireRow((await readinessMany(ctx, [ticket])).get(ticket.id));
@@ -588,7 +641,52 @@ const filterColumns = {
   kind: tickets.kind,
   difficulty: tickets.difficulty,
 };
-function predicateSQL({ field, operator, values }: TicketPredicate) {
+const closedStatesSQL = sql.join(
+  closedStates.map((state) => sql`${state}`),
+  sql`, `,
+);
+// Mirrors `readinessMany` in SQL so list pagination, totals, and saved views match eligibility.
+function eligibilityCondition(value: EligibilityFilter, atSql: SQL) {
+  const projectArchived = sql`EXISTS (SELECT 1 FROM ${projects} WHERE ${projects.id} = ${tickets.projectId} AND ${projects.archivedAt} IS NOT NULL)`;
+  const dependencyBlocked = sql`(
+    EXISTS (
+      SELECT 1 FROM ${relations} r
+      JOIN ${tickets} dep ON dep.id = r.source_id
+      WHERE r.target_id = ${tickets.id}
+        AND r.type = 'blocks'
+        AND dep.status NOT IN (${closedStatesSQL})
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${tickets} child
+      WHERE child.parent_id = ${tickets.id}
+        AND child.status NOT IN (${closedStatesSQL})
+    )
+  )`;
+  const missingRequirements = sql`(${tickets.description} !~ '\\S' OR ${tickets.acceptanceCriteria} !~ '\\S' OR ${tickets.difficulty} IS NULL)`;
+  const held = sql`(coalesce(${tickets.holdReason}, '') <> '')`;
+  const isDuplicate = sql`EXISTS (SELECT 1 FROM ${relations} r WHERE r.source_id = ${tickets.id} AND r.type = 'duplicate')`;
+  const hasClaim = sql`EXISTS (SELECT 1 FROM ${claims} c WHERE c.ticket_id = ${tickets.id})`;
+  const conditions: Record<EligibilityFilter, SQL> = {
+    ready: sql`(
+      NOT ${projectArchived}
+      AND ${tickets.status} = 'todo'
+      AND NOT ${tickets.archived}
+      AND ${tickets.automationReady}
+      AND NOT ${held}
+      AND NOT ${missingRequirements}
+      AND NOT ${dependencyBlocked}
+      AND NOT ${isDuplicate}
+      AND NOT ${hasClaim}
+    )`,
+    blocked: dependencyBlocked,
+    missing_requirements: missingRequirements,
+    held,
+    claimed: sql`EXISTS (SELECT 1 FROM ${claims} c WHERE c.ticket_id = ${tickets.id} AND c.expires_at > ${atSql})`,
+    expired_claim: sql`EXISTS (SELECT 1 FROM ${claims} c WHERE c.ticket_id = ${tickets.id} AND c.expires_at <= ${atSql})`,
+  };
+  return conditions[value];
+}
+function predicateSQL({ field, operator, values }: TicketPredicate, asOf?: Date) {
   if (field === "customField") return customFieldPredicate(operator, values);
   if (field === "label") {
     const overlap = sql`${tickets.labels} && ${sql.param(values)}::text[]`;
@@ -597,6 +695,14 @@ function predicateSQL({ field, operator, values }: TicketPredicate) {
   if (field === "automation") {
     const ready = sql`(${tickets.automationReady} AND ${tickets.holdReason} IS NULL)`;
     const match = or(...values.map((value) => (value === "ready" ? ready : sql`NOT ${ready}`)));
+    return operator === "any" ? match : sql`NOT (${match})`;
+  }
+  if (field === "eligibility") {
+    const atSql = asOf ? sql`${asOf.toISOString()}::timestamptz` : sql`now()`;
+    const conditions = values.map((value) =>
+      eligibilityCondition(filterFields.eligibility.parse(value), atSql),
+    );
+    const match = or(...conditions);
     return operator === "any" ? match : sql`NOT (${match})`;
   }
   const column = field === "assigneeId" ? tickets.assigneeId : filterColumns[field];
@@ -612,8 +718,8 @@ function predicateSQL({ field, operator, values }: TicketPredicate) {
     unset ? isNotNull(column) : undefined,
   );
 }
-export const predicateWhere = (filter: Parameters<typeof ticketPredicates>[0]) =>
-  and(...ticketPredicates(filter).map(predicateSQL));
+export const predicateWhere = (filter: Parameters<typeof ticketPredicates>[0], asOf?: Date) =>
+  and(...ticketPredicates(filter).map((predicate) => predicateSQL(predicate, asOf)));
 // One description drives ORDER BY, boundary extraction and the lexicographic seek.
 // Project numbers are unique within a project. Cross-project lists also need the UUID.
 type SortTerm = { value: SQL | AnyColumn; direction?: "asc" | "desc"; nullable?: boolean };
@@ -809,6 +915,7 @@ export async function collectionPage(
   order: SortTerm[],
   input: Pick<ParsedInput<"list_tickets">, "limit" | "offset" | "view" | "sort">,
   restrictedCount?: number,
+  options?: { includeReadiness?: boolean; asOf?: Date },
 ) {
   const read = (columns: typeof listColumns | typeof ticketColumns) =>
     ctx.collection
@@ -816,6 +923,16 @@ export async function collectionPage(
       : pageOf(ctx, where, ordering(order), input, columns);
   if (input.view === "full") return read(ticketColumns);
   const page = await read(listColumns);
+  if (input.view === "list" && options?.includeReadiness) {
+    const eligibility = await readinessMany(ctx, page.items, options.asOf);
+    return {
+      ...page,
+      items: page.items.map((row) => ({
+        ...row,
+        readiness: requireRow(eligibility.get(row.id)),
+      })),
+    };
+  }
   return input.view === "summary" ? { ...page, items: page.items.map(summarize) } : page;
 }
 const copySuffix = " (copy)";
@@ -1165,7 +1282,7 @@ async function workspaceSearch(
     ticketScope = and(
       inArray(tickets.projectId, ids),
       eq(tickets.archived, false),
-      predicateWhere(input),
+      predicateWhere(input, ctx.now()),
     );
   const hits = sql.join(
     [
@@ -1330,6 +1447,7 @@ export const ticketHandlers: Pick<
     const related = input.relatedTo ? await getTicket(ctx, input.relatedTo) : undefined;
     const search = await listQuery(ctx, [project(ctx).id], input);
     await assertCustomFieldFilters(ctx, [project(ctx).id], input);
+    const at = ctx.collection?.asOf ? new Date(ctx.collection.asOf) : ctx.now();
     const where = and(
       eq(tickets.projectId, project(ctx).id),
       input.ticketId ? eq(tickets.id, input.ticketId) : undefined,
@@ -1353,7 +1471,7 @@ export const ticketHandlers: Pick<
             ),
           )
         : undefined,
-      predicateWhere(input),
+      predicateWhere(input, at),
       input.archived === "include" ? undefined : eq(tickets.archived, input.archived === "only"),
       dueWhere(input.due, ctx.collection?.asOf),
       input.stateId ? eq(tickets.stateId, input.stateId) : undefined,
@@ -1361,7 +1479,10 @@ export const ticketHandlers: Pick<
       input.scheduledTo ? sql`${scheduleStart} < ${input.scheduledTo}::timestamptz` : undefined,
       search.where,
     );
-    return collectionPage(ctx, where, search.order, input);
+    return collectionPage(ctx, where, search.order, input, undefined, {
+      includeReadiness: true,
+      asOf: at,
+    });
   },
   async list_my_work(ctx, input) {
     const allowed = await accessibleProjectRows(ctx.db, ctx.actor, input.workspaceId, "exclude");
@@ -1796,7 +1917,7 @@ export const ticketHandlers: Pick<
           "forbidden",
           "Cancelling an active claim requires project management access and admin scope",
         );
-      if (current.expiresAt > new Date() && !input.cancelActive)
+      if (current.expiresAt > ctx.now() && !input.cancelActive)
         fail(409, "claim_not_expired", "The current claim has not expired");
     }
     if (input.expectedVersion !== undefined && (input.reschedule || !current))

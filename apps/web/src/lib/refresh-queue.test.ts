@@ -15,6 +15,7 @@ import {
   coalesceRefresh,
   createRefreshQueue,
   liveRefresh,
+  nextClaimExpiry,
   refreshCache,
 } from "@kanvil/client/refresh";
 import {
@@ -772,4 +773,122 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
   expect(uncertainRetry[1]!.requestId).not.toBe(initialBatches[2]!.requestId);
   expect(uncertainRetry[1]!.tickets).toEqual([{ ticketId: rows[200]!.id, expectedVersion: 4 }]);
   cache.clear();
+});
+
+it("refreshes list readiness on hold, status, dependency, difficulty-presence and claim changes while preserving readiness on priority edits", async () => {
+  const cache = new QueryClient();
+  const blockerId = "00000000-0000-4000-8000-000000000099";
+  const otherProjectId = "00000000-0000-4000-8000-000000000002";
+  const readiness = {
+    ready: false,
+    reasons: [
+      {
+        code: "dependency",
+        message: "OTH-1 is unfinished",
+        ticketId: blockerId,
+        ticketKey: "OTH-1",
+        ticketProjectId: otherProjectId,
+      },
+      {
+        code: "claimed",
+        message: "Claimed by worker-1",
+        workerId: "worker-1",
+        expiresAt: "2026-12-15T12:05:00.000Z",
+      },
+    ],
+  };
+  const enabledTicket = { ...ticket, automationReady: true };
+  const row = ticketListRowSchema.parse({ ...enabledTicket, readiness });
+  const listKey = api.ticketRows("list_tickets", {
+    projectId: ticket.projectId,
+    sort: "number",
+  }).queryKey;
+  const filteredKey = api.ticketRows("list_tickets", {
+    projectId: ticket.projectId,
+    eligibility: "ready",
+    sort: "number",
+  }).queryKey;
+  let listReads = 0,
+    filteredReads = 0;
+  const stop = [
+    new QueryObserver(cache, {
+      queryKey: listKey,
+      initialData: { items: [row], total: 1 },
+      staleTime: Infinity,
+      queryFn: async () => {
+        listReads++;
+        return { items: [row], total: 1 };
+      },
+    }).subscribe(() => {}),
+    new QueryObserver(cache, {
+      queryKey: filteredKey,
+      initialData: { items: [], total: 0 },
+      staleTime: Infinity,
+      queryFn: async () => {
+        filteredReads++;
+        return { items: [], total: 0 };
+      },
+    }).subscribe(() => {}),
+  ];
+  try {
+    // Non-readiness edit preserves cached readiness without refetching.
+    await cachedAction(api, cache, "update_ticket").onSuccess(
+      { ...enabledTicket, priority: "urgent", version: 2 },
+      { ...edit, changes: { priority: "urgent" } },
+    );
+    expect(listReads).toBe(0);
+    expect(cache.getQueryData(listKey)).toMatchObject({ items: [{ readiness }] });
+
+    // Hold, status, cross-project dependency status, and claim events trigger refreshes.
+    await cachedAction(api, cache, "update_ticket").onSuccess(
+      { ...enabledTicket, holdReason: "Wait", version: 3 },
+      { ...edit, expectedVersion: 2, changes: { holdReason: "Wait" } },
+    );
+    expect(listReads).toBe(1);
+    expect(filteredReads).toBe(1);
+
+    await refreshCache(cache, [
+      {
+        type: "ticket.updated",
+        projectId: otherProjectId,
+        ticketId: blockerId,
+        data: { version: 2, changedFields: ["status"] },
+      },
+    ]);
+    expect(listReads).toBe(2);
+    expect(filteredReads).toBe(2);
+
+    await refreshCache(cache, [
+      {
+        type: "claim.recovered",
+        projectId: ticket.projectId,
+        ticketId: ticket.id,
+        data: {},
+      },
+    ]);
+    expect(listReads).toBe(3);
+    expect(filteredReads).toBe(3);
+
+    expect(
+      nextClaimExpiry([
+        row,
+        {
+          readiness: {
+            ready: false,
+            reasons: [
+              {
+                code: "claimed",
+                message: "Claimed by worker-2",
+                workerId: "worker-2",
+                expiresAt: "2026-12-15T12:02:00.000Z",
+              },
+            ],
+          },
+        },
+      ]),
+    ).toBe(Date.parse("2026-12-15T12:02:00.000Z"));
+  } finally {
+    stop.forEach((unsubscribe) => unsubscribe());
+    cache.clear();
+  }
 });

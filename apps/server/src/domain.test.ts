@@ -7,7 +7,14 @@ import * as authSchema from "./auth-schema.ts";
 import { user } from "./auth-schema.ts";
 import { notifications, subscriptions, tickets as ticketTable } from "./schema.ts";
 import { createDomain, requireRow, type Actor, type Domain } from "./domain.ts";
-import { relationReference, relationChoices, type Project } from "@kanvil/contracts";
+import {
+  eligibilityCategories,
+  eligibilityFilters,
+  relationReference,
+  relationChoices,
+  type EligibilityFilter,
+  type Project,
+} from "@kanvil/contracts";
 
 const sorted = (...rows: { id: string }[]) => rows.map((row) => row.id).toSorted();
 describe("ticket operations on PostgreSQL", () => {
@@ -2083,6 +2090,329 @@ describe("ticket operations on PostgreSQL", () => {
         owner,
       ),
     ).rejects.toMatchObject({ name: "ZodError" });
+  });
+  it("filters by authoritative eligibility, attaches row readiness, and redacts restricted blockers", async () => {
+    let now = new Date("2026-12-15T12:00:00.000Z");
+    const timed = createDomain(fixture.database, { now: () => now });
+    const create = (title: string, fields: Record<string, unknown> = {}) =>
+      timed.execute(
+        "create_ticket",
+        {
+          projectId: project.id,
+          title,
+          description: "Complete specification.",
+          acceptanceCriteria: "Verified by tests.",
+          difficulty: "med",
+          automationReady: true,
+          ...fields,
+        },
+        owner,
+      );
+    const ready = await create("Ready to claim");
+    const manualTicket = await create("Manual only", { automationReady: false });
+    const backlogReadyFields = await create("Backlog non-todo", { status: "backlog" });
+    const inProgressUnclaimed = await create("In progress unclaimed", { status: "in_progress" });
+    const missingDescWhitespace = await create("Whitespace description", {
+      description: " \n\t ",
+    });
+    const missingCriteriaWhitespace = await create("Whitespace criteria", {
+      acceptanceCriteria: "\t  ",
+    });
+    const missingDifficulty = await create("Missing difficulty", { difficulty: null });
+    const held = await create("Held ticket", { holdReason: "Waiting on design" });
+    const blockerSame = await create("Same-project blocker", { automationReady: false });
+    const blockedBySame = await create("Blocked by same-project", {
+      blockedBy: [blockerSame.id],
+    });
+    const parentWithChild = await create("Parent waiting on child");
+    const unfinishedChild = await create("Unfinished child", {
+      parentId: parentWithChild.id,
+      automationReady: false,
+    });
+    const duplicateTicket = await create("Duplicate ticket");
+    await timed.execute(
+      "add_relation",
+      {
+        projectId: project.id,
+        ticketId: duplicateTicket.id,
+        targetId: ready.id,
+        type: "duplicate",
+      },
+      owner,
+    );
+    const multiReason = await create("Held blocked missing backlog", {
+      status: "backlog",
+      difficulty: null,
+      holdReason: "Waiting on review",
+      blockedBy: [blockerSame.id],
+    });
+    const claimedTicket = await create("Will be claimed");
+    const claim = await timed.execute(
+      "claim_ticket",
+      {
+        projectId: project.id,
+        ticketId: claimedTicket.id,
+        workerId: "worker-alpha",
+        leaseSeconds: 60,
+      },
+      owner,
+    );
+    const restrictedProject = await timed.execute(
+      "create_project",
+      { key: `R${crypto.randomUUID().slice(0, 8).toUpperCase()}`, name: "Restricted project" },
+      owner,
+    );
+    const secretBlocker = await timed.execute(
+      "create_ticket",
+      { projectId: restrictedProject.id, title: "Secret prerequisite" },
+      owner,
+    );
+    const blockedByRestricted = await create("Blocked by restricted", {
+      blockedBy: [secretBlocker.id],
+    });
+    await timed.execute(
+      "set_member",
+      { projectId: project.id, email: "writer@example.test", role: "reader" },
+      owner,
+    );
+
+    // Helper: compare list_tickets(eligibility) against authoritative list_eligible_tickets (KAN-108)
+    // and get_ticket across every open ticket, plus verify view:"list" row readiness parity.
+    const verifyParity = async (actor: Actor) => {
+      const compact = await timed.execute(
+        "list_eligible_tickets",
+        { projectId: project.id, limit: 100 },
+        actor,
+      );
+      const listAll = await timed.execute(
+        "list_tickets",
+        {
+          projectId: project.id,
+          view: "list" as const,
+          statusNot: ["done", "cancelled"],
+          sort: "number",
+          order: "asc",
+          limit: 100,
+        },
+        actor,
+      );
+      expect(listAll.total).toBe(compact.total);
+      const compactById = new Map(compact.items.map((item) => [item.ticket.id, item.readiness]));
+      for (const row of listAll.items) {
+        expect(row.readiness).toEqual(compactById.get(row.id));
+      }
+      for (const bucket of eligibilityFilters) {
+        const expected = compact.items
+          .filter((item) => eligibilityCategories(item.readiness).includes(bucket))
+          .map((item) => item.ticket.id)
+          .toSorted();
+        const filtered = await timed.execute(
+          "list_tickets",
+          {
+            projectId: project.id,
+            view: "list",
+            statusNot: ["done", "cancelled"],
+            eligibility: bucket,
+            limit: 100,
+          },
+          actor,
+        );
+        expect(filtered.total, bucket).toBe(expected.length);
+        expect(filtered.items.map((row) => row.id).toSorted(), bucket).toEqual(expected);
+        const excluded = await timed.execute(
+          "list_tickets",
+          {
+            projectId: project.id,
+            view: "list",
+            statusNot: ["done", "cancelled"],
+            eligibilityNot: bucket,
+            limit: 100,
+          },
+          actor,
+        );
+        expect(excluded.total, `not:${bucket}`).toBe(compact.total - expected.length);
+        expect(
+          excluded.items.every((row) => !expected.includes(row.id)),
+          `not:${bucket}`,
+        ).toBe(true);
+      }
+    };
+
+    // Before expiry: claimedTicket is actively claimed, nothing is expired.
+    await verifyParity(owner);
+    await verifyParity(writer);
+
+    // Verify independent automation vs eligibility combinations and exact memberships.
+    const ids = async (filter: Record<string, unknown>, actor: Actor = owner) =>
+      (
+        await timed.execute("list_tickets", { projectId: project.id, limit: 100, ...filter }, actor)
+      ).items
+        .map((row) => row.id)
+        .toSorted();
+    expect(await ids({ eligibility: "ready" })).toEqual(sorted(ready));
+    expect(await ids({ eligibility: "blocked" })).toEqual(
+      sorted(blockedBySame, parentWithChild, multiReason, blockedByRestricted),
+    );
+    expect(await ids({ eligibility: "missing_requirements" })).toEqual(
+      sorted(missingDescWhitespace, missingCriteriaWhitespace, missingDifficulty, multiReason),
+    );
+    expect(await ids({ eligibility: "held" })).toEqual(sorted(held, multiReason));
+    expect(await ids({ eligibility: "claimed" })).toEqual(sorted(claimedTicket));
+    expect(await ids({ eligibility: "expired_claim" })).toEqual([]);
+    // Non-To-do and duplicate tickets stay out of ready even though automation=ready includes them.
+    expect(await ids({ automation: "ready", eligibility: "ready" })).toEqual(sorted(ready));
+    expect(await ids({ automation: "ready", eligibilityNot: "ready" })).toContain(
+      backlogReadyFields.id,
+    );
+    expect(await ids({ automation: "ready", eligibilityNot: "ready" })).toContain(
+      inProgressUnclaimed.id,
+    );
+    expect(await ids({ automation: "ready", eligibilityNot: "ready" })).toContain(
+      duplicateTicket.id,
+    );
+    expect(await ids({ automation: "manual", eligibility: "blocked" })).toEqual(
+      sorted(multiReason),
+    );
+    expect(await ids({ automation: "manual", eligibilityNot: ["held", "blocked"] })).toEqual(
+      sorted(manualTicket, blockerSame, unfinishedChild),
+    );
+
+    // Filtering happens before paging and continuation boundaries carry exact filtered totals.
+    const paged = await timed.execute(
+      "list_tickets",
+      {
+        projectId: project.id,
+        view: "list",
+        eligibility: ["blocked", "held"],
+        sort: "number",
+        limit: 2,
+        continuation: "start",
+      },
+      owner,
+    );
+    expect(paged.total).toBe(5);
+    expect(paged.items).toHaveLength(2);
+    expect(paged.continuations).toHaveLength(2);
+    const page2 = await timed.execute(
+      "list_tickets",
+      {
+        projectId: project.id,
+        view: "list",
+        eligibility: ["blocked", "held"],
+        sort: "number",
+        limit: 2,
+        offset: 2,
+        continuation: requireRow(paged.continuations?.[0]),
+      },
+      owner,
+    );
+    expect(page2.total).toBe(5);
+    expect(page2.items).toHaveLength(2);
+
+    // Saved views round-trip every eligibility bucket and independent automation combination.
+    for (const [name, filters] of [
+      ["Ready queue", { eligibility: "ready" as EligibilityFilter }],
+      ["Blocked or held", { eligibility: ["blocked", "held"] as EligibilityFilter[] }],
+      ["Manual blocked", { automation: "manual" as const, eligibility: "blocked" as const }],
+    ] as const) {
+      await timed.execute("save_view", { projectId: project.id, name, filters }, owner);
+    }
+    const savedViews = await timed.execute("list_views", { projectId: project.id }, owner);
+    for (const [name, expected] of [
+      ["Ready queue", sorted(ready)],
+      [
+        "Blocked or held",
+        sorted(held, blockedBySame, parentWithChild, multiReason, blockedByRestricted),
+      ],
+      ["Manual blocked", sorted(multiReason)],
+    ] as const) {
+      const view = requireRow(savedViews.find((item) => item.name === name));
+      expect(await ids({ ...view.filters })).toEqual(expected);
+    }
+
+    // Restricted cross-project blocker: reader (without access to restrictedProject) sees no leaked
+    // key, ID, or project ID in get_ticket, list_eligible_tickets, or list_tickets(view:"list"),
+    // while owner sees the readable dependency link metadata.
+    const readerDetail = await timed.execute(
+      "get_ticket",
+      { projectId: project.id, ticketId: blockedByRestricted.id },
+      writer,
+    );
+    expect(readerDetail.readiness.ready).toBe(false);
+    expect(readerDetail.readiness.reasons).toEqual([
+      {
+        code: "dependency",
+        message: "A restricted dependency is unfinished",
+        restricted: true,
+      },
+    ]);
+    const readerBlocked = await timed.execute(
+      "list_tickets",
+      { projectId: project.id, view: "list" as const, eligibility: "blocked", limit: 100 },
+      writer,
+    );
+    const readerRestrictedRow = requireRow(
+      readerBlocked.items.find((row) => row.id === blockedByRestricted.id),
+    );
+    expect(readerRestrictedRow.readiness).toEqual(readerDetail.readiness);
+    expect(JSON.stringify(readerRestrictedRow)).not.toContain(secretBlocker.key);
+    expect(JSON.stringify(readerRestrictedRow)).not.toContain(secretBlocker.id);
+    expect(JSON.stringify(readerRestrictedRow)).not.toContain(restrictedProject.id);
+    const ownerRestrictedRow = requireRow(
+      (
+        await timed.execute(
+          "list_tickets",
+          { projectId: project.id, view: "list" as const, ticketId: blockedByRestricted.id },
+          owner,
+        )
+      ).items[0],
+    );
+    expect(ownerRestrictedRow.readiness?.reasons).toEqual([
+      {
+        code: "dependency",
+        message: `${secretBlocker.key} is unfinished`,
+        ticketId: secretBlocker.id,
+        ticketKey: secretBlocker.key,
+        ticketProjectId: restrictedProject.id,
+      },
+    ]);
+
+    // Completing the child unblocks the parent immediately.
+    await timed.execute(
+      "update_ticket",
+      {
+        projectId: project.id,
+        ticketId: unfinishedChild.id,
+        expectedVersion: unfinishedChild.version,
+        changes: { status: "done" },
+      },
+      owner,
+    );
+    expect(await ids({ eligibility: "ready" })).toEqual(sorted(ready, parentWithChild));
+
+    // Advance injected clock to exact expiry boundary (expiresAt <= now): flips from claimed to
+    // expired_claim with full parity across SQL filter, list_tickets, list_eligible_tickets, and get_ticket.
+    now = new Date(claim.expiresAt);
+    await verifyParity(owner);
+    expect(await ids({ eligibility: "claimed" })).toEqual([]);
+    expect(await ids({ eligibility: "expired_claim" })).toEqual(sorted(claimedTicket));
+    await timed.execute(
+      "recover_claim",
+      {
+        projectId: project.id,
+        ticketId: claimedTicket.id,
+        claimId: claim.id,
+        expectedVersion: claim.ticket.version,
+        reason: "Confirmed worker stopped",
+        confirmedStopped: true,
+        reschedule: true,
+      },
+      owner,
+    );
+    expect(await ids({ eligibility: "expired_claim" })).toEqual([]);
+    expect(await ids({ eligibility: "ready" })).toEqual(
+      sorted(ready, parentWithChild, claimedTicket),
+    );
   });
   it("searches tickets, projects, comments, and activity within access", async () => {
     const token = `q${crypto.randomUUID().slice(0, 8)}`;

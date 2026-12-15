@@ -28,6 +28,7 @@ import {
 import { ticketLayouts } from "@kanvil/contracts/navigation";
 import { firstWeekday, t } from "@kanvil/contracts/i18n";
 import {
+  useClaimExpiryRefresh,
   useConnection,
   useAllProjects,
   useOperation,
@@ -248,6 +249,12 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
       ...new Map(pages.flatMap((page) => page.items).map((ticket) => [ticket.id, ticket])).values(),
     ];
   }, [planning, includesBacklog, backlog.data, archived.data, tickets.data]);
+  const eligibilityFiltered =
+    filterList(filters.eligibility).length > 0 || filterList(filters.eligibilityNot).length > 0;
+  const watchExpiredFilter =
+    filterList(filters.eligibility).includes("expired_claim") ||
+    filterList(filters.eligibilityNot).includes("claimed");
+  useClaimExpiryRefresh(projectId, rows, watchExpiredFilter);
   const sections = useMemo(
     () =>
       planning
@@ -787,6 +794,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
                     selected={selecting ? selection.has(ticket.id) : undefined}
                     selecting={selecting}
                     active={split && selectedTicketId === ticket.id}
+                    eligibilityFiltered={eligibilityFiltered}
                     onPress={() => open(ticket)}
                     onLongPress={() => setFocused(ticket)}
                   />
@@ -818,6 +826,7 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               selected={selecting ? selection.has(item.ticket.id) : undefined}
               selecting={selecting}
               active={split && selectedTicketId === item.ticket.id}
+              eligibilityFiltered={eligibilityFiltered}
               onPress={() => open(item.ticket)}
               onLongPress={() => setFocused(item.ticket)}
             />

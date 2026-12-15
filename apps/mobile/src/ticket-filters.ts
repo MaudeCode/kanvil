@@ -3,6 +3,8 @@ import {
   automationFilters,
   difficulties,
   difficultyLabels,
+  eligibilityFilterLabels,
+  eligibilityFilters,
   kindLabels,
   kinds,
   priorities,
@@ -23,5 +25,9 @@ export const fixedFilterChoices = () => ({
   automation: automationFilters.map((value) => ({
     value,
     label: automationFilterLabels[value],
+  })),
+  eligibility: eligibilityFilters.map((value) => ({
+    value,
+    label: eligibilityFilterLabels[value],
   })),
 });

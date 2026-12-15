@@ -1,4 +1,9 @@
-import { cachedAction, liveRefresh } from "@kanvil/client/refresh";
+import {
+  cachedAction,
+  liveRefresh,
+  nextClaimExpiry,
+  scheduleClaimExpiryRefresh,
+} from "@kanvil/client/refresh";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createAuthClient } from "better-auth/react";
@@ -14,6 +19,7 @@ import {
   permissions,
   type Operation,
   type Permission,
+  type Readiness,
   type Workspace,
 } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
@@ -217,6 +223,23 @@ export function ClockProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(timer);
   }, []);
   return <CurrentTime value={now}>{children}</CurrentTime>;
+}
+
+export function useClaimExpiryRefresh(
+  projectId: string | undefined,
+  entries: Iterable<{ readiness?: Readiness | undefined } | Readiness | null | undefined>,
+  watchExpiredFilter = false,
+) {
+  const cache = useQueryClient();
+  const expiry = nextClaimExpiry(entries);
+  const triggered = useRef<number | null>(null);
+  useEffect(() => {
+    if (!projectId) return undefined;
+    const schedule = scheduleClaimExpiryRefresh(cache, projectId, expiry, triggered, {
+      watchExpiredFilter,
+    });
+    return () => schedule.stop();
+  }, [cache, projectId, expiry, watchExpiredFilter]);
 }
 
 export const LiveStatus = createContext<ReturnType<typeof useLive>>("connecting");

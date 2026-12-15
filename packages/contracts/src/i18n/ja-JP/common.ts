@@ -80,6 +80,7 @@ export default {
     kind: "種類",
     difficulty: "難易度",
     automation: "エージェント対応",
+    eligibility: "取得可否",
     label: "ラベル",
     assigneeId: "担当者",
     customField: "フィールド",
@@ -87,6 +88,14 @@ export default {
   automationFilter: {
     ready: "エージェント対応可",
     manual: "人の対応が必要",
+  },
+  eligibilityFilter: {
+    ready: "取得可能",
+    blocked: "依存関係でブロック中",
+    missing_requirements: "要件不足",
+    held: "保留中",
+    claimed: "取得中",
+    expired_claim: "期限切れの取得（復旧が必要）",
   },
   sort: {
     priority: "優先度",
@@ -361,6 +370,25 @@ export default {
     claim_recovery_required: "所有権を回収する前に、前のワーカーが停止したことを確認してください",
     claimed: "{{worker}}が引き受け中",
     dependency: "{{key}}が未完了です",
+    restrictedDependency: "アクセス制限のある依存チケットが未完了です",
+  },
+  eligibilitySummary: {
+    ready: "取得可能",
+    recoveryRequired: "期限切れの取得 — 復旧が必要",
+    held: "保留：{{reason}}",
+    blockedBy: "{{dependencies}}によりブロック中",
+    restrictedDependency_other: "アクセス制限のある依存{{count, number}}件",
+    missing: "不足：{{fields}}",
+    missingField: {
+      description: "説明",
+      acceptanceCriteria: "受け入れ条件",
+      difficulty: "難易度",
+    },
+    duplicate: "重複",
+    notEnabled: "エージェント作業オフ",
+    notTodo: "未着手ではありません",
+    archived: "アーカイブ済み",
+    projectArchived: "プロジェクトがアーカイブ済み",
   },
   person: {
     deleted: "削除されたアカウント",

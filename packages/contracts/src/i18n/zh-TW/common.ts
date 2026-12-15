@@ -76,6 +76,7 @@ export default {
     kind: "類型",
     difficulty: "難度",
     automation: "代理程式就緒狀態",
+    eligibility: "認領資格",
     label: "標籤",
     assigneeId: "負責人",
     customField: "欄位",
@@ -83,6 +84,14 @@ export default {
   automationFilter: {
     ready: "可供代理程式處理",
     manual: "需要人工處理",
+  },
+  eligibilityFilter: {
+    ready: "可認領",
+    blocked: "受相依性阻擋",
+    missing_requirements: "缺少必要資訊",
+    held: "已暫緩",
+    claimed: "已認領",
+    expired_claim: "認領已過期（需復原）",
   },
   sort: {
     priority: "優先順序",
@@ -343,6 +352,25 @@ export default {
     claim_recovery_required: "收回擁有權前，請確認先前的執行者已停止",
     claimed: "已由 {{worker}} 認領",
     dependency: "{{key}} 尚未完成",
+    restrictedDependency: "存在未完成的受限相依項目",
+  },
+  eligibilitySummary: {
+    ready: "可認領",
+    recoveryRequired: "認領已過期 — 需復原",
+    held: "暫緩：{{reason}}",
+    blockedBy: "受{{dependencies}}阻擋",
+    restrictedDependency_other: "{{count, number}} 項受限相依項目",
+    missing: "缺少{{fields}}",
+    missingField: {
+      description: "說明",
+      acceptanceCriteria: "驗收條件",
+      difficulty: "難度",
+    },
+    duplicate: "重複",
+    notEnabled: "未啟用代理作業",
+    notTodo: "不在待辦狀態",
+    archived: "已封存",
+    projectArchived: "專案已封存",
   },
   person: {
     deleted: "已刪除的帳號",

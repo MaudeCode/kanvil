@@ -76,6 +76,7 @@ export default {
     kind: "类型",
     difficulty: "难度",
     automation: "智能体就绪状态",
+    eligibility: "认领资格",
     label: "标签",
     assigneeId: "负责人",
     customField: "字段",
@@ -83,6 +84,14 @@ export default {
   automationFilter: {
     ready: "可供智能体处理",
     manual: "需要人工处理",
+  },
+  eligibilityFilter: {
+    ready: "可认领",
+    blocked: "受依赖阻塞",
+    missing_requirements: "缺少必要信息",
+    held: "已暂挂",
+    claimed: "已认领",
+    expired_claim: "认领已过期（需恢复）",
   },
   sort: {
     priority: "优先级",
@@ -343,6 +352,25 @@ export default {
     claim_recovery_required: "收回所有权前，请确认之前的执行者已停止",
     claimed: "已被 {{worker}} 认领",
     dependency: "{{key}} 尚未完成",
+    restrictedDependency: "存在未完成的受限依赖",
+  },
+  eligibilitySummary: {
+    ready: "可认领",
+    recoveryRequired: "认领已过期 — 需恢复",
+    held: "暂挂：{{reason}}",
+    blockedBy: "受{{dependencies}}阻塞",
+    restrictedDependency_other: "{{count, number}} 项受限依赖",
+    missing: "缺少{{fields}}",
+    missingField: {
+      description: "描述",
+      acceptanceCriteria: "验收标准",
+      difficulty: "难度",
+    },
+    duplicate: "重复",
+    notEnabled: "未启用代理执行",
+    notTodo: "不在待办状态",
+    archived: "已归档",
+    projectArchived: "项目已归档",
   },
   person: {
     deleted: "已删除的账户",
