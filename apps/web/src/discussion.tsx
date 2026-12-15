@@ -175,15 +175,24 @@ export function Discussion({
 
   // Advance this actor's discussion read watermark when a window with unread comments loads.
   useEffect(() => {
-    if (!ticket || !comments.data || comments.isFetching) return;
+    if (!ticket || windowMode.kind === "unread" || !comments.data || comments.isFetching) return;
     const { items, unreadCount } = comments.data;
     const lastVisible = items.at(-1);
     if (!lastVisible || !unreadCount) return;
-    const key = `${ticketId}:${lastVisible.id}:${unreadCount}`;
+    const key = `${ticketId}:${lastVisible.id}:${unreadCount}:${comments.dataUpdatedAt}`;
     if (markedReadKey.current === key) return;
     markedReadKey.current = key;
     markRead.mutate({ projectId, ticketId, throughCommentId: lastVisible.id });
-  }, [comments.data, comments.isFetching, markRead, projectId, ticket, ticketId]);
+  }, [
+    comments.data,
+    comments.dataUpdatedAt,
+    comments.isFetching,
+    markRead,
+    projectId,
+    ticket,
+    ticketId,
+    windowMode.kind,
+  ]);
 
   const missing =
     invalidAnchor ||

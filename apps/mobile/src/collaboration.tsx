@@ -288,11 +288,11 @@ export function Discussion({
   if (windowMode.kind === "unread" && comments.data && !comments.isFetching)
     setWindowMode({ kind: "offset", offset: comments.data.offset });
   useEffect(() => {
-    if (!comments.data || comments.isFetching) return;
+    if (windowMode.kind === "unread" || !comments.data || comments.isFetching) return;
     const lastVisible = comments.data.items.at(-1);
     const unreadCount = comments.data.unreadCount ?? 0;
     if (!lastVisible || !unreadCount) return;
-    const markKey = `${ticket.id}:${lastVisible.id}:${unreadCount}`;
+    const markKey = `${ticket.id}:${lastVisible.id}:${unreadCount}:${comments.dataUpdatedAt}`;
     if (markedReadKey.current === markKey) return;
     markedReadKey.current = markKey;
     markRead.mutate({
@@ -300,7 +300,15 @@ export function Discussion({
       ticketId: ticket.id,
       throughCommentId: lastVisible.id,
     });
-  }, [comments.data, comments.isFetching, markRead, ticket.id, ticket.projectId]);
+  }, [
+    comments.data,
+    comments.dataUpdatedAt,
+    comments.isFetching,
+    markRead,
+    ticket.id,
+    ticket.projectId,
+    windowMode.kind,
+  ]);
   useEffect(() => {
     let active = true;
     void AsyncStorage.getItem(key)
