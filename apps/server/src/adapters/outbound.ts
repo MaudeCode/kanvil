@@ -87,12 +87,21 @@ export function createHttpSender({
   };
   return (request: OutboundRequest) =>
     new Promise<OutboundResponse>((done, reject) => {
+      if (request.signal?.aborted) return reject(new DeliveryError("aborted", true));
       const url = new URL(request.url),
         host = url.hostname.replace(/^\[|\]$/g, "");
       if (url.protocol !== "https:" && url.protocol !== "http:")
         return reject(new DeliveryError("invalid_endpoint", false));
       if (isIP(host) && !allowed(host)) return reject(new DeliveryError("blocked_address", false));
       const send = url.protocol === "https:" ? tlsRequest : plainRequest;
+      let settled = false;
+      const onAbort = () => call.destroy(new DeliveryError("aborted", true));
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        request.signal?.removeEventListener("abort", onAbort);
+      };
       // One deadline covers DNS, connecting, and the response, including a body read for `read`.
       const deadline = setTimeout(() => call.destroy(new DeliveryError("timeout", true)), timeout);
       const call = send(
@@ -110,7 +119,7 @@ export function createHttpSender({
         (response) => {
           const status = response.statusCode ?? 0;
           if (!request.read) {
-            clearTimeout(deadline);
+            cleanup();
             response.destroy();
             return done({ status });
           }
@@ -122,7 +131,7 @@ export function createHttpSender({
             else chunks.push(chunk);
           });
           response.on("end", () => {
-            clearTimeout(deadline);
+            cleanup();
             done({
               status,
               body: Buffer.concat(chunks).toString("utf8"),
@@ -132,8 +141,9 @@ export function createHttpSender({
           response.on("error", (error) => call.destroy(error));
         },
       );
+      request.signal?.addEventListener("abort", onAbort, { once: true });
       call.on("error", (error: Error & { code?: string }) => {
-        clearTimeout(deadline);
+        cleanup();
         reject(
           error instanceof DeliveryError
             ? error

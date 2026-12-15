@@ -82,6 +82,8 @@ export interface OutboundRequest {
   body: string;
   // Read the response body, as writes the outbox must verify need; it is discarded otherwise.
   read?: boolean;
+  // Cancels an in-flight request cleanly on worker shutdown.
+  signal?: AbortSignal | undefined;
 }
 export interface OutboundResponse {
   status: number;

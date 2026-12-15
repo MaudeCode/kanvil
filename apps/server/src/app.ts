@@ -162,9 +162,14 @@ async function initializeApplication(
   });
   cleanup.add("job subscription", unsubscribeJobs);
   // Queued deliveries are durable, so a restart resumes where the last worker stopped.
-  adapters.jobs("outbox", 5000, () =>
-    deliverBatch(database, config, senders, secrets, repositories),
-  );
+  const outboxShutdown = new AbortController();
+  const outbox = adapters.jobs("outbox", 5000, async () => {
+    const result = await deliverBatch(database, config, senders, secrets, repositories, {
+      signal: outboxShutdown.signal,
+    });
+    if (result.more && !outboxShutdown.signal.aborted) void outbox.trigger().catch(() => {});
+  });
+  cleanup.add("outbox shutdown", () => outboxShutdown.abort());
   adapters.jobs("due-reminders", 60_000, () => sendDueReminders(database));
   // Import runs resume from their records after a restart; each pass asks for the next while work
   // remains, and closing stops between passes.

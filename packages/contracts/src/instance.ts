@@ -76,6 +76,50 @@ export const instanceUpdateSchema = z
     authentication: authenticationPolicySchema.optional(),
   })
   .strict();
+export const outboxChannelKinds = ["push", "email", "webhook", "sync"] as const;
+export type OutboxChannelKind = (typeof outboxChannelKinds)[number];
+export const outboxChannelMetricsSchema = z.object({
+  pending: z.number().int().nonnegative(),
+  due: z.number().int().nonnegative(),
+  active: z.number().int().nonnegative(),
+  oldestPendingAgeMs: z.number().int().nonnegative().nullable(),
+  deliveryLagMs: z.number().int().nonnegative().nullable(),
+});
+export type OutboxChannelMetrics = z.infer<typeof outboxChannelMetricsSchema>;
+export const outboxStatusSchema = z.object({
+  pending: z.number().int().nonnegative(),
+  due: z.number().int().nonnegative(),
+  active: z.number().int().nonnegative(),
+  oldestPendingAgeMs: z.number().int().nonnegative().nullable(),
+  deliveryLagMs: z.number().int().nonnegative().nullable(),
+  channels: z.object({
+    push: outboxChannelMetricsSchema,
+    email: outboxChannelMetricsSchema,
+    webhook: outboxChannelMetricsSchema,
+    sync: outboxChannelMetricsSchema,
+  }),
+});
+export type OutboxStatus = z.infer<typeof outboxStatusSchema>;
+export const emptyOutboxChannelMetrics = (): OutboxChannelMetrics => ({
+  pending: 0,
+  due: 0,
+  active: 0,
+  oldestPendingAgeMs: null,
+  deliveryLagMs: null,
+});
+export const emptyOutboxStatus = (): OutboxStatus => ({
+  pending: 0,
+  due: 0,
+  active: 0,
+  oldestPendingAgeMs: null,
+  deliveryLagMs: null,
+  channels: {
+    push: emptyOutboxChannelMetrics(),
+    email: emptyOutboxChannelMetrics(),
+    webhook: emptyOutboxChannelMetrics(),
+    sync: emptyOutboxChannelMetrics(),
+  },
+});
 export const publicInstanceSchema = z.object({ name: z.string(), description: z.string() });
 export const adminInstanceSchema = z.object({
   id: z.uuid(),
@@ -109,6 +153,7 @@ export const adminInstanceSchema = z.object({
     status: z.enum(["builtin", "connecting", "ready", "unavailable"]),
     error: z.string().nullable(),
   }),
+  outbox: outboxStatusSchema.default(() => emptyOutboxStatus()),
   deployment: z.object({
     url: z.string(),
     oidc: z.object({ name: z.string(), discoveryUrl: z.string(), clientId: z.string() }).nullable(),

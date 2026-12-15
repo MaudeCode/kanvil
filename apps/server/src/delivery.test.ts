@@ -585,4 +585,116 @@ describe("notification channels and project destinations", () => {
       http: { url: "https://push.test/gotify/message", headers: { "X-Gotify-Key": "app" } },
     });
   });
+
+  it("delivers email while a webhook is held and applies fake-clock exponential backoff", async () => {
+    await app.domain.execute(
+      "create_notification_channel",
+      {
+        name: "Concurrent email",
+        settings: { kind: "email", address: "concurrent@example.test" },
+        routes: route(),
+      },
+      owner,
+    );
+    const heldDest = await app.domain.execute(
+      "create_project_destination",
+      {
+        projectId: project.id,
+        name: "Slow webhook",
+        settings: { kind: "webhook", url: "https://slow-delivery.example.test/hook" },
+        events: ["comment"],
+      },
+      owner,
+    );
+    await comment("Hold webhook, deliver email");
+
+    let markHookStarted!: () => void;
+    const hookStarted = new Promise<void>((resolve) => {
+      markHookStarted = resolve;
+    });
+    let releaseHook!: () => void;
+    const hookGate = new Promise<void>((resolve) => {
+      releaseHook = resolve;
+    });
+    let markEmailSent!: () => void;
+    const emailSent = new Promise<void>((resolve) => {
+      markEmailSent = resolve;
+    });
+    const emails: string[] = [];
+    let hookStatus = 503;
+    let hookCalls = 0;
+
+    let nowMs = Date.now() + 1_000;
+    const clock = () => new Date(nowMs);
+    const controlled: OutboundSenders = {
+      push: {
+        sendPushNotificationsAsync: async () => [],
+        getPushNotificationReceiptsAsync: async () => ({}),
+      },
+      http: async () => {
+        hookCalls++;
+        if (hookCalls === 1) {
+          markHookStarted();
+          await hookGate;
+        }
+        return { status: hookStatus };
+      },
+      mail: async (message) => {
+        emails.push(message.to);
+        markEmailSent();
+      },
+    };
+    const run = () =>
+      deliverBatch(
+        fixture.database,
+        fixture.config,
+        controlled,
+        secrets(),
+        defaultAdapters.repositories(fixture.config),
+        { now: clock },
+      );
+
+    const first = run();
+    await hookStarted;
+    // Email completes inside the same worker while the webhook is still held.
+    await emailSent;
+    expect(emails).toEqual(["concurrent@example.test"]);
+    releaseHook();
+    await first;
+
+    // Exponential backoff: 60s, 120s, 240s, 480s; before each due time no send runs, and the 5th
+    // failure terminates the job while preserving destination health.
+    const expectedDelays = [60_000, 120_000, 240_000, 480_000];
+    for (const [index, waitMs] of expectedDelays.entries()) {
+      const [pending] = await fixture.database.db
+        .select()
+        .from(deliveries)
+        .where(eq(deliveries.destinationId, heldDest.id));
+      expect(pending?.attempts).toBe(index + 1);
+      expect(pending?.finishedAt).toBeNull();
+      expect(pending?.availableAt.getTime()).toBe(nowMs + waitMs);
+
+      nowMs += waitMs - 1;
+      await run();
+      expect(hookCalls).toBe(index + 1);
+
+      nowMs += 1;
+      await run();
+      expect(hookCalls).toBe(index + 2);
+    }
+
+    const [terminal] = await fixture.database.db
+      .select()
+      .from(deliveries)
+      .where(eq(deliveries.destinationId, heldDest.id));
+    expect(terminal).toMatchObject({ attempts: 5, error: "http_503" });
+    expect(terminal?.finishedAt).toBeInstanceOf(Date);
+    const [destHealth] = await app.domain.execute(
+      "list_project_destinations",
+      { projectId: project.id },
+      owner,
+    );
+    expect(destHealth?.health).toMatchObject({ status: "failing", error: "http_503", pending: 0 });
+    hookStatus = 200;
+  });
 });
