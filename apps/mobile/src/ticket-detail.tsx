@@ -49,17 +49,20 @@ export function TicketDetail(props: ScreenProps<"Ticket">) {
       key={`${props.route.params.projectId}:${props.route.params.ticketId}`}
       projectId={props.route.params.projectId}
       ticketId={props.route.params.ticketId}
+      commentId={props.route.params.commentId}
     />
   );
 }
 export function TicketContent({
   projectId,
   ticketId,
+  commentId,
   preview = false,
   onUnavailable,
 }: {
   projectId: string;
   ticketId: string;
+  commentId?: string | undefined;
   preview?: boolean;
   onUnavailable?: () => void;
 }) {
@@ -307,7 +310,7 @@ export function TicketContent({
         )}
       </Section>
       <Relations ticket={ticket} navigation={navigation} />
-      <Discussion ticket={ticket} />
+      <Discussion ticket={ticket} commentId={commentId} />
       <Attachments ticket={ticket} />
       <Links ticket={ticket} />
       <Evidence ticket={ticket} />

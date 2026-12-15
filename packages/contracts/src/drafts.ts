@@ -970,3 +970,38 @@ export function draftConstraintMessage(constraint?: DraftConflictConstraint): st
       return undefined;
   }
 }
+
+export interface ReplyDraftScope {
+  accountId: string;
+  instance: string;
+  kind: "ticket" | "epic";
+  targetId: string;
+}
+
+// Scoped storage key for comment reply drafts. Starts with `kanvil:<accountId>:` so sign-out
+// cleanup removes every reply draft for that account without touching other accounts.
+export function replyDraftKey({ accountId, instance, kind, targetId }: ReplyDraftScope): string {
+  return `kanvil:${accountId}:reply:${encodeURIComponent(instance)}:${kind}:${targetId}`;
+}
+
+// Clears the draft only when nothing changed while the reply was submitting.
+export function resolveReplyAfterSubmit(current: string, submitted: string): string {
+  return current === submitted ? "" : current;
+}
+
+// Formats a comment body as a Markdown blockquote and appends it while preserving any current draft.
+export function appendQuotedReply(current: string, quotedBody: string, maxLength = 50_000): string {
+  const normalized = quotedBody.replace(/\r\n?/g, "\n").trimEnd();
+  const quote = normalized
+    .split("\n")
+    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+    .join("\n");
+  const prefix = current.trim().length > 0 ? `${current.trimEnd()}\n\n` : "";
+  const combined = `${prefix}${quote}\n\n`;
+  if (combined.length <= maxLength) return combined;
+  if (prefix.length >= maxLength) return current.slice(0, maxLength);
+  const suffix = "\n\n";
+  const budget = maxLength - prefix.length - suffix.length;
+  if (budget <= 0) return prefix.slice(0, maxLength);
+  return `${prefix}${quote.slice(0, budget).trimEnd()}${suffix}`;
+}

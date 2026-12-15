@@ -50,6 +50,10 @@ export default {
     scheduledCount_few: "{{count, number}} запланированных тикета",
     scheduledCount_many: "{{count, number}} запланированных тикетов",
     scheduledCount_other: "{{count, number}} запланированного тикета",
+    unreadComments_one: "{{count, number}} непрочитанный комментарий",
+    unreadComments_few: "{{count, number}} непрочитанных комментария",
+    unreadComments_many: "{{count, number}} непрочитанных комментариев",
+    unreadComments_other: "{{count, number}} непрочитанного комментария",
   },
   move: {
     destination: "Куда",

@@ -51,6 +51,7 @@ import {
 } from "./schema.ts";
 import { apikey } from "./auth-schema.ts";
 import { accessibleProjectRows } from "./project-access.ts";
+import { listTicketCommentWindow, markDiscussionRead } from "./discussion.ts";
 import { addRelations, assertMayConstrain } from "./ticket-operations.ts";
 import { mentionedUserIds } from "./mentions.ts";
 import {
@@ -122,6 +123,7 @@ export async function addComment(ctx: Context, input: ParsedInput<"add_comment">
   await publish(ctx, "comment.created", ticket.id, {
     commentId: row.id,
     mentions: mentionedUserIds(row.body),
+    ...(ctx.actor.machine ? { machine: true } : {}),
   });
   return row;
 }
@@ -369,6 +371,7 @@ export const collaborationHandlers: Pick<
   | "add_relation"
   | "remove_relation"
   | "list_comments"
+  | "mark_discussion_read"
   | "add_comment"
   | "update_comment"
   | "delete_comment"
@@ -461,18 +464,12 @@ export const collaborationHandlers: Pick<
     return { ok: true };
   },
   async list_comments(ctx, input) {
-    const ticket = await getTicket(ctx, input.ticketId),
-      where = eq(comments.ticketId, ticket.id);
-    return {
-      items: await ctx.db
-        .select()
-        .from(comments)
-        .where(where)
-        .orderBy(asc(comments.createdAt), asc(comments.id))
-        .limit(input.limit)
-        .offset(input.offset),
-      total: one(await ctx.db.select({ count: count() }).from(comments).where(where)).count,
-    };
+    const ticket = await getTicket(ctx, input.ticketId);
+    return listTicketCommentWindow(ctx.db, ctx.actor.id, ticket.id, input);
+  },
+  async mark_discussion_read(ctx, input) {
+    const ticket = await getTicket(ctx, input.ticketId);
+    return markDiscussionRead(ctx, ticket, input.throughCommentId);
   },
   add_comment: addComment,
   async update_comment(ctx, input) {
@@ -490,6 +487,7 @@ export const collaborationHandlers: Pick<
       commentId: row.id,
       version: row.version,
       mentions: mentionedUserIds(row.body).filter((id) => !before.has(id)),
+      ...(ctx.actor.machine ? { machine: true } : {}),
     });
     return row;
   },

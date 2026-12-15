@@ -22,6 +22,7 @@ import {
   attachments,
   claims,
   comments,
+  discussionReads,
   events,
   evidence,
   epics,
@@ -41,6 +42,7 @@ import {
   tickets,
 } from "./schema.ts";
 import { user } from "./auth-schema.ts";
+import { unreadCommentCounts } from "./discussion.ts";
 import { stagedUploadCutoff } from "./blob-storage.ts";
 import {
   staleContinuation,
@@ -923,13 +925,21 @@ export async function collectionPage(
       : pageOf(ctx, where, ordering(order), input, columns);
   if (input.view === "full") return read(ticketColumns);
   const page = await read(listColumns);
-  if (input.view === "list" && options?.includeReadiness) {
-    const eligibility = await readinessMany(ctx, page.items, options.asOf);
+  if (input.view === "list") {
+    const [eligibility, unread] = await Promise.all([
+      options?.includeReadiness ? readinessMany(ctx, page.items, options.asOf) : undefined,
+      unreadCommentCounts(
+        ctx.db,
+        ctx.actor.id,
+        page.items.map((row) => row.id),
+      ),
+    ]);
     return {
       ...page,
       items: page.items.map((row) => ({
         ...row,
-        readiness: requireRow(eligibility.get(row.id)),
+        ...(eligibility ? { readiness: requireRow(eligibility.get(row.id)) } : {}),
+        unreadCommentCount: unread.get(row.id) ?? 0,
       })),
     };
   }
@@ -1516,6 +1526,7 @@ export const ticketHandlers: Pick<
     const ticket = await getTicket(ctx, input.ticketId);
     const claim =
       (await ctx.db.select().from(claims).where(eq(claims.ticketId, ticket.id)))[0] ?? null;
+    const unread = await unreadCommentCounts(ctx.db, ctx.actor.id, [ticket.id]);
     return {
       ticket,
       canReleaseClaim: claim ? ownsLiveClaim(ctx, claim) : false,
@@ -1530,6 +1541,7 @@ export const ticketHandlers: Pick<
         ).length > 0,
       readiness: await readiness(ctx, ticket),
       claim,
+      unreadCommentCount: unread.get(ticket.id) ?? 0,
     };
   },
   async create_ticket(ctx, input) {
@@ -1719,7 +1731,15 @@ export const ticketHandlers: Pick<
         .returning(),
     );
     // Everything that belongs to the ticket follows it; its earlier activity stays as recorded.
-    for (const table of [comments, attachments, evidence, resources, subscriptions, timeEntries])
+    for (const table of [
+      comments,
+      attachments,
+      evidence,
+      resources,
+      subscriptions,
+      discussionReads,
+      timeEntries,
+    ])
       await ctx.db
         .update(table)
         .set({ projectId: row.projectId })

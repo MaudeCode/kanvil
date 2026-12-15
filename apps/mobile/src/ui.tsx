@@ -2465,7 +2465,10 @@ export function TicketRow({
   density = "compact",
 }: {
   ticket: Pick<Ticket, "id" | "projectId" | "key" | "title" | "status"> &
-    Partial<Ticket> & { readiness?: Readiness | undefined };
+    Partial<Ticket> & {
+      readiness?: Readiness | undefined;
+      unreadCommentCount?: number | undefined;
+    };
   onPress: () => void;
   onLongPress?: (() => void) | undefined;
   selected?: boolean | undefined;
@@ -2536,6 +2539,9 @@ export function TicketRow({
         ]
       : []),
     ...(ticket.startAt || ticket.dueAt ? [ticketScheduleText(ticket)] : []),
+    ...(ticket.unreadCommentCount
+      ? [t("ticket.list.unreadComments", { count: ticket.unreadCommentCount })]
+      : []),
     ...(readinessText ? [readinessText] : []),
   ]);
   return (
@@ -2598,6 +2604,33 @@ export function TicketRow({
                 <Text style={{ color: color.muted, fontSize: 13, fontVariant: ["tabular-nums"] }}>
                   {ticket.key}
                 </Text>
+                {!schedule && (ticket.unreadCommentCount ?? 0) > 0 && (
+                  <View
+                    accessibilityLabel={t("ticket.list.unreadComments", {
+                      count: ticket.unreadCommentCount ?? 0,
+                    })}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 3,
+                      backgroundColor: tintedSurface(color.surface, color.foreground, color.accent),
+                      paddingHorizontal: 6,
+                      paddingVertical: 1,
+                      borderRadius: 5,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: color.accent,
+                        fontSize: 12,
+                        fontWeight: "600",
+                        fontVariant: ["tabular-nums"],
+                      }}
+                    >
+                      {formatNumber(ticket.unreadCommentCount ?? 0)}
+                    </Text>
+                  </View>
+                )}
                 {ticket.priority !== undefined && ticket.priority !== "none" && (
                   <PropertyValue
                     projectId={ticket.projectId}

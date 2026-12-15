@@ -235,6 +235,7 @@ export default {
     delete: "Удалить комментарий",
     deleteConfirm: "Безвозвратно удалить этот комментарий?",
     commentRemoved: "Этот комментарий был удалён.",
+    quoteReply: "Цитировать и ответить",
   },
   markdown: {
     format: {

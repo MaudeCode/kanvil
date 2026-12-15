@@ -48,6 +48,9 @@ export default {
     scheduledCount_one: "{{count, number}} ticket programado",
     scheduledCount_many: "{{count, number}} tickets programados",
     scheduledCount_other: "{{count, number}} tickets programados",
+    unreadComments_one: "{{count, number}} comentario sin leer",
+    unreadComments_many: "{{count, number}} comentarios sin leer",
+    unreadComments_other: "{{count, number}} comentarios sin leer",
   },
   move: {
     destination: "Destino",

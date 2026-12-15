@@ -216,6 +216,7 @@ export default {
     delete: "コメントを削除",
     deleteConfirm: "このコメントを完全に削除しますか？",
     commentRemoved: "そのコメントは削除されました。",
+    quoteReply: "引用して返信",
   },
   markdown: {
     format: {

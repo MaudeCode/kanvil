@@ -18,6 +18,7 @@ import {
   calendarFeeds,
   claims,
   comments,
+  discussionReads,
   epics,
   eventAudiences,
   events,
@@ -447,16 +448,25 @@ export const lifecycleHandlers: Pick<
     // Custom roles belong to the source workspace; direct members keep their seeded stand-in.
     await ctx.db.update(members).set({ roleId: null }).where(eq(members.projectId, current.id));
     // People who can no longer read the project stop following its tickets.
-    if (transfer.losingAccess.length)
-      await ctx.db.delete(subscriptions).where(
-        and(
-          eq(subscriptions.projectId, current.id),
-          inArray(
-            subscriptions.userId,
-            transfer.losingAccess.map((person) => person.userId),
+    if (transfer.losingAccess.length) {
+      const losingUserIds = transfer.losingAccess.map((person) => person.userId);
+      await ctx.db
+        .delete(subscriptions)
+        .where(
+          and(
+            eq(subscriptions.projectId, current.id),
+            inArray(subscriptions.userId, losingUserIds),
           ),
-        ),
-      );
+        );
+      await ctx.db
+        .delete(discussionReads)
+        .where(
+          and(
+            eq(discussionReads.projectId, current.id),
+            inArray(discussionReads.userId, losingUserIds),
+          ),
+        );
+    }
     await dropProjectFromInvitations(ctx, current);
     const moved = { ...ctx, project: toProject(row) };
     // Epics stay in the source workspace, so their tickets here leave the ones that keep to it.

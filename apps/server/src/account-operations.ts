@@ -28,6 +28,7 @@ import {
   calendarFeeds,
   claims,
   comments,
+  discussionReads,
   eventAudiences,
   events,
   importRuns,
@@ -290,6 +291,7 @@ export const accountHandlers: Pick<
     await ctx.db.delete(notificationPreferences).where(eq(notificationPreferences.userId, id));
     await ctx.db.delete(notifications).where(eq(notifications.userId, id));
     await ctx.db.delete(subscriptions).where(eq(subscriptions.userId, id));
+    await ctx.db.delete(discussionReads).where(eq(discussionReads.userId, id));
     await ctx.db.delete(eventAudiences).where(eq(eventAudiences.userId, id));
     await ctx.db.delete(views).where(eq(views.userId, id));
     await ctx.db.delete(calendarFeeds).where(eq(calendarFeeds.createdBy, id));

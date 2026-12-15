@@ -47,6 +47,8 @@ export default {
     count_other: "{{count, number}} тикети",
     scheduledCount_one: "{{count, number}} закажан тикет",
     scheduledCount_other: "{{count, number}} закажани тикети",
+    unreadComments_one: "{{count, number}} непрочитан коментар",
+    unreadComments_other: "{{count, number}} непрочитани коментари",
   },
   move: {
     destination: "Одредиште",

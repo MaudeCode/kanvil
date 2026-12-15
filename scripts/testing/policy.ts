@@ -167,7 +167,7 @@ export const families: readonly Family[] = [
       "apps/server/src/cli/client.integration.test.ts": 3,
       "apps/server/src/consumers.test.ts": 4,
       "apps/server/src/custom-fields.test.ts": 8,
-      "apps/server/src/domain.test.ts": 73,
+      "apps/server/src/domain.test.ts": 74,
       "apps/server/src/epics.test.ts": 15,
       "apps/server/src/foundation.test.ts": 7,
       "apps/server/src/imports.test.ts": 9,
@@ -274,7 +274,11 @@ export const families: readonly Family[] = [
     1,
     "Narrow ticket-list layout, compact metadata, and label previews across widths and themes.",
   ),
-  spec("context.spec.ts", 1, "Sidebar resizing, context menus, and clipboard actions."),
+  spec(
+    "context.spec.ts",
+    2,
+    "Sidebar resizing, context menus, clipboard actions, and reply drafts.",
+  ),
   spec(
     "custom-fields.spec.ts",
     1,
@@ -346,7 +350,7 @@ export const families: readonly Family[] = [
     3,
     "Calendar and timeline layouts, date pickers, and calendar feed dialogs.",
   ),
-  spec("search.spec.ts", 1, "The search palette, keyboard navigation, hover cards, and paging."),
+  spec("search.spec.ts", 2, "The search palette, keyboard navigation, hover cards, and paging."),
   spec(
     "settings.spec.ts",
     5,

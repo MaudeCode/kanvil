@@ -218,6 +218,7 @@ export default {
     delete: "Hapus komentar",
     deleteConfirm: "Hapus permanen komentar ini?",
     commentRemoved: "Komentar tersebut telah dihapus.",
+    quoteReply: "Kutip dan balas",
   },
   markdown: {
     format: {

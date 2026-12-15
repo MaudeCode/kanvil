@@ -34,6 +34,7 @@ import {
   Wrench,
   FlaskConical,
   BookOpen,
+  MessageSquare,
   Search,
   X,
 } from "lucide-react";
@@ -948,6 +949,22 @@ export function CopyButton({
     >
       {copied ? <CheckIcon className="text-(--success)" /> : <Copy />}
     </IconButton>
+  );
+}
+export function TicketUnreadBadge({ count }: { count?: number | undefined }) {
+  if (!count || count <= 0) return null;
+  const label = t("ticket.list.unreadComments", { count });
+  return (
+    <Badge
+      variant="secondary"
+      data-slot="ticket-unread"
+      aria-label={label}
+      title={label}
+      className="mt-0.5 shrink-0 gap-1 px-1.5 text-[11px] text-primary tabular-nums"
+    >
+      <MessageSquare className="size-3" aria-hidden="true" />
+      <span>{count}</span>
+    </Badge>
   );
 }
 // A labelled value with a copy action; `inline` drops the label block for use inside a row.

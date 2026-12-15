@@ -1,6 +1,6 @@
 import { expect, test } from "./test.ts";
 import { signIn } from "./auth.ts";
-import { holdRequests } from "./controls.ts";
+import { holdRequests, signOut } from "./controls.ts";
 test("sidebar resizing and contextual ticket and project actions work", async ({
   page,
   context,
@@ -177,4 +177,198 @@ test("sidebar resizing and contextual ticket and project actions work", async ({
     (await page.request.get(`/api/v1/projects/${project.id}/tickets/${ticket.id}`)).status(),
   ).toBe(404);
   expect(errors).toEqual([]);
+});
+
+test("preserves reply drafts across preview switches, reload, and held submissions, opens latest unread, and quotes comments", async ({
+  page,
+  context,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "DRAFTUI", name: "Reply draft fixture" },
+    })
+  ).json();
+  const first = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: { title: "First discussion ticket", status: "todo" },
+    })
+  ).json();
+  const second = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: { title: "Second discussion ticket", status: "todo" },
+    })
+  ).json();
+  const key = await (
+    await page.request.post("/api/v1/credentials", {
+      data: { name: "Unread fixture agent", projectIds: [project.id], scopes: ["read", "write"] },
+    })
+  ).json();
+  const agentHeaders = { Authorization: `Bearer ${key.key}` };
+
+  // Post 54 agent comments in batches, then a 55th sequentially so it is strictly the latest unread.
+  for (let start = 0; start < 54; start += 18) {
+    await Promise.all(
+      Array.from({ length: 18 }, (_, offset) =>
+        page.request.post(`/api/v1/projects/${project.id}/tickets/${first.id}/comments`, {
+          headers: agentHeaders,
+          data: { body: `Agent update ${start + offset + 1}` },
+        }),
+      ),
+    );
+  }
+  const latestFirstComment = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets/${first.id}/comments`, {
+      headers: agentHeaders,
+      data: { body: "Agent update 55" },
+    })
+  ).json();
+
+  // Post an agent comment on `second`, then a newer non-comment status update so the Inbox group's
+  // primary event has no explicit comment anchor.
+  const secondComment = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets/${second.id}/comments`, {
+      headers: agentHeaders,
+      data: { body: "Needs review before merge" },
+    })
+  ).json();
+  await page.request.patch(`/api/v1/projects/${project.id}/tickets/${second.id}`, {
+    headers: agentHeaders,
+    data: { expectedVersion: second.version, changes: { status: "in_progress" } },
+  });
+
+  // Ticket list reports unread counts without per-ticket comment requests.
+  const listCommentReads: string[] = [];
+  const onRequest = (request: { method: () => string; url: () => string }) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname.endsWith("/comments"))
+      listCommentReads.push(request.url());
+  };
+  page.on("request", onRequest);
+  await page.goto(`/projects/${project.id}`);
+  const firstRow = page.locator(`.ticket-row[data-id="${first.id}"]`);
+  await expect(firstRow.locator('[data-slot="ticket-unread"]')).toHaveText("55");
+  expect(listCommentReads).toHaveLength(0);
+  page.off("request", onRequest);
+
+  // Opening `first` without an anchor jumps straight to the latest unread comment and clears row unread count.
+  await page.getByRole("link", { name: first.title, exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Preview", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: first.title, exact: true });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator(`#comment-${latestFirstComment.id}`)).toHaveAttribute(
+    "data-linked",
+    "true",
+  );
+  await expect(firstRow.locator('[data-slot="ticket-unread"]')).toHaveCount(0);
+
+  // Reply drafts stay separate per ticket across preview switches, reload, and another browser tab.
+  const composer = sheet.getByRole("textbox", { name: "Comment", exact: true });
+  await composer.fill("Draft for first ticket");
+  await sheet.getByRole("button", { name: "Next ticket", exact: true }).click();
+  const secondSheet = page.getByRole("dialog", { name: second.title, exact: true });
+  await expect(secondSheet).toBeVisible();
+  await secondSheet.getByRole("textbox", { name: "Comment", exact: true }).fill("Draft for second");
+  await secondSheet.getByRole("button", { name: "Previous ticket", exact: true }).click();
+  await expect(sheet).toBeVisible();
+  await expect(composer).toHaveValue("Draft for first ticket");
+
+  await page.reload();
+  await expect(sheet).toBeVisible();
+  await expect(composer).toHaveValue("Draft for first ticket");
+
+  // Cross-tab draft sync via storage event.
+  const secondTab = await context.newPage();
+  await secondTab.goto(`/projects/${project.id}/tickets/${first.id}`);
+  const tabComposer = secondTab.getByRole("textbox", { name: "Comment", exact: true });
+  await expect(tabComposer).toHaveValue("Draft for first ticket");
+  await tabComposer.fill("Synced from second tab");
+  await expect(composer).toHaveValue("Synced from second tab");
+  await secondTab.close();
+
+  // Accessible quote-and-reply preserves existing draft, keeps focus, mentions, and inline uploads.
+  const quotedArticle = sheet.locator("article[id^=comment-]").first();
+  const quotedText = (await quotedArticle.locator(".markdown").innerText()).trim();
+  await quotedArticle.getByRole("button", { name: "Quote and reply", exact: true }).click();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(`Synced from second tab\n\n> ${quotedText}\n\n`);
+  await composer.pressSequentially("@Test");
+  await page.getByRole("option", { name: /Test Owner/ }).click();
+  await expect(composer).toHaveValue(/\[@Test Owner\]\(mention:/);
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  await sheet
+    .getByLabel("Insert file into Comment", { exact: true })
+    .setInputFiles({ name: "quote-proof.png", mimeType: "image/png", buffer: pixel });
+  await expect(composer).toHaveValue(/quote-proof\.png/);
+
+  // Held submission preserves edits typed while submitting; failed submission keeps draft; clean retry clears it.
+  const commentsPath = `/api/v1/projects/${project.id}/tickets/${first.id}/comments`;
+  const release = await holdRequests(
+    page,
+    (url) => url.pathname === commentsPath,
+    (request) => request.method() === "POST",
+  );
+  const postedRequest = page.waitForRequest(
+    (request) => request.method() === "POST" && new URL(request.url()).pathname === commentsPath,
+  );
+  await sheet.getByRole("button", { name: "Comment", exact: true }).click();
+  await postedRequest;
+  await composer.fill("Follow-up typed during submission");
+  release();
+  await expect(
+    sheet.locator("article[id^=comment-]").filter({ hasText: "Synced from second tab" }),
+  ).toBeVisible();
+  await expect(composer).toHaveValue("Follow-up typed during submission");
+
+  await page.route(`**${commentsPath}`, (route) =>
+    route.request().method() === "POST" ? route.abort("failed") : route.continue(),
+  );
+  await sheet.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect(sheet.getByRole("alert")).toBeVisible();
+  await expect(composer).toHaveValue("Follow-up typed during submission");
+  await page.unroute(`**${commentsPath}`);
+  await sheet.getByRole("button", { name: "Comment", exact: true }).click();
+  await expect(
+    sheet.locator("article[id^=comment-]").filter({ hasText: "Follow-up typed during submission" }),
+  ).toBeVisible();
+  await expect(composer).toHaveValue("");
+
+  // Opening an Inbox group whose primary event is a non-comment update resolves unread discussion
+  // before marking the Inbox entries read and opens at the unread comment.
+  const freshSecondComment = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets/${second.id}/comments`, {
+      headers: agentHeaders,
+      data: { body: "Latest unread note from Inbox test" },
+    })
+  ).json();
+  const secondCurrent = (
+    await (await page.request.get(`/api/v1/projects/${project.id}/tickets/${second.id}`)).json()
+  ).ticket;
+  await page.request.patch(`/api/v1/projects/${project.id}/tickets/${second.id}`, {
+    headers: agentHeaders,
+    data: { expectedVersion: secondCurrent.version, changes: { priority: "high" } },
+  });
+  await page.goto("/inbox");
+  const inboxGroup = page.locator("[data-ticket-group]").filter({ hasText: second.key }).first();
+  await expect(inboxGroup).toBeVisible();
+  await inboxGroup.locator("[data-open]").first().click();
+  const inboxSheet = page.getByRole("dialog", { name: second.title, exact: true });
+  await expect(inboxSheet).toBeVisible();
+  await expect(inboxSheet.locator(`#comment-${freshSecondComment.id}`)).toHaveAttribute(
+    "data-linked",
+    "true",
+  );
+  await expect(inboxSheet.locator(`#comment-${secondComment.id}`)).toBeVisible();
+
+  // Sign-out clears private reply drafts from browser storage.
+  await inboxSheet.getByRole("textbox", { name: "Comment", exact: true }).fill("Clear on sign-out");
+  await page.request.delete(`/api/v1/credentials/${key.id}`);
+  await page.keyboard.press("Escape");
+  await signOut(page);
+  const remainingReplyDrafts = await page.evaluate(() =>
+    Object.keys(localStorage).filter((storageKey) => storageKey.includes(":reply:")),
+  );
+  expect(remainingReplyDrafts).toEqual([]);
 });

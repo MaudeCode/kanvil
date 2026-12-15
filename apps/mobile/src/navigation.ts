@@ -24,7 +24,7 @@ export type Routes = {
     collection?: "all" | "planning";
     viewId?: string;
   };
-  Ticket: { projectId: string; ticketId: string };
+  Ticket: { projectId: string; ticketId: string; commentId?: string };
   Edit: { projectId: string; ticketId?: string };
   WorkspaceSettings: { workspaceId: string; section?: string };
   ProjectSettings: { projectId: string; section?: string };

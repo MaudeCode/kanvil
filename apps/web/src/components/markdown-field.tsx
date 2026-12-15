@@ -3,7 +3,9 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useId,
+  useImperativeHandle,
   useRef,
   useState,
   type ClipboardEvent,
@@ -290,6 +292,10 @@ export function droppedFiles(data: DataTransfer | null) {
   return data?.files.length ? [...data.files] : [];
 }
 
+export interface MarkdownFieldHandle {
+  focusEnd: () => void;
+}
+
 export function MarkdownField({
   label,
   value,
@@ -302,6 +308,7 @@ export function MarkdownField({
   footer,
   mentions,
   onUpload,
+  editorRef,
 }: {
   label: string;
   value: string;
@@ -316,21 +323,49 @@ export function MarkdownField({
   mentions?: string;
   // Pasting, dropping, or picking files uploads them and embeds them in the text.
   onUpload?: InlineUpload;
+  editorRef?: RefObject<MarkdownFieldHandle | null>;
 }) {
   const id = useId(),
-    field = useRef<HTMLTextAreaElement>(null);
+    field = useRef<HTMLTextAreaElement>(null),
+    visualFocus = useRef<(() => void) | null>(null),
+    handledFocus = useRef(0),
+    [focusRequest, setFocusRequest] = useState(0);
   const [preferred, setPreferred] = usePreference(preferences.editor),
     [previewing, setPreviewing] = useState(false),
     // Set when the visual editor cannot keep this text; the field stays in Write until the person
     // picks Visual again.
-    [unsupported, setUnsupported] = useState(false);
+    [unsupported, setUnsupported] = useState(false),
+    [caret, setCaret] = useState(0),
+    [dismissed, setDismissed] = useState<number | null>(null);
   const mode = previewing ? "preview" : preferred === "visual" && !unsupported ? "visual" : "write";
+  useImperativeHandle(editorRef, () => ({
+    focusEnd: () => {
+      setPreviewing(false);
+      setFocusRequest((count) => count + 1);
+    },
+  }));
+  useEffect(() => {
+    if (!focusRequest || focusRequest === handledFocus.current || mode === "preview") return;
+    if (mode === "write") {
+      const element = field.current;
+      if (!element) return;
+      handledFocus.current = focusRequest;
+      element.focus();
+      const end = element.value.length;
+      element.setSelectionRange(end, end);
+      setCaret(end);
+      element.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (visualFocus.current) {
+      handledFocus.current = focusRequest;
+      visualFocus.current();
+    }
+  }, [focusRequest, mode]);
   const members = useQuery({
     ...api.query("list_members", { projectId: mentions ?? "" }),
     enabled: !!mentions,
   });
-  const [caret, setCaret] = useState(0),
-    [dismissed, setDismissed] = useState<number | null>(null);
   const typed = mentions ? typedMention(value, caret) : null;
   const matches = matchMembers(members.data ?? [], typed?.query ?? "");
   const suggestions = useSuggestions(matches.map((person) => person.userId));
@@ -518,6 +553,13 @@ export function MarkdownField({
               footer={footerAddon}
               {...(mentions ? { members: members.data ?? [] } : {})}
               {...(onUpload ? { onUpload } : {})}
+              focusRef={visualFocus}
+              onFocusReady={() => {
+                if (focusRequest && focusRequest !== handledFocus.current) {
+                  handledFocus.current = focusRequest;
+                  visualFocus.current?.();
+                }
+              }}
               onUnsupported={fallBack}
             />
           </Suspense>

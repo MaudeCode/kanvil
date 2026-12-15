@@ -44,6 +44,7 @@ export default {
     resizeColumn: "Ubah ukuran kolom {{column}}",
     count_other: "{{count, number}} tiket",
     scheduledCount_other: "{{count, number}} tiket terjadwal",
+    unreadComments_other: "{{count, number}} komentar belum dibaca",
   },
   move: {
     destination: "Tujuan",

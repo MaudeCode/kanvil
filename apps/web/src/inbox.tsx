@@ -201,11 +201,35 @@ export function Inbox({
 
   async function write<T>(
     change: () => Promise<T>,
+    options: { preserveCommentsForTicket?: string } = {},
   ): Promise<{ ok: true; value: T } | { ok: false }> {
     setPending(true);
     try {
       const value = await change();
       await cache.invalidateQueries({ queryKey: api.notificationsKey() });
+      await cache.invalidateQueries({
+        predicate: (query) => {
+          const [namespace, , name, input] = query.queryKey;
+          if (namespace !== "kanvil") return false;
+          if (
+            name === "list_comments" &&
+            options.preserveCommentsForTicket &&
+            typeof input === "object" &&
+            input !== null &&
+            "ticketId" in input &&
+            input.ticketId === options.preserveCommentsForTicket
+          )
+            return false;
+          return (
+            name === "list_tickets" ||
+            name === "list_my_work" ||
+            name === "list_epic_tickets" ||
+            name === "get_ticket" ||
+            name === "list_comments"
+          );
+        },
+        refetchType: "none",
+      });
       return { ok: true, value };
     } catch (cause) {
       reportError(cause);
@@ -215,7 +239,12 @@ export function Inbox({
     }
   }
 
-  function markEntries(targetEntries: NotificationEntry[], isRead: boolean, keep = true) {
+  function markEntries(
+    targetEntries: NotificationEntry[],
+    isRead: boolean,
+    keep = true,
+    preserveCommentsForTicket?: string,
+  ) {
     if (!targetEntries.length) return Promise.resolve(true);
     const ids = targetEntries.map((entry) => entry.id);
     if (search.view === "unread") {
@@ -230,8 +259,9 @@ export function Inbox({
         return next;
       });
     }
-    return write(() =>
-      runInBatches(ids, (batch) => api.markNotifications({ ids: batch, read: isRead })),
+    return write(
+      () => runInBatches(ids, (batch) => api.markNotifications({ ids: batch, read: isRead })),
+      preserveCommentsForTicket ? { preserveCommentsForTicket } : {},
     ).then((result) => result.ok);
   }
 
@@ -280,19 +310,55 @@ export function Inbox({
     });
   }
 
-  // Entries open in the app's preview sheet, which steps through them and marks them read.
+  // Entries open in the app's preview sheet, resolving unread discussion context before marking
+  // Inbox entries read so non-comment entries still jump to the latest unread comment.
   const preview = useTicketPreview();
+  function openTicketPreview(
+    projectId: string,
+    ticketId: string,
+    hash: string | undefined,
+    unreadEntries: NotificationEntry[],
+  ) {
+    const anchoredId = hash?.startsWith("comment-") ? hash.slice("comment-".length) : undefined;
+    if (unreadEntries.length) {
+      const resolve = anchoredId
+        ? cache.fetchQuery({
+            ...api.query("list_comments", { projectId, ticketId, aroundCommentId: anchoredId }),
+            staleTime: 0,
+          })
+        : cache
+            .fetchQuery({
+              ...api.query("list_comments", { projectId, ticketId, aroundUnread: true }),
+              staleTime: 0,
+            })
+            .then((data) => {
+              cache.setQueryData(
+                api.query("list_comments", { projectId, ticketId, offset: data.offset }).queryKey,
+                data,
+                { updatedAt: Date.now() },
+              );
+              return data;
+            });
+      void resolve
+        .catch(() => undefined)
+        .finally(() => {
+          void markEntries(unreadEntries, true, true, ticketId);
+        });
+    }
+    preview?.open({ ticketId, projectId, hash });
+  }
+
   function openGroup(group: InboxTicketGroup, focusId?: string) {
     const rowId = focusId ?? (group.entries.length === 1 ? group.latest.id : group.key);
     setActive(rowId);
     if (!group.ticketId) return null;
     const unreadEntries = group.entries.filter((entry) => !entry.readAt);
-    void markEntries(unreadEntries, true);
-    preview?.open({
-      ticketId: group.ticketId,
-      projectId: group.projectId,
-      hash: commentAnchorOf(group.primary.event),
-    });
+    openTicketPreview(
+      group.projectId,
+      group.ticketId,
+      commentAnchorOf(group.primary.event),
+      unreadEntries,
+    );
     return rowId;
   }
 
@@ -300,12 +366,12 @@ export function Inbox({
     setActive(entry.id);
     const ticketId = group.deleted ? null : ticketOf(entry);
     if (!ticketId) return;
-    if (!entry.readAt) void markEntries([entry], true);
-    preview?.open({
+    openTicketPreview(
+      entry.event.projectId,
       ticketId,
-      projectId: entry.event.projectId,
-      hash: commentAnchorOf(entry.event),
-    });
+      commentAnchorOf(entry.event),
+      entry.readAt ? [] : [entry],
+    );
   }
 
   function showByTicketId(ticketId: string) {

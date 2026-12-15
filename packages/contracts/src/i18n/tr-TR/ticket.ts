@@ -46,6 +46,8 @@ export default {
     count_other: "{{count, number}} talep",
     scheduledCount_one: "{{count, number}} zamanlanmış talep",
     scheduledCount_other: "{{count, number}} zamanlanmış talep",
+    unreadComments_one: "{{count, number}} okunmamış yorum",
+    unreadComments_other: "{{count, number}} okunmamış yorum",
   },
   move: {
     destination: "Hedef",

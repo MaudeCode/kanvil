@@ -408,6 +408,7 @@ export const comments = pgTable(
   },
   (table) => [
     index("comment_ticket").on(table.ticketId),
+    index("comment_ticket_order").on(table.ticketId, table.createdAt, table.id),
     index("comment_body_trgm").using("gin", table.body.op("gin_trgm_ops")),
   ],
 );
@@ -423,7 +424,10 @@ export const epicComments = pgTable(
       .notNull()
       .references(() => epics.id, { onDelete: "cascade" }),
   },
-  (table) => [index("epic_comment_epic").on(table.epicId)],
+  (table) => [
+    index("epic_comment_epic").on(table.epicId),
+    index("epic_comment_epic_order").on(table.epicId, table.createdAt, table.id),
+  ],
 );
 export const claims = pgTable("claims", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -767,6 +771,28 @@ export const subscriptions = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
   },
   (table) => [primaryKey({ columns: [table.ticketId, table.userId] })],
+);
+// Per-person read watermark for ticket discussion; reconciled with Inbox comment notifications.
+export const discussionReads = pgTable(
+  "ticket_discussion_reads",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    lastReadAt: timestamp("last_read_at", { withTimezone: true }).notNull(),
+    lastReadCommentId: uuid("last_read_comment_id"),
+    updatedAt: time("updated_at"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ticketId, table.userId] }),
+    index("discussion_read_user_project").on(table.userId, table.projectId),
+  ],
 );
 export const notificationPreferences = pgTable("notification_preferences", {
   userId: text("user_id")

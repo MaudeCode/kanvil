@@ -44,6 +44,7 @@ export default {
     resizeColumn: "调整“{{column}}”列宽",
     count_other: "{{count, number}} 个工单",
     scheduledCount_other: "{{count, number}} 个已排期工单",
+    unreadComments_other: "{{count, number}} 条未读评论",
   },
   move: {
     destination: "目标",

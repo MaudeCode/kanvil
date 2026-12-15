@@ -226,6 +226,7 @@ export default {
     delete: "Kommentar löschen",
     deleteConfirm: "Diesen Kommentar endgültig löschen?",
     commentRemoved: "Dieser Kommentar wurde entfernt.",
+    quoteReply: "Zitieren und antworten",
   },
   markdown: {
     format: {

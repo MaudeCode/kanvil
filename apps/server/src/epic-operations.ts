@@ -16,6 +16,7 @@ import type { ParsedInput } from "@kanvil/contracts";
 import { epics, epicComments, projects, tickets, workspaceMembers } from "./schema.ts";
 import { assertVersion, can, fail, one, workspace, type Context, type Handlers } from "./domain.ts";
 import { accessibleProjectRows } from "./project-access.ts";
+import { listEpicCommentWindow } from "./discussion.ts";
 import { labelOrder, openTicket, collectionPage } from "./ticket-operations.ts";
 import { user } from "./auth-schema.ts";
 import { publishWorkspace } from "./workspace-operations.ts";
@@ -231,20 +232,7 @@ export const epicHandlers: Pick<
   },
   async list_epic_comments(ctx, input) {
     one(await ctx.db.select({ id: epics.id }).from(epics).where(ownEpic(ctx, input.epicId)));
-    const where = and(
-      eq(epicComments.workspaceId, workspace(ctx).id),
-      eq(epicComments.epicId, input.epicId),
-    );
-    return {
-      items: await ctx.db
-        .select()
-        .from(epicComments)
-        .where(where)
-        .orderBy(asc(epicComments.createdAt), asc(epicComments.id))
-        .limit(input.limit)
-        .offset(input.offset),
-      total: await ctx.db.$count(epicComments, where),
-    };
+    return listEpicCommentWindow(ctx.db, workspace(ctx).id, input.epicId, input);
   },
   async add_epic_comment(ctx, input) {
     one(await ctx.db.select({ id: epics.id }).from(epics).where(ownEpic(ctx, input.epicId)));

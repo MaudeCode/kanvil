@@ -228,6 +228,7 @@ export default {
     delete: "Διαγραφή σχολίου",
     deleteConfirm: "Οριστική διαγραφή αυτού του σχολίου;",
     commentRemoved: "Αυτό το σχόλιο αφαιρέθηκε.",
+    quoteReply: "Παράθεση και απάντηση",
   },
   markdown: {
     format: {

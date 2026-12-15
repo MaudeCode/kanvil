@@ -72,6 +72,7 @@ import {
   Modal,
   RelativeTime,
   TicketIndicator,
+  TicketUnreadBadge,
   FormActions,
   IconButton,
   reportError,
@@ -272,14 +273,17 @@ const ticketColumns = (
     minSize: 200,
     cell: ({ row }) => (
       <div className="min-w-0">
-        <Link
-          dir="auto"
-          className="ticket-title block text-[13px] leading-5 font-normal whitespace-normal wrap-anywhere text-foreground hover:text-primary"
-          to="/projects/$projectId/tickets/$ticketId"
-          params={{ projectId: row.original.projectId, ticketId: row.original.id }}
-        >
-          {row.original.title}
-        </Link>
+        <div className="flex items-start gap-2">
+          <Link
+            dir="auto"
+            className="ticket-title block min-w-0 flex-1 text-[13px] leading-5 font-normal whitespace-normal wrap-anywhere text-foreground hover:text-primary"
+            to="/projects/$projectId/tickets/$ticketId"
+            params={{ projectId: row.original.projectId, ticketId: row.original.id }}
+          >
+            {row.original.title}
+          </Link>
+          <TicketUnreadBadge count={row.original.unreadCommentCount} />
+        </div>
         <TicketReadinessSummary ticket={row.original} eligibilityFiltered={eligibilityFiltered} />
       </div>
     ),

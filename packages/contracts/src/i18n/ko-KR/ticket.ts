@@ -44,6 +44,7 @@ export default {
     resizeColumn: "{{column}} 열 크기 조정",
     count_other: "티켓 {{count, number}}개",
     scheduledCount_other: "예정된 티켓 {{count, number}}개",
+    unreadComments_other: "읽지 않은 댓글 {{count, number}}개",
   },
   move: {
     destination: "대상",

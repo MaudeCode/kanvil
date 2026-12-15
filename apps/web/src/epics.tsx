@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams, useNavigate } from "@tanstack/react-router";
+import { Link, useParams, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Archive, ArrowLeft, Layers, Pencil, Plus } from "lucide-react";
-import type { Epic, Input, Output } from "@kanvil/contracts";
+import type { Epic, Input, TicketListRow } from "@kanvil/contracts";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
 import { api, useOperation, useWorkspaceAccess } from "./data.tsx";
 import { Discussion } from "./discussion.tsx";
@@ -28,6 +28,7 @@ import {
   Modal,
   PageHeader,
   SectionHeading,
+  TicketUnreadBadge,
   reportError,
 } from "./ui.tsx";
 import { Switch } from "@/components/ui/switch";
@@ -93,7 +94,7 @@ export function EpicDetail() {
   const members = useQuery({
     ...collection,
     queryFn: async ({ signal }) => {
-      const items: Output<"list_epic_tickets">["items"] = [];
+      const items: TicketListRow[] = [];
       let first = await collection.page(collection.initialPageParam, signal);
       items.push(...first.items);
       const { restrictedCount } = first;
@@ -110,6 +111,9 @@ export function EpicDetail() {
     },
   });
   const preview = useTicketPreview();
+  const anchor = useRouterState({
+    select: (state) => (state.location.search.peek ? "" : state.location.hash),
+  });
   usePreviewCollection(
     members.data?.items.map((ticket) => ticket.id) ?? [],
     (id) => {
@@ -245,11 +249,12 @@ export function EpicDetail() {
                           projectId={ticket.projectId}
                           ticketId={ticket.id}
                           ticket={ticket}
-                          className="min-w-0 break-words"
+                          className="min-w-0 flex-1 break-words"
                         >
                           <span className="mr-2 text-xs text-muted-foreground">{ticket.key}</span>{" "}
                           {ticket.title}
                         </TicketLink>
+                        <TicketUnreadBadge count={ticket.unreadCommentCount} />
                       </li>
                     ))}
                   </ul>
@@ -262,7 +267,7 @@ export function EpicDetail() {
         </section>
         <section>
           <SectionHeading title={t("detail.section.discussion")} />
-          <Discussion epic={epic} />
+          <Discussion epic={epic} anchor={anchor} />
         </section>
       </div>
       {editing && (

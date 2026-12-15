@@ -237,6 +237,7 @@ export default {
     delete: "Delete comment",
     deleteConfirm: "Permanently delete this comment?",
     commentRemoved: "That comment was removed.",
+    quoteReply: "Quote and reply",
   },
   // The Markdown field, its toolbar, and the visual editor.
   markdown: {

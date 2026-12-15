@@ -168,6 +168,7 @@ export function useProjectAccess(projectId: string) {
 }
 export function useLive() {
   const { api } = useConnection(),
+    identity = useIdentity(),
     restoring = useIsRestoring(),
     cache = useQueryClient(),
     [state, setState] = useState<"connecting" | "connected" | "offline" | "closed" | "signedOut">(
@@ -179,12 +180,12 @@ export function useLive() {
     void api
       .watch({
         signal: controller.signal,
-        invalidate: liveRefresh(cache, controller.signal),
+        invalidate: liveRefresh(cache, controller.signal, identity.id || undefined),
         onState: setState,
       })
       .catch(() => setState("signedOut"));
     return () => controller.abort();
-  }, [api, cache, restoring]);
+  }, [api, cache, identity.id, restoring]);
   return state;
 }
 

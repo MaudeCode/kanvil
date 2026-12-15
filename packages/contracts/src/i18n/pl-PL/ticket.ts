@@ -58,6 +58,10 @@ export default {
     scheduledCount_few: "{{count, number}} zaplanowane zadania",
     scheduledCount_many: "{{count, number}} zaplanowanych zadań",
     scheduledCount_other: "{{count, number}} zaplanowanego zadania",
+    unreadComments_one: "{{count, number}} nieprzeczytany komentarz",
+    unreadComments_few: "{{count, number}} nieprzeczytane komentarze",
+    unreadComments_many: "{{count, number}} nieprzeczytanych komentarzy",
+    unreadComments_other: "{{count, number}} nieprzeczytanego komentarza",
   },
   // Moving a ticket to another project.
   move: {
