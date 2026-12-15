@@ -114,6 +114,8 @@ export const projects = pgTable(
     visibility: text("visibility").notNull().default("private"),
     // Anonymous read-only access through /api/public; independent of membership and visibility.
     publicReadEnabled: boolean("public_read_enabled").notNull().default(false),
+    // Untrusted projects hidden from machine credentials without the `quarantine` scope.
+    quarantined: boolean("quarantined").notNull().default(false),
     id: uuid("id").primaryKey().defaultRandom(),
     key: text("key").notNull().unique(),
     name: text("name").notNull(),

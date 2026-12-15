@@ -141,6 +141,10 @@ export default {
         description:
           "Projekt- und Arbeitsbereichseinstellungen sowie Mitgliedschaften ändern, soweit Ihre Rolle es erlaubt.",
       },
+      quarantine: {
+        name: "Auf Projekte in Quarantäne zugreifen",
+        description: "Erlaubt diesem Schlüssel den Zugriff auf als Quarantäne markierte Projekte.",
+      },
     },
     expiry: {
       "7": "7 Tage",
@@ -192,6 +196,11 @@ export default {
     accessPrivate:
       "Nur von Ihnen hinzugefügte Mitglieder und Administratoren des Arbeitsbereichs sehen dieses Projekt.",
     accessUpdated: "Projektzugriff aktualisiert",
+    quarantine: "Quarantäne",
+    quarantineDescription:
+      "Dieses Projekt vor API-Schlüsseln und MCP-Clients ohne Quarantäne-Bereich verbergen.",
+    quarantineOn: "Quarantäne aktiviert",
+    quarantineOff: "Quarantäne deaktiviert",
     visibility: { workspace: "Alle im Arbeitsbereich", private: "Nur Projektmitglieder" },
     workspace: "Arbeitsbereich",
     workspaceSettings: "Einstellungen des Arbeitsbereichs",

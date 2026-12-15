@@ -141,6 +141,10 @@ export default {
         description:
           "Rolünüzün izin verdiği proje ve çalışma alanı ayarlarını ve üyeliklerini değiştirin.",
       },
+      quarantine: {
+        name: "Karantinadaki projelere eriş",
+        description: "Bu anahtarın karantina olarak işaretlenen projelere ulaşmasına izin verin.",
+      },
     },
     expiry: {
       "7": "7 gün",
@@ -191,6 +195,11 @@ export default {
     accessPrivate:
       "Bu projeyi yalnızca eklediğiniz üyeler ve çalışma alanı yöneticileri görebilir.",
     accessUpdated: "Proje erişimi güncellendi",
+    quarantine: "Karantina",
+    quarantineDescription:
+      "Karantina kapsamına sahip olmayan API anahtarlarından ve MCP istemcilerinden bu projeyi gizleyin.",
+    quarantineOn: "Karantina açık",
+    quarantineOff: "Karantina kapalı",
     visibility: { workspace: "Çalışma alanındaki herkes", private: "Yalnızca proje üyeleri" },
     workspace: "Çalışma alanı",
     workspaceSettings: "Çalışma alanı ayarları",

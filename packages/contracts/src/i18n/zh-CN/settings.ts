@@ -133,6 +133,10 @@ export default {
         name: "管理项目和工作区",
         description: "在角色允许的范围内更改项目和工作区的设置及成员。",
       },
+      quarantine: {
+        name: "访问隔离项目",
+        description: "允许此密钥访问标记为隔离的项目。",
+      },
     },
     expiry: {
       "7": "7 天",
@@ -178,6 +182,10 @@ export default {
     accessWorkspace: "工作区成员根据其工作区角色获得访问权限。",
     accessPrivate: "只有你添加的成员和工作区管理员可以查看此项目。",
     accessUpdated: "项目访问权限已更新",
+    quarantine: "隔离",
+    quarantineDescription: "对未持有 quarantine 权限范围的 API 密钥和 MCP 客户端隐藏此项目。",
+    quarantineOn: "已开启隔离",
+    quarantineOff: "已关闭隔离",
     visibility: { workspace: "工作区内所有人", private: "仅项目成员" },
     workspace: "工作区",
     workspaceSettings: "工作区设置",

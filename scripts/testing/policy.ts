@@ -181,6 +181,7 @@ export const families: readonly Family[] = [
       "apps/server/src/project-repositories.test.ts": 8,
       "apps/server/src/public-boards.test.ts": 18,
       "apps/server/src/public-read.test.ts": 7,
+      "apps/server/src/quarantine.test.ts": 4,
       "apps/server/src/relocation.test.ts": 12,
       "apps/server/src/reminders.test.ts": 5,
       "apps/server/src/search-auth.test.ts": 1,
@@ -322,8 +323,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "project-lifecycle.spec.ts",
-    2,
-    "Archive, restore, move, and delete flows with read-only notices and typed confirmation, and linked repositories that survive a reload.",
+    3,
+    "Archive, restore, move, and delete flows with read-only notices and typed confirmation, linked repositories that survive a reload, and the project quarantine toggle.",
   ),
   spec(
     "public-sharing.spec.ts",

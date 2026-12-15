@@ -141,6 +141,10 @@ export default {
         description:
           "Wijzig instellingen en lidmaatschap van projecten en werkruimten waar je rol dat toestaat.",
       },
+      quarantine: {
+        name: "Toegang tot projecten in quarantaine",
+        description: "Sta deze sleutel toe projecten te bereiken die in quarantaine staan.",
+      },
     },
     expiry: {
       "7": "7 dagen",
@@ -190,6 +194,11 @@ export default {
     accessWorkspace: "Leden van de werkruimte krijgen toegang via hun werkruimterol.",
     accessPrivate: "Alleen leden die je toevoegt en werkruimtebeheerders zien dit project.",
     accessUpdated: "Projecttoegang bijgewerkt",
+    quarantine: "Quarantaine",
+    quarantineDescription:
+      "Verberg dit project voor API-sleutels en MCP-clients zonder het quarantaine-bereik.",
+    quarantineOn: "Quarantaine aan",
+    quarantineOff: "Quarantaine uit",
     visibility: { workspace: "Iedereen in de werkruimte", private: "Alleen projectleden" },
     workspace: "Werkruimte",
     workspaceSettings: "Werkruimte-instellingen",

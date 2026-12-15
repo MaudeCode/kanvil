@@ -296,6 +296,7 @@ export function createAuth(database: Database, config: Config) {
           "kanvil:write",
           "kanvil:claim",
           "kanvil:admin",
+          "kanvil:quarantine",
         ],
       }),
       cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),

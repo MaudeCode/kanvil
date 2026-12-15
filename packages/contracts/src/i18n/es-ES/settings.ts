@@ -141,6 +141,10 @@ export default {
         description:
           "Cambie la configuración y los miembros de proyectos y espacios de trabajo cuando su rol lo permita.",
       },
+      quarantine: {
+        name: "Acceder a proyectos en cuarentena",
+        description: "Permite que esta clave acceda a los proyectos marcados en cuarentena.",
+      },
     },
     expiry: {
       "7": "7 días",
@@ -194,6 +198,11 @@ export default {
     accessPrivate:
       "Solo los miembros que añada y los administradores del espacio de trabajo pueden ver este proyecto.",
     accessUpdated: "Acceso al proyecto actualizado",
+    quarantine: "Cuarentena",
+    quarantineDescription:
+      "Oculta este proyecto a las claves API y clientes MCP que no tengan el ámbito de cuarentena.",
+    quarantineOn: "Cuarentena activada",
+    quarantineOff: "Cuarentena desactivada",
     visibility: {
       workspace: "Todos los miembros del espacio de trabajo",
       private: "Solo los miembros del proyecto",

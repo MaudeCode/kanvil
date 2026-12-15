@@ -19,6 +19,9 @@ it("limits intake to creating tickets and their attachments while preserving ord
   for (const scope of ["write", "claim", "admin"] as const)
     expect(hasScope({ ...actor, scopes: [scope] }, "read")).toBe(true);
   expect(hasScope({ ...actor, scopes: [] }, "read")).toBe(false);
+  expect(hasScope({ ...actor, scopes: ["admin"] }, "quarantine")).toBe(false);
+  expect(hasScope({ ...actor, scopes: ["quarantine"] }, "quarantine")).toBe(true);
+  expect(hasScope({ ...actor, scopes: ["quarantine"] }, "read")).toBe(false);
 });
 
 describe("session write limiter", () => {

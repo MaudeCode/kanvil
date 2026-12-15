@@ -140,6 +140,10 @@ export default {
         description:
           "Ubah pengaturan dan keanggotaan proyek serta ruang kerja jika peran Anda mengizinkannya.",
       },
+      quarantine: {
+        name: "Akses proyek karantina",
+        description: "Izinkan kunci ini mengakses proyek yang ditandai sebagai karantina.",
+      },
     },
     expiry: {
       "7": "7 hari",
@@ -188,6 +192,11 @@ export default {
     accessPrivate:
       "Hanya anggota yang Anda tambahkan dan administrator ruang kerja yang dapat melihat proyek ini.",
     accessUpdated: "Akses proyek diperbarui",
+    quarantine: "Karantina",
+    quarantineDescription:
+      "Sembunyikan proyek ini dari kunci API dan klien MCP kecuali memiliki cakupan karantina.",
+    quarantineOn: "Karantina aktif",
+    quarantineOff: "Karantina nonaktif",
     visibility: { workspace: "Semua orang di ruang kerja", private: "Hanya anggota proyek" },
     workspace: "Ruang kerja",
     workspaceSettings: "Pengaturan ruang kerja",

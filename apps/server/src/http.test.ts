@@ -537,7 +537,7 @@ describe("HTTP, realtime, and MCP", () => {
   });
   it("rejects intake credentials combined with another scope", async () => {
     const project = await newProject();
-    for (const scope of ["read", "write", "claim", "admin"]) {
+    for (const scope of ["read", "write", "claim", "admin", "quarantine"]) {
       const response = await request("/api/v1/credentials", {
         method: "POST",
         headers: sessionHeaders(),

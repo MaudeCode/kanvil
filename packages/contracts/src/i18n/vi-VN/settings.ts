@@ -141,6 +141,10 @@ export default {
         description:
           "Thay đổi cài đặt và thành viên của dự án và không gian làm việc trong phạm vi vai trò cho phép.",
       },
+      quarantine: {
+        name: "Truy cập dự án cách ly",
+        description: "Cho phép khóa này truy cập các dự án được đánh dấu cách ly.",
+      },
     },
     expiry: {
       "7": "7 ngày",
@@ -191,6 +195,11 @@ export default {
     accessPrivate:
       "Chỉ thành viên bạn thêm và quản trị viên không gian làm việc mới thấy dự án này.",
     accessUpdated: "Đã cập nhật quyền truy cập dự án",
+    quarantine: "Cách ly",
+    quarantineDescription:
+      "Ẩn dự án này khỏi các khóa API và ứng dụng MCP không có phạm vi cách ly.",
+    quarantineOn: "Đã bật cách ly",
+    quarantineOff: "Đã tắt cách ly",
     visibility: {
       workspace: "Mọi người trong không gian làm việc",
       private: "Chỉ thành viên dự án",

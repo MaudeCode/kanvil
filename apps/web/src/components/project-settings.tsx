@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { capabilitiesOf, projectRepositories, type Output, type Project } from "@kanvil/contracts";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 import { api, useOperation, useProjectAccess, useWorkspace } from "../data.tsx";
 import {
   Button,
@@ -158,6 +159,7 @@ export function ProjectSettings({
                 <SelectItem value="private">{t("settings.project.visibility.private")}</SelectItem>
               </Select>
             </SettingRow>
+            <ProjectQuarantine project={project} canAdmin={access.canManage} />
             <TicketPrefix project={project} canAdmin={access.canManage} />
             <ProjectRepositories project={project} canAdmin={access.canManage} />
             <PublicLink project={project} canAdmin={access.canShare} />
@@ -238,6 +240,40 @@ export function ProjectSettings({
         </SettingsPanel>
       </SettingsLayout>
     </>
+  );
+}
+
+function ProjectQuarantine({ project, canAdmin }: { project: Project; canAdmin: boolean }) {
+  const update = useOperation("update_project");
+  return (
+    <SettingRow
+      title={t("settings.project.quarantine")}
+      description={t("settings.project.quarantineDescription")}
+    >
+      <Switch
+        aria-label={t("settings.project.quarantine")}
+        checked={project.quarantined}
+        disabled={!canAdmin || update.isPending}
+        onCheckedChange={(quarantined) => {
+          void update
+            .mutateAsync({
+              projectId: project.id,
+              expectedVersion: project.version,
+              name: project.name,
+              description: project.description,
+              quarantined,
+            })
+            .then(() =>
+              toast.success(
+                quarantined
+                  ? t("settings.project.quarantineOn")
+                  : t("settings.project.quarantineOff"),
+              ),
+            )
+            .catch(reportError);
+        }}
+      />
+    </SettingRow>
   );
 }
 

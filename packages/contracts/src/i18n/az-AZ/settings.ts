@@ -141,6 +141,10 @@ export default {
         description:
           "Rolunuzun icazə verdiyi layihə və iş məkanı parametrlərini və üzvlükləri dəyişin.",
       },
+      quarantine: {
+        name: "Karantindəki layihələrə giriş",
+        description: "Bu açarın karantin kimi işarələnmiş layihələrə çatmasına icazə verin.",
+      },
     },
     expiry: {
       "7": "7 gün",
@@ -191,6 +195,11 @@ export default {
     accessPrivate:
       "Bu layihəni yalnız əlavə etdiyiniz üzvlər və iş sahəsi administratorları görə bilər.",
     accessUpdated: "Layihəyə giriş yeniləndi",
+    quarantine: "Karantin",
+    quarantineDescription:
+      "Karantin əhatəsi olmayan API açarlarından və MCP müştərilərindən bu layihəni gizlədin.",
+    quarantineOn: "Karantin aktivdir",
+    quarantineOff: "Karantin deaktivdir",
     visibility: { workspace: "İş sahəsindəki hər kəs", private: "Yalnız layihə üzvləri" },
     workspace: "İş sahəsi",
     workspaceSettings: "İş sahəsi parametrləri",

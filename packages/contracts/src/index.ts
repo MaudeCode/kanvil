@@ -97,7 +97,7 @@ export const isPresetColor = (value: string): value is (typeof projectIconColors
 export const isHexColor = (value: string) => hexColor.safeParse(value).success;
 export const hasAdminRole = (role: string | null | undefined) =>
   role?.split(",").includes("admin") ?? false;
-export const scopes = ["read", "write", "claim", "admin", "intake"] as const;
+export const scopes = ["read", "write", "claim", "admin", "intake", "quarantine"] as const;
 export const attachmentLimit = 10_000_000;
 // An inline upload staged before its ticket exists stays claimable for this long.
 export const stagedUploadLifetime = 86_400_000;
@@ -682,6 +682,9 @@ export const projectSchema = z.object({
   // Anyone with the project's public link can read its public projection. Servers that predate
   // public sharing omit it.
   publicReadEnabled: z.boolean().default(false),
+  // Untrusted projects hidden from machine credentials unless they hold the `quarantine` scope.
+  // Servers that predate quarantine omit it.
+  quarantined: z.boolean().default(false),
   id: z.uuid(),
   key: z.string(),
   name: z.string(),
@@ -2587,6 +2590,7 @@ export const operations = {
         expectedVersion: version,
         visibility: z.enum(["workspace", "private"]).optional(),
         publicReadEnabled: z.boolean().optional(),
+        quarantined: z.boolean().optional(),
         name: text.max(120),
         description: z.string().max(5000),
         key: projectKey.optional(),
@@ -2597,7 +2601,7 @@ export const operations = {
     "PATCH",
     "/projects/{projectId}",
     "admin",
-    "Update project details. A new `key` re-keys every ticket of the project; the previous prefix stays reserved for the project, and the project and every key issued under it keep resolving. `publicReadEnabled` shares or stops sharing the project's read-only public view (see the public operations). `repositories` replaces the project's linked git remotes (at most 20), and any `projectId` then accepts one of them; within a workspace only one unarchived project can hold a remote.",
+    "Update project details. A new `key` re-keys every ticket of the project; the previous prefix stays reserved for the project, and the project and every key issued under it keep resolving. `publicReadEnabled` shares or stops sharing the project's read-only public view (see the public operations). `quarantined` hides the project from API credentials and MCP clients that do not hold the `quarantine` scope. `repositories` replaces the project's linked git remotes (at most 20), and any `projectId` then accepts one of them; within a workspace only one unarchived project can hold a remote.",
   ),
   move_project: op(
     projectInput

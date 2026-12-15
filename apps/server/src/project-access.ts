@@ -11,6 +11,12 @@ import {
 import { projects, workspaceRoles } from "./schema.ts";
 import { user } from "./auth-schema.ts";
 import type { Actor, Context } from "./domain.ts";
+export const intakeOnly = (actor: Actor) =>
+  actor.scopes.length > 0 && actor.scopes.every((scope) => scope === "intake");
+// Machine actors (API keys and MCP OAuth clients) reach a quarantined project only when they hold
+// the `quarantine` scope, or hold exclusive `intake` scope under its own create/attach limits.
+export const canAccessQuarantined = (actor: Actor) =>
+  !actor.machine || actor.scopes.includes("quarantine") || intakeOnly(actor);
 // One effective-role rule serves requests, discovery, notifications, and delivery revalidation.
 // A deleted project grants no role. `workspaceId` evaluates the role as if the project lived there,
 // which is how a workspace move previews who loses or gains access. `held: "id"` names the role
@@ -74,6 +80,7 @@ export async function projectAccess(
   actor: Actor,
   row: typeof projects.$inferSelect,
 ): Promise<Access | undefined> {
+  if (row.quarantined && !canAccessQuarantined(actor)) return undefined;
   if (actor.admin) return instanceAdministration;
   const result = (
     await db
@@ -111,6 +118,7 @@ export async function accessibleProjectRows(
             ? isNotNull(projects.archivedAt)
             : isNull(projects.archivedAt),
         workspaceId ? eq(projects.workspaceId, workspaceId) : undefined,
+        !canAccessQuarantined(actor) ? eq(projects.quarantined, false) : undefined,
         actor.admin ? undefined : isNotNull(projectRoleSQL(actor.id, projects.id)),
         actor.projectIds
           ? actor.projectIds.length

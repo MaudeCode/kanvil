@@ -146,6 +146,10 @@ export default {
         description:
           "Change project and workspace settings and membership where your role allows it.",
       },
+      quarantine: {
+        name: "Access quarantined projects",
+        description: "Allow this key to reach projects marked quarantined.",
+      },
     },
     // Key lifetimes; 90 days is the default.
     expiry: {
@@ -200,6 +204,11 @@ export default {
     accessWorkspace: "Workspace members inherit access from their workspace role.",
     accessPrivate: "Only members you add and workspace administrators can see this project.",
     accessUpdated: "Project access updated",
+    quarantine: "Quarantine",
+    quarantineDescription:
+      "Hide this project from API keys and MCP clients unless they hold the quarantine scope.",
+    quarantineOn: "Quarantine on",
+    quarantineOff: "Quarantine off",
     visibility: { workspace: "Everyone in the workspace", private: "Only project members" },
     workspace: "Workspace",
     workspaceSettings: "Workspace settings",
