@@ -11,8 +11,7 @@ const optionalEnv = <T extends z.ZodType>(schema: T) =>
 const envSchema = z
   .object({
     DATABASE_URL: z.url(),
-    // PostgreSQL connections per process; see database.ts. The outbox holds a lock connection while
-    // it queries, so the domain pool needs at least two.
+    // PostgreSQL connections per process; see database.ts.
     KANVIL_DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(1000).default(10),
     KANVIL_INTEGRATION_POOL_MAX: z.coerce.number().int().min(1).max(1000).default(4),
     KANVIL_DATABASE_ACQUIRE_TIMEOUT_MS: z.coerce

@@ -22,6 +22,7 @@ import { applicationVersion } from "./version.ts";
 import type { Instance } from "./instance.ts";
 import { decodeImage, imageResponse, type BlobStorage } from "./blob-storage.ts";
 import { brokerEndpoint, type EventDelivery } from "./event-delivery.ts";
+import { outboxStatus } from "./outbox.ts";
 import type { createTicketSearch } from "./search.ts";
 
 export function registerInstanceRoutes(
@@ -135,6 +136,7 @@ export function registerInstanceRoutes(
         secretConfigured: !!broker?.url,
         ...delivery.status(),
       },
+      outbox: await outboxStatus(database),
       deployment: {
         url: instance.config.KANVIL_URL,
         version: applicationVersion,

@@ -44,7 +44,16 @@ import {
   providerOf,
   readRepositorySettings,
 } from "./repository-operations.ts";
-import { connectionWriter, finish, quiet, recordHealth, retry, type Job } from "./outbox.ts";
+import {
+  connectionWriter,
+  finish,
+  lockDeliveryTarget,
+  quiet,
+  recordHealth,
+  releaseLease,
+  retry,
+  type Job,
+} from "./outbox.ts";
 import { DeliveryError } from "./adapters/outbound.ts";
 import type {
   OutboundRequest,
@@ -630,7 +639,11 @@ export async function sendIssueSync(
   drivers: RepositoryDrivers,
   job: Job,
   event: typeof events.$inferSelect | null,
+  options: { now?: () => Date; recovered?: boolean; signal?: AbortSignal | undefined } = {},
 ) {
+  const clock = options.now ?? (() => new Date()),
+    recovered = options.recovered ?? false,
+    signal = options.signal;
   const loaded = (
     await database.db
       .select({
@@ -646,10 +659,17 @@ export async function sendIssueSync(
       .innerJoin(projects, eq(projects.id, repositoryConnections.projectId))
       .where(eq(issueLinks.id, job.issueLinkId ?? ""))
   )[0];
-  if (!loaded) return finish(database.db, job, "link_removed");
+  if (!loaded) {
+    await finish(database.db, job, "link_removed", clock());
+    return;
+  }
   const { link, ticket, connection } = loaded;
-  if (intakeQuarantined(ticket))
-    return locked(database, async (db) => {
+  if (signal?.aborted) {
+    if (!recovered) await releaseLease(database.db, job);
+    return;
+  }
+  if (intakeQuarantined(ticket)) {
+    await locked(database, async (db) => {
       const current = (
         await db
           .select({ holdReason: tickets.holdReason })
@@ -658,8 +678,11 @@ export async function sendIssueSync(
       )[0];
       // Triage may have requalified this still-pending job while the worker waited for the lock.
       if (!current || intakeQuarantined(current))
-        await finish(db, job, current ? "quarantined" : "link_removed");
+        await finish(db, job, current ? "quarantined" : "link_removed", clock());
+      else if (!recovered) await releaseLease(db, job);
     });
+    return;
+  }
   // Writes act for the connecting administrator, so they stop with that person's write access.
   const skip = connection.paused
     ? "paused"
@@ -672,9 +695,9 @@ export async function sendIssueSync(
           : null;
   // Lost access and archiving end without a resume that would send the change, so the link stops
   // for review instead of claiming to sync; a paused connection queues its links again on resume.
-  if (skip === "access_revoked" || skip === "project_archived")
-    return locked(database, async (db) => {
-      await finish(db, job, skip);
+  if (skip === "access_revoked" || skip === "project_archived") {
+    await locked(database, async (db) => {
+      if (!(await finish(db, job, skip, clock()))) return;
       const current = await fresh(db, link.id);
       if (current?.state === "active" || current?.state === "creating")
         await setLink(db, connection.projectId, current, {
@@ -682,14 +705,15 @@ export async function sendIssueSync(
           reason: skip,
         });
     });
-  if (skip) return finish(database.db, job, skip);
+    return;
+  }
+  if (skip) {
+    await finish(database.db, job, skip, clock());
+    return;
+  }
   const driver = driverFor(drivers, connection),
     { token } = readRepositorySettings(secrets, connection.settings),
     projectId = connection.projectId;
-  const settle = async (sent: Sent) => {
-    await recordHealth(database, job, sent.ok ? null : sent.error.code);
-    return sent;
-  };
 
   if (job.eventId) {
     const commentId = z.uuid().safeParse(event?.data.commentId);
@@ -702,79 +726,148 @@ export async function sendIssueSync(
             .where(and(eq(comments.id, commentId.data), eq(comments.ticketId, ticket.id)))
         )[0]
       : undefined;
-    if (!comment) return finish(database.db, job, "comment_removed");
+    if (!comment) {
+      await finish(database.db, job, "comment_removed", clock());
+      return;
+    }
     const copied = await database.db
       .select({ id: syncedComments.remoteId })
       .from(syncedComments)
       .where(
         and(eq(syncedComments.linkId, link.id), eq(syncedComments.commentId, comment.comment.id)),
       );
-    if (copied.length) return finish(database.db, job, null);
-    if (link.state !== "active" || link.number === null) return finish(database.db, job, "paused");
-    const sent = await settle(
-      await call(
-        senders,
-        driver.comment(
-          connection,
-          token,
-          { kind: "issue", number: link.number },
-          `${quiet(comment.comment.body)}\n\n— ${quiet(comment.author ?? "Someone")} in Kanvil\n\n<!-- kanvil:comment:${comment.comment.id} -->`,
-        ),
+    if (copied.length) {
+      await finish(database.db, job, null, clock());
+      return;
+    }
+    if (link.state !== "active" || link.number === null) {
+      await finish(database.db, job, "paused", clock());
+      return;
+    }
+    if (recovered) {
+      // A previous worker's lease expired while sending this comment; the host may have taken it,
+      // so never post a duplicate and let its webhook confirm by marker.
+      await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, job);
+        const at = clock();
+        if (await finish(tx, job, "lease_expired", at))
+          await recordHealth(tx, job, "lease_expired", at);
+      });
+      return;
+    }
+    if (signal?.aborted) {
+      await releaseLease(database.db, job);
+      return;
+    }
+    const sent = await call(senders, {
+      ...driver.comment(
+        connection,
+        token,
+        { kind: "issue", number: link.number },
+        `${quiet(comment.comment.body)}\n\n— ${quiet(comment.author ?? "Someone")} in Kanvil\n\n<!-- kanvil:comment:${comment.comment.id} -->`,
       ),
-    );
-    if (!sent.ok)
-      // A comment the host may have taken is not sent again; its webhook records it by the marker.
-      return sent.error.retry && unsent(sent.error)
-        ? retry(database, job, sent.error.code)
-        : finish(database.db, job, sent.error.code);
+      signal,
+    });
+    if (signal?.aborted) return;
+    if (!sent.ok) {
+      await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, job);
+        const at = clock();
+        // A comment the host may have taken is not sent again; its webhook records it by the marker.
+        const won =
+          sent.error.retry && unsent(sent.error)
+            ? await retry(tx, job, sent.error.code, at)
+            : await finish(tx, job, sent.error.code, at);
+        if (won) await recordHealth(tx, job, sent.error.code, at);
+      });
+      return;
+    }
     const answer = z
       .object({ id: z.union([z.number(), z.string()]) })
       .safeParse(safeJson(sent.body));
-    if (answer.success)
-      await database.db
-        .insert(syncedComments)
-        .values({
-          linkId: link.id,
-          commentId: comment.comment.id,
-          remoteId: String(answer.data.id),
-        })
-        .onConflictDoNothing();
-    return finish(database.db, job, answer.success ? null : "unverified");
+    await database.db.transaction(async (tx) => {
+      await lockDeliveryTarget(tx, job);
+      const at = clock();
+      if (!(await finish(tx, job, answer.success ? null : "unverified", at))) return;
+      await recordHealth(tx, job, null, at);
+      if (answer.success)
+        await tx
+          .insert(syncedComments)
+          .values({
+            linkId: link.id,
+            commentId: comment.comment.id,
+            remoteId: String(answer.data.id),
+          })
+          .onConflictDoNothing();
+    });
+    return;
   }
 
   if (link.state === "creating") {
+    if (recovered) {
+      // A previous worker's lease expired before acknowledging issue creation; the host may have
+      // created the issue, so never create it blindly again.
+      await locked(database, async (db) => {
+        const at = clock();
+        if (!(await finish(db, job, "lease_expired", at))) return;
+        await recordHealth(db, job, "lease_expired", at);
+        const current = await fresh(db, link.id);
+        if (current?.state === "creating")
+          await setLink(db, projectId, current, { state: "unknown", reason: "lease_expired" });
+      });
+      return;
+    }
+    if (signal?.aborted) {
+      await releaseLease(database.db, job);
+      return;
+    }
     const content = localContent(ticket);
-    const sent = await settle(
-      await call(
-        senders,
-        driver.createIssue(connection, token, {
-          title: content.title,
-          description: issueBody(ticket.id, content.description),
-        }),
-      ),
-    );
+    const sent = await call(senders, {
+      ...driver.createIssue(connection, token, {
+        title: content.title,
+        description: issueBody(ticket.id, content.description),
+      }),
+      signal,
+    });
+    if (signal?.aborted) return;
     if (!sent.ok) {
       if (unsent(sent.error)) {
-        if (sent.error.retry && job.attempts < 4) return retry(database, job, sent.error.code);
+        if (sent.error.retry && job.attempts < 4) {
+          await database.db.transaction(async (tx) => {
+            await lockDeliveryTarget(tx, job);
+            const at = clock();
+            if (await retry(tx, job, sent.error.code, at))
+              await recordHealth(tx, job, sent.error.code, at);
+          });
+          return;
+        }
         // Refused outright: no issue exists, and creating it again is the administrator's call.
-        return locked(database, async (db) => {
-          await finish(db, job, sent.error.code);
+        await locked(database, async (db) => {
+          const at = clock();
+          if (!(await finish(db, job, sent.error.code, at))) return;
+          await recordHealth(db, job, sent.error.code, at);
           const current = await fresh(db, link.id);
           if (current?.state === "creating")
             await setLink(db, projectId, current, { state: "paused", reason: sent.error.code });
         });
+        return;
       }
       // The host may have created the issue: never create it blindly again.
-      return locked(database, async (db) => {
-        await finish(db, job, sent.error.code);
+      await locked(database, async (db) => {
+        const at = clock();
+        if (!(await finish(db, job, sent.error.code, at))) return;
+        await recordHealth(db, job, sent.error.code, at);
         const current = await fresh(db, link.id);
         if (current?.state === "creating")
           await setLink(db, projectId, current, { state: "unknown", reason: sent.error.code });
       });
+      return;
     }
     const issue = readIssue(driver, sent.body);
-    return locked(database, async (db) => {
-      await finish(db, job, issue ? null : "unverified");
+    await locked(database, async (db) => {
+      const at = clock();
+      if (!(await finish(db, job, issue ? null : "unverified", at))) return;
+      await recordHealth(db, job, null, at);
       const current = await fresh(db, link.id);
       // The issue's webhook may have confirmed it first.
       if (current?.state !== "creating") return;
@@ -789,51 +882,88 @@ export async function sendIssueSync(
         base,
         state: "active",
         reason: null,
-        syncedFrom: new Date(),
+        syncedFrom: at,
       });
       const now = one(await db.select().from(tickets).where(eq(tickets.id, ticket.id)));
       if (differs(localContent(now), base).length) await queueSync(db, [saved]);
     });
+    return;
   }
 
-  if (link.state !== "active" || link.number === null || !link.base)
-    return finish(database.db, job, link.state === "active" ? null : "paused");
+  if (link.state !== "active" || link.number === null || !link.base) {
+    await finish(database.db, job, link.state === "active" ? null : "paused", clock());
+    return;
+  }
   const local = localContent(ticket),
     changed = differs(local, link.base);
-  if (!changed.length) return finish(database.db, job, null);
-  const sent = await settle(
-    await call(
-      senders,
-      driver.updateIssue(connection, token, link.number, {
-        ...(changed.includes("title") && { title: local.title }),
-        ...(changed.includes("description") && {
-          description: issueBody(ticket.id, local.description),
-        }),
-        ...(changed.includes("open") && { open: local.open }),
+  if (!changed.length) {
+    await finish(database.db, job, null, clock());
+    return;
+  }
+  if (recovered && job.attempts >= 5) {
+    await locked(database, async (db) => {
+      const at = clock();
+      if (!(await finish(db, job, "lease_expired", at))) return;
+      await recordHealth(db, job, "lease_expired", at);
+      const current = await fresh(db, link.id);
+      if (current?.state === "active")
+        await setLink(db, projectId, current, { state: "review", reason: "lease_expired" });
+    });
+    return;
+  }
+  if (signal?.aborted) {
+    if (!recovered) await releaseLease(database.db, job);
+    return;
+  }
+  const sent = await call(senders, {
+    ...driver.updateIssue(connection, token, link.number, {
+      ...(changed.includes("title") && { title: local.title }),
+      ...(changed.includes("description") && {
+        description: issueBody(ticket.id, local.description),
       }),
-    ),
-  );
+      ...(changed.includes("open") && { open: local.open }),
+    }),
+    signal,
+  });
+  if (signal?.aborted) return;
   if (!sent.ok) {
     // An update sets whole values, so repeating it is safe. A missing issue pauses the link.
-    if (sent.error.code === "http_404" || sent.error.code === "http_410")
-      return locked(database, async (db) => {
-        await finish(db, job, sent.error.code);
+    if (sent.error.code === "http_404" || sent.error.code === "http_410") {
+      await locked(database, async (db) => {
+        const at = clock();
+        if (!(await finish(db, job, sent.error.code, at))) return;
+        await recordHealth(db, job, sent.error.code, at);
         const current = await fresh(db, link.id);
         if (current?.state === "active")
           await setLink(db, projectId, current, { state: "paused", reason: sent.error.code });
       });
-    if (sent.error.retry && job.attempts < 4) return retry(database, job, sent.error.code);
+      return;
+    }
+    if (sent.error.retry && job.attempts < 4) {
+      await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, job);
+        const at = clock();
+        if (await retry(tx, job, sent.error.code, at))
+          await recordHealth(tx, job, sent.error.code, at);
+      });
+      return;
+    }
     // Out of retries, or refused: the edit would otherwise wait unsent for the next ticket change.
-    return locked(database, async (db) => {
-      await finish(db, job, sent.error.code);
+    await locked(database, async (db) => {
+      const at = clock();
+      if (!(await finish(db, job, sent.error.code, at))) return;
+      await recordHealth(db, job, sent.error.code, at);
       const current = await fresh(db, link.id);
       if (current?.state === "active")
         await setLink(db, projectId, current, { state: "review", reason: sent.error.code });
     });
+    return;
   }
   const issue = readIssue(driver, sent.body);
-  return locked(database, async (db) => {
-    await finish(db, job, issue ? null : "unverified");
+  await locked(database, async (db) => {
+    const at = clock();
+    if (!(await finish(db, job, issue ? null : "unverified", at))) return;
+    await recordHealth(db, job, null, at);
     const current = await fresh(db, link.id);
     if (!current) return;
     const content = issue && remoteContent(issue).content;

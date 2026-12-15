@@ -351,6 +351,13 @@
       "when": 1797345971158,
       "tag": "0049_project_quarantine",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797352252974,
+      "tag": "0050_outbox_leases",
+      "breakpoints": true
     }
   ]
 }

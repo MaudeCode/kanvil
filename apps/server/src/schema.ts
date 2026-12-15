@@ -992,12 +992,22 @@ export const deliveries = pgTable(
     attempts: integer("attempts").notNull().default(0),
     availableAt: time("available_at"),
     receiptId: text("receipt_id"),
+    // Recoverable worker lease for bounded concurrent execution and fenced completion.
+    leaseToken: uuid("lease_token"),
+    leasedBy: text("leased_by"),
+    leasedUntil: timestamp("leased_until", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     error: text("error"),
     createdAt: time("created_at"),
   },
   (table) => [
     index("delivery_pending").on(table.finishedAt, table.availableAt),
+    index("delivery_unfinished_available")
+      .on(table.availableAt, table.createdAt, table.id)
+      .where(sql`${table.finishedAt} IS NULL`),
+    index("delivery_active_lease")
+      .on(table.leasedUntil)
+      .where(sql`${table.finishedAt} IS NULL AND ${table.leasedUntil} IS NOT NULL`),
     unique("delivery_device").on(table.notificationId, table.deviceId),
     unique("delivery_channel").on(table.notificationId, table.channelId),
     unique("delivery_destination").on(table.eventId, table.destinationId),

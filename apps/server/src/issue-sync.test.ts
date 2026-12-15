@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { createHmac } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   operations,
@@ -401,16 +401,12 @@ describe("issue sync", () => {
       held = await current(target);
     expect(link).toBeDefined();
     if (!link) throw new Error("Expected a queued creation");
-    let sending: Promise<void> | undefined;
+    let sending: Promise<unknown> | undefined;
     try {
-      await app.domain.transact(async (db, as) => {
-        await db
-          .select({ id: deliveries.id })
-          .from(deliveries)
-          .where(eq(deliveries.issueLinkId, link.id))
-          .for("update");
+      forge.state.requests = [];
+      await app.domain.transact(async (_db, as) => {
         sending = tick();
-        // The old worker waits on the delivery row; the fixed worker waits on the write lock.
+        // The worker claims the delivery and then waits on the write lock before retiring it.
         await expect
           .poll(async () =>
             Number(
@@ -435,14 +431,16 @@ describe("issue sync", () => {
         );
       });
       await sending;
+      const during = forge.state.requests.filter((request) => request.method !== "GET");
+      const remaining = await flush();
+      expect([...during, ...remaining].map((request) => request.method)).toEqual(["POST"]);
+      expect(await linkOf(target)).toMatchObject({ state: "active" });
       expect(
         await fixture.database.db
-          .select({ id: deliveries.id })
+          .select({ error: deliveries.error })
           .from(deliveries)
-          .where(and(eq(deliveries.issueLinkId, link.id), isNull(deliveries.finishedAt))),
-      ).toHaveLength(1);
-      expect((await flush()).map((request) => request.method)).toEqual(["POST"]);
-      expect(await linkOf(target)).toMatchObject({ state: "active" });
+          .where(eq(deliveries.issueLinkId, link.id)),
+      ).toEqual([{ error: null }]);
     } finally {
       await sending;
     }
@@ -944,6 +942,170 @@ describe("issue sync", () => {
     );
     await reconcile(ticket, "remote");
     expect(await current(ticket)).toMatchObject({ title: "Edited while paused" });
+  });
+
+  it("keeps same-link ordering, bounds per-connection concurrency, and protects ambiguous creation on lease recovery", async () => {
+    const name = await labelName();
+    const t1 = await create("Sync one", [name]);
+    const t2 = await create("Sync two", [name]);
+    const t3 = await create("Sync three", [name]);
+    const connection = await connect();
+    await apply(connection, rule());
+    await flush();
+
+    // Update all three exported tickets plus add a comment on t1: t1's update and comment share an
+    // issue link and must run in strict order, while total in-flight requests on the connection stay
+    // bounded by maxPerDestination (2).
+    await update(t1, { title: "Sync one updated" });
+    await app.domain.execute(
+      "add_comment",
+      { projectId: project.id, ticketId: t1.id, body: "Ordered after update" },
+      owner,
+    );
+    await update(t2, { title: "Sync two updated" });
+    await update(t3, { title: "Sync three updated" });
+
+    const l1 = await linkOf(t1);
+    expect(l1?.number).toBeTruthy();
+    let inFlight = 0,
+      peak = 0;
+    const t1Order: string[] = [];
+    const patchGates: (() => void)[] = [];
+    let notifyTwo!: () => void;
+    const twoRunning = new Promise<void>((resolve) => {
+      notifyTwo = resolve;
+    });
+    const realHttp = createHttpSender({ allowPrivate: true, timeout: 2000 });
+    let nowMs = Date.now() + 1_000;
+    const clock = () => new Date(nowMs);
+
+    const controlled = deliverBatch(
+      fixture.database,
+      fixture.config,
+      {
+        push: {
+          sendPushNotificationsAsync: async () => [],
+          getPushNotificationReceiptsAsync: async () => ({}),
+        },
+        http: async (request) => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          const isT1Patch =
+            request.method === "PATCH" && request.url.endsWith(`/issues/${l1!.number}`);
+          const isT1Comment =
+            (request.method ?? "POST") === "POST" &&
+            request.url.endsWith(`/issues/${l1!.number}/comments`);
+          if (isT1Patch) t1Order.push("patch:start");
+          if (isT1Comment) t1Order.push("comment:start");
+          if (request.method === "PATCH") {
+            if (inFlight === 2) notifyTwo();
+            await new Promise<void>((resolve) => patchGates.push(resolve));
+          }
+          const response = await realHttp(request);
+          if (isT1Patch) t1Order.push("patch:end");
+          if (isT1Comment) t1Order.push("comment:end");
+          inFlight--;
+          return response;
+        },
+      },
+      deliverySecrets(fixture.config),
+      repositories(),
+      { now: clock, maxConcurrent: 4, maxPerDestination: 2 },
+    );
+    await twoRunning;
+    expect(peak).toBe(2);
+    // Release the two concurrent patches, then the third patch once it enters.
+    patchGates.splice(0, 2).forEach((release) => release());
+    await expect.poll(() => patchGates.length).toBe(1);
+    expect(peak).toBe(2);
+    patchGates.splice(0, 1).forEach((release) => release());
+    await controlled;
+    expect(t1Order).toEqual(["patch:start", "patch:end", "comment:start", "comment:end"]);
+
+    // Crash between issue creation send and acknowledgement: recovery must never POST a second
+    // issue, must mark the link unknown, and must fence the stale worker's late reply.
+    const ambiguous = await create("Ambiguous crash", [name]);
+    const ambiguousLink = await linkOf(ambiguous);
+    expect(ambiguousLink).toMatchObject({ state: "creating", number: null });
+    nowMs = Math.max(nowMs + 1_000, Date.now() + 1_000);
+
+    let markCreatedOnHost!: () => void;
+    const createdOnHost = new Promise<void>((resolve) => {
+      markCreatedOnHost = resolve;
+    });
+    let releaseStaleReply!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStaleReply = resolve;
+    });
+    let createCalls = 0;
+
+    const worker1 = deliverBatch(
+      fixture.database,
+      fixture.config,
+      {
+        push: {
+          sendPushNotificationsAsync: async () => [],
+          getPushNotificationReceiptsAsync: async () => ({}),
+        },
+        http: async (request) => {
+          createCalls++;
+          // Host creates the issue, then worker 1 stalls before acknowledging.
+          const response = await realHttp(request);
+          markCreatedOnHost();
+          await staleGate;
+          return response;
+        },
+      },
+      deliverySecrets(fixture.config),
+      repositories(),
+      { workerId: "sync-w1", now: clock, leaseMs: 30_000 },
+    );
+    await createdOnHost;
+    expect(createCalls).toBe(1);
+    const createdNumber = forge.state.next - 1;
+
+    // Lease expires: worker 2 recovers and refuses to repeat POST /issues.
+    nowMs += 30_000;
+    await deliverBatch(
+      fixture.database,
+      fixture.config,
+      {
+        push: {
+          sendPushNotificationsAsync: async () => [],
+          getPushNotificationReceiptsAsync: async () => ({}),
+        },
+        http: async () => {
+          createCalls++;
+          return { status: 201, body: "{}" };
+        },
+      },
+      deliverySecrets(fixture.config),
+      repositories(),
+      { workerId: "sync-w2", now: clock, leaseMs: 30_000 },
+    );
+    expect(createCalls).toBe(1);
+    expect(await linkOf(ambiguous)).toMatchObject({
+      state: "unknown",
+      reason: "lease_expired",
+      number: null,
+    });
+
+    // Worker 1's stale reply arrives after recovery; fencing keeps the link in unknown until the
+    // host webhook confirms it.
+    releaseStaleReply();
+    await worker1;
+    expect(await linkOf(ambiguous)).toMatchObject({
+      state: "unknown",
+      reason: "lease_expired",
+      number: null,
+    });
+
+    // The issue's webhook confirms the link by its embedded ticket marker.
+    expect(synced(await reportIssue(connection, createdNumber, "opened"))).toEqual({
+      key: ambiguous.key,
+      result: "sync_synced",
+    });
+    expect(await linkOf(ambiguous)).toMatchObject({ state: "active", number: createdNumber });
   });
 });
 
