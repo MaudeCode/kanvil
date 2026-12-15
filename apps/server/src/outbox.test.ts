@@ -825,6 +825,62 @@ describe("durable optional native push", () => {
       { workerId: "recover-cancelled", now: clock, leaseMs: 30_000 },
     );
     expect(recoveredCount).toBe(1);
+
+    // Deleting a destination while its send completes locks the target first and avoids deadlocks.
+    const transient = await app.domain.execute(
+      "create_project_destination",
+      {
+        projectId: project.id,
+        name: "Deleting hook",
+        settings: { kind: "webhook", url: "https://deleting.example.test/hook" },
+        events: ["comment"],
+      },
+      owner,
+    );
+    await fixture.database.db.delete(deliveries);
+    await app.domain.execute(
+      "add_comment",
+      { projectId: project.id, ticketId: ticket.id, body: "Delete during send" },
+      owner,
+    );
+    let markDeleteStarted!: () => void;
+    const deleteStarted = new Promise<void>((resolve) => {
+      markDeleteStarted = resolve;
+    });
+    let releaseDeleteSend!: () => void;
+    const deleteSendGate = new Promise<void>((resolve) => {
+      releaseDeleteSend = resolve;
+    });
+    const inFlightDelete = deliverBatch(
+      fixture.database,
+      fixture.config,
+      {
+        push: transport,
+        http: async (req) => {
+          if (req.url === "https://deleting.example.test/hook") {
+            markDeleteStarted();
+            await deleteSendGate;
+          }
+          return { status: 200 };
+        },
+      },
+      deliverySecrets(fixture.config),
+      defaultAdapters.repositories(fixture.config),
+      { workerId: "delete-race", now: clock, leaseMs: 30_000 },
+    );
+    await deleteStarted;
+    const deletion = app.domain.execute(
+      "delete_project_destination",
+      { projectId: project.id, destinationId: transient.id, expectedVersion: transient.version },
+      owner,
+    );
+    releaseDeleteSend();
+    await Promise.all([deletion, inFlightDelete]);
+    expect(
+      (
+        await app.domain.execute("list_project_destinations", { projectId: project.id }, owner)
+      ).some((item) => item.id === transient.id),
+    ).toBe(false);
   });
 
   it("exposes pending age and delivery lag by channel on admin/instance without ticket content or secrets", async () => {

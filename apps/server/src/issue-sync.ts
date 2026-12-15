@@ -47,6 +47,7 @@ import {
 import {
   connectionWriter,
   finish,
+  lockDeliveryTarget,
   quiet,
   recordHealth,
   releaseLease,
@@ -747,6 +748,7 @@ export async function sendIssueSync(
       // A previous worker's lease expired while sending this comment; the host may have taken it,
       // so never post a duplicate and let its webhook confirm by marker.
       await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, job);
         const at = clock();
         if (await finish(tx, job, "lease_expired", at))
           await recordHealth(tx, job, "lease_expired", at);
@@ -769,6 +771,7 @@ export async function sendIssueSync(
     if (signal?.aborted) return;
     if (!sent.ok) {
       await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, job);
         const at = clock();
         // A comment the host may have taken is not sent again; its webhook records it by the marker.
         const won =
@@ -783,6 +786,7 @@ export async function sendIssueSync(
       .object({ id: z.union([z.number(), z.string()]) })
       .safeParse(safeJson(sent.body));
     await database.db.transaction(async (tx) => {
+      await lockDeliveryTarget(tx, job);
       const at = clock();
       if (!(await finish(tx, job, answer.success ? null : "unverified", at))) return;
       await recordHealth(tx, job, null, at);
@@ -830,6 +834,7 @@ export async function sendIssueSync(
       if (unsent(sent.error)) {
         if (sent.error.retry && job.attempts < 4) {
           await database.db.transaction(async (tx) => {
+            await lockDeliveryTarget(tx, job);
             const at = clock();
             if (await retry(tx, job, sent.error.code, at))
               await recordHealth(tx, job, sent.error.code, at);
@@ -936,6 +941,7 @@ export async function sendIssueSync(
     }
     if (sent.error.retry && job.attempts < 4) {
       await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, job);
         const at = clock();
         if (await retry(tx, job, sent.error.code, at))
           await recordHealth(tx, job, sent.error.code, at);

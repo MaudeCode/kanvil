@@ -547,6 +547,7 @@ export async function deliverBatch(
     }
     if (claimed.recovered && !row.job.receiptId && row.job.attempts >= 5) {
       await database.db.transaction(async (tx) => {
+        await lockDeliveryTarget(tx, row.job);
         const at = clock();
         if (await finish(tx, row.job, "lease_expired", at))
           await recordHealth(tx, row.job, "lease_expired", at);
@@ -737,6 +738,35 @@ export async function releaseLease(db: Context["db"], job: Job): Promise<boolean
   return releaseClaimedLease(db, job.id, job.leaseToken);
 }
 
+// Locks the delivery's parent target before updating the delivery row so completion uses the same
+// lock order as target deletion cascading to deliveries.
+export async function lockDeliveryTarget(db: Context["db"], job: Job) {
+  if (job.channelId)
+    await db
+      .select({ id: notificationChannels.id })
+      .from(notificationChannels)
+      .where(eq(notificationChannels.id, job.channelId))
+      .for("no key update");
+  else if (job.destinationId)
+    await db
+      .select({ id: projectDestinations.id })
+      .from(projectDestinations)
+      .where(eq(projectDestinations.id, job.destinationId))
+      .for("no key update");
+  else if (job.connectionId)
+    await db
+      .select({ id: repositoryConnections.id })
+      .from(repositoryConnections)
+      .where(eq(repositoryConnections.id, job.connectionId))
+      .for("no key update");
+  else if (job.deviceId)
+    await db
+      .select({ id: pushDevices.id })
+      .from(pushDevices)
+      .where(eq(pushDevices.id, job.deviceId))
+      .for("update");
+}
+
 // The latest attempt's outcome, shown as the channel's or destination's health.
 export async function recordHealth(
   db: Context["db"],
@@ -831,6 +861,7 @@ async function send(
   }
   if (signal?.aborted) return;
   await database.db.transaction(async (tx) => {
+    await lockDeliveryTarget(tx, row.job);
     const at = clock();
     const won = !failure
       ? await finish(tx, row.job, null, at)
@@ -896,6 +927,7 @@ async function sendPush(
     } else if (result?.status === "error" && result.details?.error !== "MessageRateExceeded") {
       if (result.details?.error === "DeviceNotRegistered")
         await database.db.transaction(async (tx) => {
+          await lockDeliveryTarget(tx, job);
           if (await finish(tx, job, "DeviceNotRegistered", at))
             await tx.delete(pushDevices).where(eq(pushDevices.id, device.id));
         });
