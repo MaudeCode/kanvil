@@ -172,6 +172,9 @@ it("refreshes discussion, activity and unread data without reloading ticket rows
     ["list_activity", { projectId, ticketId }],
     ["list_my_work", { activity: 10 }],
     ["notifications", undefined],
+    ["notifications", { workspaceId: "ws-1", limit: 0 }],
+    ["notifications", { workspaceId: "ws-1", projectId, pages: true }],
+    ["notifications", { workspaceId: "ws-1", projectId: "other-project", pages: true }],
     ["notification-preferences", undefined],
   ])
     cache.setQueryData(["kanvil", "fixture", name, input], {});
@@ -181,6 +184,8 @@ it("refreshes discussion, activity and unread data without reloading ticket rows
     "list_comments",
     "list_activity",
     "list_my_work",
+    "notifications",
+    "notifications",
     "notifications",
   ]);
   cache.clear();

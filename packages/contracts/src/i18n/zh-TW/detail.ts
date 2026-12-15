@@ -190,6 +190,7 @@ export default {
     edit: "編輯留言",
     delete: "刪除留言",
     deleteConfirm: "要永久刪除此留言嗎？",
+    commentRemoved: "該留言已被刪除。",
   },
   markdown: {
     format: {

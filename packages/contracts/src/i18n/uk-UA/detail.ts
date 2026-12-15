@@ -196,6 +196,7 @@ export default {
     edit: "Змінити коментар",
     delete: "Видалити коментар",
     deleteConfirm: "Остаточно видалити цей коментар?",
+    commentRemoved: "Цей коментар видалено.",
   },
   markdown: {
     format: {

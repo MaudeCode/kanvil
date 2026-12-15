@@ -404,7 +404,17 @@ test("comments mention project members and mentions get their own Inbox view", a
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await page.getByRole("tab", { name: "All notifications", exact: true }).click();
-  await expect(page.locator("[data-entry]").filter({ hasText: ticket.key })).toHaveCount(2);
+  // Repeated updates for the same ticket group together and expand to show each event.
+  const group = page.locator("[data-ticket-group]").filter({ hasText: ticket.key });
+  await expect(group).toHaveCount(1);
+  const toggle = group.getByRole("button", { name: "Show 2 updates", exact: true });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(group.getByRole("button", { name: "Hide 2 updates", exact: true })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(group.locator("[data-group-child]")).toHaveCount(2);
   await page.request.delete(`/api/v1/credentials/${key.id}`);
   expect(errors).toEqual([]);
 });

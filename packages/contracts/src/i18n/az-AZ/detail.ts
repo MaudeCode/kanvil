@@ -195,6 +195,7 @@ export default {
     edit: "Şərhi redaktə et",
     delete: "Şərhi sil",
     deleteConfirm: "Bu şərh həmişəlik silinsin?",
+    commentRemoved: "Həmin şərh silinib.",
   },
   markdown: {
     format: {

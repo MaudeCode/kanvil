@@ -2672,6 +2672,342 @@ describe("HTTP, realtime, and MCP", () => {
     );
     expect(stored.rows).toEqual([{ event_id: second.event.id, dismissed: true }]);
   });
+  it("pages and filters the full accessible Inbox, reports exact totals, and scopes bulk actions with a cutoff", async () => {
+    const ownerApi = client();
+    const spaceA = await ownerApi.call("create_workspace", {
+      name: "Inbox Space A",
+      slug: `inbox-a-${crypto.randomUUID().slice(0, 8)}`,
+    });
+    const spaceB = await ownerApi.call("create_workspace", {
+      name: "Inbox Space B",
+      slug: `inbox-b-${crypto.randomUUID().slice(0, 8)}`,
+    });
+    const makeProject = (workspaceId: string, prefix: string) =>
+      ownerApi.call("create_project", {
+        workspaceId,
+        key: `${prefix}${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
+        name: `Inbox ${prefix}`,
+      });
+    const projectA1 = await makeProject(spaceA.id, "A1"),
+      projectA2 = await makeProject(spaceA.id, "A2"),
+      projectB1 = await makeProject(spaceB.id, "B1");
+    const password = "Isolated Inbox pagination password 42!";
+    const signInMember = async (label: string) => {
+      const email = `${label}-${crypto.randomUUID()}@example.test`;
+      const created = await fixture.auth.api.createUser({
+        body: { name: label, email, password, role: "user" },
+      });
+      const login = await request("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: fixture.config.KANVIL_URL },
+        body: JSON.stringify({ email, password }),
+      });
+      expect(login.status).toBe(200);
+      const userCookie = login.headers
+        .getSetCookie()
+        .map((value) => value.split(";")[0])
+        .join("; ");
+      const headers = { Cookie: userCookie, Origin: fixture.config.KANVIL_URL };
+      return {
+        id: created.user.id,
+        email,
+        headers,
+        api: createClient({
+          baseUrl: fixture.config.KANVIL_URL,
+          headers: () => headers,
+          fetch: async (input, init) => application.app.fetch(new Request(input, init)),
+        }),
+      };
+    };
+    const member = await signInMember("inbox-member"),
+      otherMember = await signInMember("inbox-other");
+    for (const p of [projectA1, projectA2, projectB1]) {
+      await ownerApi.call("set_member", {
+        projectId: p.id,
+        email: member.email,
+        role: "writer",
+      });
+      await ownerApi.call("set_member", {
+        projectId: p.id,
+        email: otherMember.email,
+        role: "writer",
+      });
+    }
+    const ticketA1 = await ownerApi.call("create_ticket", {
+        projectId: projectA1.id,
+        title: "Mention behind 100 newer entries",
+      }),
+      ticketDeleted = await ownerApi.call("create_ticket", {
+        projectId: projectA1.id,
+        title: "Deleted ticket notice",
+      }),
+      ticketA2 = await ownerApi.call("create_ticket", {
+        projectId: projectA2.id,
+        title: "Revoked project notice",
+      }),
+      ticketB1 = await ownerApi.call("create_ticket", {
+        projectId: projectB1.id,
+        title: "Other workspace notice",
+      });
+    for (const [p, t] of [
+      [projectA1, ticketA1],
+      [projectA1, ticketDeleted],
+      [projectA2, ticketA2],
+      [projectB1, ticketB1],
+    ] as const) {
+      await member.api.call("set_subscription", {
+        projectId: p.id,
+        ticketId: t.id,
+        enabled: true,
+      });
+      await otherMember.api.call("set_subscription", {
+        projectId: p.id,
+        ticketId: t.id,
+        enabled: true,
+      });
+    }
+    // 1) Oldest unread mention in Space A / Project A1.
+    const mentionComment = await ownerApi.call("add_comment", {
+      projectId: projectA1.id,
+      ticketId: ticketA1.id,
+      body: `[@inbox-member](mention:${member.id}) please review this older thread`,
+    });
+    const mentionRow = (
+      await fixture.database.pool.query<{ id: string }>(
+        "SELECT id FROM notifications WHERE user_id = $1 AND project_id = $2 AND category = 'mention'",
+        [member.id, projectA1.id],
+      )
+    ).rows[0]!;
+    expect(mentionRow).toBeDefined();
+
+    // 2) Delete a subscribed ticket to generate a ticket.deleted notification in Space A / Project A1.
+    await ownerApi.call("delete_ticket", {
+      projectId: projectA1.id,
+      ticketId: ticketDeleted.id,
+      expectedVersion: ticketDeleted.version,
+    });
+
+    // 3) Notifications in Project A2 (later revoked) and Space B / Project B1 (read + unread).
+    await ownerApi.call("add_comment", {
+      projectId: projectA2.id,
+      ticketId: ticketA2.id,
+      body: "Update in project A2",
+    });
+    await ownerApi.call("add_comment", {
+      projectId: projectB1.id,
+      ticketId: ticketB1.id,
+      body: "Unread in workspace B",
+    });
+    await ownerApi.call("add_comment", {
+      projectId: projectB1.id,
+      ticketId: ticketB1.id,
+      body: "Read in workspace B",
+    });
+
+    // 4) Insert 105 newer read notifications in Space A / Project A1 with tied timestamps so the
+    //    older unread mention sits behind >100 newer entries and paging crosses tied timestamps.
+    const tiedAt = new Date(Date.now() + 60_000).toISOString();
+    const clockResult = await fixture.database.pool.query<{ base_event: string }>(
+      "UPDATE event_clock SET value = value + 105 WHERE id = 1 RETURNING (value - 104)::text AS base_event",
+    );
+    const startEvent = BigInt(clockResult.rows[0]!.base_event);
+    for (let i = 0; i < 105; i++) {
+      const eventId = (startEvent + BigInt(i)).toString();
+      await fixture.database.pool.query(
+        `INSERT INTO events (id, project_id, ticket_id, actor_id, type, data, created_at)
+         VALUES ($1, $2, $3, NULL, 'ticket.updated', $4::jsonb, $5::timestamptz)`,
+        [
+          eventId,
+          projectA1.id,
+          ticketA1.id,
+          JSON.stringify({
+            key: ticketA1.key,
+            title: ticketA1.title,
+            changedFields: ["priority"],
+            seq: i,
+          }),
+          tiedAt,
+        ],
+      );
+      await fixture.database.pool.query(
+        `INSERT INTO notifications (user_id, project_id, event_id, category, read_at, inbox, created_at)
+         VALUES ($1, $2, $3, 'update', $4::timestamptz, true, $4::timestamptz)`,
+        [member.id, projectA1.id, eventId, tiedAt],
+      );
+    }
+    // Mark one workspace B notification read so Clear read in Space A must leave it alone.
+    await fixture.database.pool.query(
+      `UPDATE notifications SET read_at = now()
+       WHERE id = (
+         SELECT id FROM notifications WHERE user_id = $1 AND project_id = $2 ORDER BY event_id DESC LIMIT 1
+       )`,
+      [member.id, projectB1.id],
+    );
+
+    const pageEnvelope = z.object({
+      items: z.array(
+        z.object({
+          id: z.string(),
+          readAt: z.string().nullable(),
+          category: z.string(),
+          event: z.object({
+            id: z.string(),
+            projectId: z.string(),
+            type: z.string(),
+            data: z.record(z.string(), z.unknown()),
+          }),
+        }),
+      ),
+      nextCursor: z.string().nullable(),
+      hasMore: z.boolean(),
+      cutoff: z.string(),
+      counts: z.object({
+        matching: z.number(),
+        all: z.number(),
+        unread: z.number(),
+        read: z.number(),
+        mentions: z.number(),
+        unreadMentions: z.number(),
+      }),
+    });
+    const fetchPage = async (query: string) => {
+      const res = await request(`/api/v1/notifications?${query}`, { headers: member.headers });
+      expect(res.status).toBe(200);
+      const raw: unknown = await res.json();
+      expect(Array.isArray(raw)).toBe(false);
+      return pageEnvelope.parse(raw);
+    };
+
+    // Legacy no-query request still returns a plain array of at most 100 entries.
+    const legacy = await request("/api/v1/notifications", { headers: member.headers });
+    expect(legacy.status).toBe(200);
+    const legacyBody = z.array(z.unknown()).parse(await legacy.json());
+    expect(legacyBody.length).toBeLessThanOrEqual(100);
+
+    // Filtered mention + unread query finds the older mention behind 105 newer entries before limiting.
+    const mentionPage = await fetchPage(
+      `workspaceId=${spaceA.id}&mention=true&unread=true&limit=10`,
+    );
+    expect(mentionPage.items.map((item) => item.id)).toEqual([mentionRow.id]);
+    expect(mentionPage.items[0]?.event.data.commentId).toBe(mentionComment.id);
+    expect(mentionPage.counts).toEqual({
+      matching: 1,
+      all: 108, // 105 read updates + 1 mention + 1 deleted + 1 in A2
+      unread: 3, // mention + deleted + A2
+      read: 105,
+      mentions: 1,
+      unreadMentions: 1,
+    });
+
+    // Summary (limit=0) gives exact badge totals per workspace for web and native badges.
+    const badgeA = await fetchPage(`workspaceId=${spaceA.id}&limit=0`);
+    expect(badgeA.items).toEqual([]);
+    expect(badgeA.counts.unread).toBe(3);
+    const badgeB = await fetchPage(`workspaceId=${spaceB.id}&limit=0`);
+    expect(badgeB.counts).toMatchObject({ all: 2, unread: 1, read: 1 });
+
+    // Stable cursor paging across tied timestamps covers all 108 Space A entries with no duplicates or gaps.
+    const seenIds: string[] = [];
+    let cursor: string | null = null;
+    let cutoff: string | undefined;
+    do {
+      const page = await fetchPage(
+        `workspaceId=${spaceA.id}&limit=25${cutoff ? `&cutoff=${cutoff}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+      );
+      cutoff ??= page.cutoff;
+      for (const item of page.items) seenIds.push(item.id);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(seenIds).toHaveLength(108);
+    expect(new Set(seenIds).size).toBe(108);
+    expect(seenIds).toContain(mentionRow.id);
+
+    // Malformed cursor is rejected cleanly.
+    const badCursor = await request(
+      `/api/v1/notifications?workspaceId=${spaceA.id}&cursor=not-a-valid-cursor`,
+      { headers: member.headers },
+    );
+    expect(badCursor.status).toBe(400);
+
+    // Revoking membership in Project A2 immediately excludes A2 from items, totals, and mutations.
+    const a2Row = (
+      await fixture.database.pool.query<{ id: string }>(
+        "SELECT id FROM notifications WHERE user_id = $1 AND project_id = $2",
+        [member.id, projectA2.id],
+      )
+    ).rows[0]!;
+    await ownerApi.call("set_member", {
+      projectId: projectA2.id,
+      email: member.email,
+      role: null,
+    });
+    const afterRevoke = await fetchPage(`workspaceId=${spaceA.id}&limit=0`);
+    expect(afterRevoke.counts).toMatchObject({ all: 107, unread: 2, read: 105 });
+    const a2Filter = await fetchPage(`workspaceId=${spaceA.id}&projectId=${projectA2.id}&limit=10`);
+    expect(a2Filter.items).toEqual([]);
+    expect(a2Filter.counts.all).toBe(0);
+
+    // Concurrent arrival after cutoff must be excluded from Mark all read and Clear read.
+    const bulkCutoff = afterRevoke.cutoff;
+    await ownerApi.call("add_comment", {
+      projectId: projectA1.id,
+      ticketId: ticketA1.id,
+      body: "Concurrent arrival after cutoff",
+    });
+    const markAll = await request("/api/v1/notifications/read", {
+      method: "POST",
+      headers: { ...member.headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: { workspaceId: spaceA.id }, cutoff: bulkCutoff, read: true }),
+    });
+    expect(markAll.status).toBe(200);
+    expect(await markAll.json()).toMatchObject({ ok: true, count: 2, cutoff: bulkCutoff });
+
+    // Only the concurrent arrival remains unread in Space A; Space B, other account, and revoked A2 stay untouched.
+    const afterMarkAll = await fetchPage(`workspaceId=${spaceA.id}&unread=true&limit=10`);
+    expect(afterMarkAll.items).toHaveLength(1);
+    expect(afterMarkAll.counts).toMatchObject({ all: 108, unread: 1, read: 107 });
+    expect((await fetchPage(`workspaceId=${spaceB.id}&limit=0`)).counts.unread).toBe(1);
+    const otherUnread = await request(`/api/v1/notifications?workspaceId=${spaceA.id}&limit=0`, {
+      headers: otherMember.headers,
+    });
+    expect(pageEnvelope.parse(await otherUnread.json()).counts.unread).toBeGreaterThan(0);
+    const a2DbAfterMark = await fixture.database.pool.query<{ read_at: string | null }>(
+      "SELECT read_at FROM notifications WHERE id = $1",
+      [a2Row.id],
+    );
+    expect(a2DbAfterMark.rows[0]?.read_at).toBeNull();
+
+    // Clear read with cutoff dismisses all 107 pre-cutoff read entries (>100!) without dismissing
+    // later arrivals, Workspace B, revoked A2, or deleting event history.
+    const clearRead = await request("/api/v1/notifications/dismiss", {
+      method: "POST",
+      headers: { ...member.headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: { workspaceId: spaceA.id, unread: false },
+        cutoff: bulkCutoff,
+      }),
+    });
+    expect(clearRead.status).toBe(200);
+    expect(await clearRead.json()).toMatchObject({ ok: true, count: 107, cutoff: bulkCutoff });
+    const afterClear = await fetchPage(`workspaceId=${spaceA.id}&limit=10`);
+    expect(afterClear.items).toHaveLength(1);
+    expect(afterClear.counts).toMatchObject({ all: 1, unread: 1, read: 0 });
+    expect((await fetchPage(`workspaceId=${spaceB.id}&limit=0`)).counts).toMatchObject({
+      all: 2,
+      unread: 1,
+      read: 1,
+    });
+    const mentionHistory = await fixture.database.pool.query<{
+      dismissed: boolean;
+      event_exists: boolean;
+    }>(
+      `SELECT n.dismissed_at IS NOT NULL AS dismissed,
+              EXISTS (SELECT 1 FROM events e WHERE e.id = n.event_id) AS event_exists
+       FROM notifications n WHERE n.id = $1`,
+      [mentionRow.id],
+    );
+    expect(mentionHistory.rows).toEqual([{ dismissed: true, event_exists: true }]);
+  });
   it("reads Linear for an import over HTTP without returning the credentials", async () => {
     const source = await startImportSources(),
       token = "lin_api_http_fixture_secret",

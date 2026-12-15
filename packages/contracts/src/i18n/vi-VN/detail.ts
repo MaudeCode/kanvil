@@ -194,6 +194,7 @@ export default {
     edit: "Sửa bình luận",
     delete: "Xóa bình luận",
     deleteConfirm: "Xóa vĩnh viễn bình luận này?",
+    commentRemoved: "Bình luận đó đã bị xóa.",
   },
   markdown: {
     format: {

@@ -195,6 +195,7 @@ export default {
     edit: "Opmerking bewerken",
     delete: "Opmerking verwijderen",
     deleteConfirm: "Deze opmerking permanent verwijderen?",
+    commentRemoved: "Die opmerking is verwijderd.",
   },
   markdown: {
     format: {

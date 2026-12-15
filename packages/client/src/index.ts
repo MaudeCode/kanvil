@@ -9,13 +9,19 @@ import {
   streamErrorSchema,
   checkpointSchema,
   snapshotSchema,
-  notificationIdsInput,
+  notificationDismissInput,
+  notificationMutationResultSchema,
+  notificationPageSchema,
   notificationPreferencesSchema,
   notificationPreferencesInput,
+  notificationQuerySchema,
   notificationReadInput,
   notificationsSchema,
-  okSchema,
+  type NotificationDismissInput,
+  type NotificationPage,
   type NotificationPreferencesInput,
+  type NotificationQueryInput,
+  type NotificationReadInput,
   type ChangeEvent,
   ticketSchema,
   type TicketListRow,
@@ -333,25 +339,70 @@ export function createClient(options: {
   };
   return {
     ...api,
+    notificationsKey() {
+      return ["kanvil", options.baseUrl, "notifications"] as const;
+    },
     notifications() {
       return {
         queryKey: ["kanvil", options.baseUrl, "notifications"] as const,
         queryFn: () => api.request("/api/v1/notifications", notificationsSchema),
       };
     },
-    markNotifications(this: void, input: { ids: string[]; read?: boolean }) {
-      return api.request("/api/v1/notifications/read", okSchema, {
+    notificationPage(input: NotificationQueryInput = {}) {
+      const parsed = notificationQuerySchema.parse({ ...input, paged: true });
+      const search = new URLSearchParams({ paged: "true" });
+      for (const [key, value] of Object.entries(parsed)) {
+        if (key === "paged" || value === undefined) continue;
+        search.set(key, String(value));
+      }
+      return {
+        queryKey: ["kanvil", options.baseUrl, "notifications", parsed] as const,
+        queryFn: () => api.request(`/api/v1/notifications?${search}`, notificationPageSchema),
+      };
+    },
+    notificationSummary(workspaceId?: string) {
+      return this.notificationPage({
+        ...(workspaceId ? { workspaceId } : {}),
+        limit: 0,
+      });
+    },
+    notificationPages(input: Omit<NotificationQueryInput, "paged" | "cursor" | "cutoff"> = {}) {
+      const base = notificationQuerySchema.parse({ ...input, paged: true });
+      const { cursor: _cursor, cutoff: _cutoff, paged: _paged, ...scope } = base;
+      type NotificationPageParam = { cursor?: string; cutoff?: string } | undefined;
+      return {
+        queryKey: ["kanvil", options.baseUrl, "notifications", { ...scope, pages: true }] as const,
+        initialPageParam: undefined as NotificationPageParam,
+        queryFn: ({ pageParam }: { pageParam: NotificationPageParam }) => {
+          const search = new URLSearchParams({ paged: "true" });
+          for (const [key, value] of Object.entries({ ...scope, ...pageParam })) {
+            if (value === undefined) continue;
+            search.set(key, String(value));
+          }
+          return api.request(`/api/v1/notifications?${search}`, notificationPageSchema);
+        },
+        getNextPageParam: (
+          last: NotificationPage,
+          all: NotificationPage[],
+        ): NotificationPageParam =>
+          last.hasMore && last.nextCursor
+            ? { cursor: last.nextCursor, cutoff: all[0]?.cutoff ?? last.cutoff }
+            : undefined,
+      };
+    },
+    markNotifications(this: void, input: NotificationReadInput) {
+      return api.request("/api/v1/notifications/read", notificationMutationResultSchema, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(notificationReadInput.parse(input)),
       });
     },
     // Hides entries from the Inbox; their events and provenance stay recorded.
-    dismissNotifications(this: void, input: { ids: string[] }) {
-      return api.request("/api/v1/notifications/dismiss", okSchema, {
+    dismissNotifications(this: void, input: NotificationDismissInput) {
+      return api.request("/api/v1/notifications/dismiss", notificationMutationResultSchema, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(notificationIdsInput.parse(input)),
+        body: JSON.stringify(notificationDismissInput.parse(input)),
       });
     },
     notificationPreferences() {

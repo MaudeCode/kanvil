@@ -16,7 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { sql, type SQLWrapper } from "drizzle-orm";
+import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import { priorities } from "@kanvil/contracts";
 import { session, user } from "./auth-schema.ts";
 
@@ -802,6 +802,9 @@ export const notifications = pgTable(
   (table) => [
     unique("notification_event_user").on(table.eventId, table.userId),
     unique("notification_reminder").on(table.userId, table.reminderKey),
+    index("notification_inbox_order")
+      .on(table.userId, desc(table.createdAt), desc(table.eventId), desc(table.id))
+      .where(sql`${table.inbox} and ${table.dismissedAt} is null`),
   ],
 );
 export const pushDevices = pgTable("push_devices", {

@@ -197,6 +197,7 @@ export default {
     edit: "Изменить комментарий",
     delete: "Удалить комментарий",
     deleteConfirm: "Безвозвратно удалить этот комментарий?",
+    commentRemoved: "Этот комментарий был удалён.",
   },
   markdown: {
     format: {

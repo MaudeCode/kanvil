@@ -195,6 +195,7 @@ export default {
     edit: "Yorumu düzenle",
     delete: "Yorumu sil",
     deleteConfirm: "Bu yorum kalıcı olarak silinsin mi?",
+    commentRemoved: "Bu yorum kaldırıldı.",
   },
   markdown: {
     format: {

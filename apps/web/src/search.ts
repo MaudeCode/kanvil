@@ -10,6 +10,7 @@ export { accountSections, adminSections, workspaceSections, projectSections };
 import {
   filterKey,
   filterList,
+  notificationCategories,
   searchResultTypes,
   ticketFilter,
   ticketPredicates,
@@ -71,10 +72,12 @@ export const workSearchSchema = searchSchema.transform(
   ({ q, sort, order, peek, peekProject }): TicketSearch =>
     searchSchema.parse({ q, sort, order, peek, peekProject }),
 );
-// Inbox: which entries show and the ticket open in its preview sheet.
+// Inbox: which entries show, active filters, and the ticket open in its preview sheet.
 export const inboxSearchSchema = z.object({
   ...previewFields,
   view: z.enum(["unread", "mentions", "all"]).catch("unread").default("unread"),
+  projectId: z.uuid().optional().catch(undefined),
+  category: z.enum(notificationCategories).optional().catch(undefined),
 });
 export type InboxSearch = z.output<typeof inboxSearchSchema>;
 export const ticketDensitySchema = z.enum(["compact", "comfortable"]);

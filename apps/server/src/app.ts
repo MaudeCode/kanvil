@@ -12,7 +12,7 @@ import { HTTPException } from "hono/http-exception";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -26,12 +26,16 @@ import {
   publicOperations,
   isPublicOperation,
   credentialInput,
-  notificationIdsInput,
   notificationPreferencesSchema,
   notificationPreferencesInput,
-  notificationReadInput,
   pushDeviceInput,
 } from "@kanvil/contracts";
+import {
+  dismissNotifications,
+  listLegacyNotifications,
+  listNotificationsPage,
+  markNotifications,
+} from "./notifications.ts";
 import { defaultAdapters, type RuntimeAdapters } from "./runtime-adapters.ts";
 import {
   createAccess,
@@ -67,8 +71,6 @@ import {
   workspaceMembers,
   attachmentContent,
   eventClock,
-  events,
-  notifications,
   notificationPreferences,
   pushDevices,
   stagedUploads,
@@ -699,61 +701,18 @@ async function initializeApplication(
   });
   app.get("/api/v1/notifications", async (c) => {
     const identity = c.get("actor"),
-      allowed = await domain.accessibleProjects(identity);
-    if (!allowed.length) return Response.json([]);
-    return Response.json(
-      json(
-        await database.db
-          .select({
-            id: notifications.id,
-            readAt: notifications.readAt,
-            category: notifications.category,
-            createdAt: notifications.createdAt,
-            event: events,
-          })
-          .from(notifications)
-          .innerJoin(events, eq(events.id, notifications.eventId))
-          .where(
-            and(
-              eq(notifications.userId, identity.id),
-              eq(notifications.inbox, true),
-              isNull(notifications.dismissedAt),
-              inArray(
-                notifications.projectId,
-                allowed.map((row) => row.id),
-              ),
-            ),
-          )
-          .orderBy(desc(notifications.createdAt))
-          .limit(100),
-      ),
-    );
+      query = c.req.query();
+    if (!Object.keys(query).length)
+      return Response.json(await listLegacyNotifications(database, identity));
+    return Response.json(await listNotificationsPage(database, identity, query));
   });
   // Inbox state is personal: only the account's own sessions change it, never its credentials.
-  app.post("/api/v1/notifications/read", async (c) => {
-    const identity = requireSession(c.get("actor")),
-      input = notificationReadInput.parse(await c.req.json());
-    await database.db
-      .update(notifications)
-      .set({ readAt: input.read ? sql`coalesce(${notifications.readAt}, now())` : null })
-      .where(and(eq(notifications.userId, identity.id), inArray(notifications.id, input.ids)));
-    return Response.json({ ok: true });
-  });
-  app.post("/api/v1/notifications/dismiss", async (c) => {
-    const identity = requireSession(c.get("actor")),
-      input = notificationIdsInput.parse(await c.req.json());
-    await database.db
-      .update(notifications)
-      .set({ dismissedAt: new Date() })
-      .where(
-        and(
-          eq(notifications.userId, identity.id),
-          inArray(notifications.id, input.ids),
-          isNull(notifications.dismissedAt),
-        ),
-      );
-    return Response.json({ ok: true });
-  });
+  app.post("/api/v1/notifications/read", async (c) =>
+    Response.json(await markNotifications(database, c.get("actor"), await c.req.json())),
+  );
+  app.post("/api/v1/notifications/dismiss", async (c) =>
+    Response.json(await dismissNotifications(database, c.get("actor"), await c.req.json())),
+  );
   app.get("/api/v1/events", async (c) => {
     const projectId = c.req.query("projectId");
     const raw = c.req.query("cursor") ?? c.req.header("last-event-id");

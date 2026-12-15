@@ -16,7 +16,14 @@ import {
   normalizeRemote,
   memberName,
   infoSchema,
+  commentAnchorOf,
+  groupInboxEntries,
+  inboxUnreadCount,
+  notificationDismissInput,
+  notificationPageSchema,
   notificationPreferencesSchema,
+  notificationQuerySchema,
+  notificationReadInput,
   notificationsSchema,
   formatEvent,
   operations,
@@ -800,5 +807,113 @@ describe("quarantined projects and quarantine scope", () => {
     expect(credentialInput.safeParse({ ...base, scopes: ["intake", "quarantine"] }).success).toBe(
       false,
     );
+  });
+});
+
+describe("Inbox query, grouping, comment anchors, and badge counts", () => {
+  const projectA = "10000000-0000-4000-8000-000000000010",
+    ticket1 = "10000000-0000-4000-8000-000000000011",
+    ticket2 = "10000000-0000-4000-8000-000000000012",
+    comment1 = "10000000-0000-4000-8000-000000000013";
+
+  it("coerces Inbox query parameters, rejects mixed bulk payloads, and derives exact badge counts", () => {
+    expect(
+      notificationQuerySchema.parse({
+        paged: "true",
+        unread: "true",
+        mention: "false",
+        limit: "25",
+      }),
+    ).toEqual({
+      paged: true,
+      unread: true,
+      mention: false,
+      limit: 25,
+    });
+    expect(
+      notificationReadInput.safeParse({
+        ids: [comment1],
+        scope: { workspaceId: projectA },
+      }).success,
+    ).toBe(false);
+    expect(
+      notificationDismissInput.safeParse({
+        scope: { workspaceId: projectA, unread: false },
+        cutoff: "142",
+      }).success,
+    ).toBe(true);
+    const page = notificationPageSchema.parse({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+      cutoff: "142",
+      counts: { matching: 130, all: 210, unread: 130, read: 80, mentions: 4, unreadMentions: 2 },
+    });
+    expect(inboxUnreadCount(page)).toBe(130);
+    expect(inboxUnreadCount(undefined)).toBe(0);
+  });
+
+  it("groups repeated ticket updates, tracks deletions, and derives comment anchors", () => {
+    const entries = notificationsSchema.parse([
+      {
+        id: "10000000-0000-4000-8000-000000000101",
+        readAt: "2026-12-15T10:02:00.000Z",
+        category: "comment",
+        createdAt: "2026-12-15T10:02:00.000Z",
+        event: {
+          id: "30",
+          projectId: projectA,
+          ticketId: ticket1,
+          actorId: "u1",
+          type: "comment.created",
+          data: { key: "KAN-1", title: "Grouped ticket", commentId: comment1 },
+          createdAt: "2026-12-15T10:02:00.000Z",
+        },
+      },
+      {
+        id: "10000000-0000-4000-8000-000000000102",
+        readAt: null,
+        category: "mention",
+        createdAt: "2026-12-15T10:01:00.000Z",
+        event: {
+          id: "29",
+          projectId: projectA,
+          ticketId: ticket1,
+          actorId: "u1",
+          type: "comment.updated",
+          data: { key: "KAN-1", title: "Grouped ticket", commentId: "c-mention" },
+          createdAt: "2026-12-15T10:01:00.000Z",
+        },
+      },
+      {
+        id: "10000000-0000-4000-8000-000000000103",
+        readAt: null,
+        category: "update",
+        createdAt: "2026-12-15T10:00:00.000Z",
+        event: {
+          id: "28",
+          projectId: projectA,
+          ticketId: ticket2,
+          actorId: "u1",
+          type: "ticket.deleted",
+          data: { key: "KAN-2", title: "Deleted ticket" },
+          createdAt: "2026-12-15T10:00:00.000Z",
+        },
+      },
+    ]);
+    const groups = groupInboxEntries(entries);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({
+      ticketId: ticket1,
+      deleted: false,
+      unreadCount: 1,
+      hasMention: true,
+    });
+    // Prefers the newest unread entry as primary so opening a group jumps to unread work.
+    expect(groups[0]?.primary.id).toBe(entries[1]!.id);
+    expect(commentAnchorOf(groups[0]!.primary.event)).toBe("comment-c-mention");
+    expect(commentAnchorOf(entries[0]!.event)).toBe(`comment-${comment1}`);
+    expect(commentAnchorOf(entries[2]!.event)).toBeUndefined();
+    expect(groups[1]).toMatchObject({ ticketId: null, deleted: true, unreadCount: 1 });
   });
 });
