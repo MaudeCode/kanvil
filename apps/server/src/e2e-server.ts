@@ -152,6 +152,19 @@ application.app.post("/_fixtures/ticket-scale", async (c) => {
   ]);
   return c.json({ ids: result.rows.map((row) => row.id) });
 });
+application.app.post("/_fixtures/expire-claim", async (c) => {
+  const session = await application.auth.api.getSession({ headers: c.req.raw.headers });
+  if (!session) return c.json({ error: "Sign in first" }, 401);
+  const input = z
+    .object({ claimId: z.uuid(), offsetMs: z.number().int().min(-3_600_000).max(60_000) })
+    .parse(await c.req.json());
+  const { rows } = await fixture.database.pool.query<{ expires_at: Date }>(
+    `UPDATE claims SET expires_at = now() + ($2 * interval '1 millisecond') WHERE id = $1 RETURNING expires_at`,
+    [input.claimId, input.offsetMs],
+  );
+  if (!rows[0]) return c.json({ error: "Claim not found" }, 404);
+  return c.json({ expiresAt: rows[0].expires_at.toISOString() });
+});
 if (process.env.KANVIL_SCALE_BENCHMARK === "1") {
   application.app.post("/_fixtures/write-contention", async (c) => {
     const session = await application.auth.api.getSession({ headers: c.req.raw.headers });

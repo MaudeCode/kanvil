@@ -9,6 +9,7 @@ import {
   type Operation,
   type Output,
   type OutputOf,
+  type Readiness,
   type Ticket,
   type TicketSummary,
 } from "@kanvil/contracts";
@@ -19,6 +20,48 @@ type Change = Pick<ChangeEvent, "type" | "data" | "projectId" | "ticketId"> & { 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const collections = new Set(["list_tickets", "list_my_work", "list_epic_tickets"]);
+const dependencyReadinessFields = new Set(["status", "stateId", "parentId"]);
+const eligibilityFilterFields = new Set([
+  ...dependencyReadinessFields,
+  "archived",
+  "automationReady",
+  "holdReason",
+  "description",
+  "acceptanceCriteria",
+  "difficulty",
+]);
+const ticketOwnedReasonCodes = new Set([
+  "not_open",
+  "not_enabled",
+  "hold",
+  "missing_description",
+  "missing_acceptance_criteria",
+  "missing_difficulty",
+]);
+// Patches ticket-column readiness reasons from a returned Ticket while preserving server-only
+// reasons (project_archived, dependency, duplicate, claimed, claim_recovery_required).
+function patchReadiness(previous: Readiness, saved: Ticket): Readiness {
+  const preserved = previous.reasons.filter((item) => !ticketOwnedReasonCodes.has(item.code));
+  const reasons: Readiness["reasons"] = [
+    ...preserved.filter((item) => item.code === "project_archived"),
+    ...(saved.status !== "todo" || saved.archived
+      ? [{ code: "not_open", message: "Ticket must be in a To do state and unarchived" }]
+      : []),
+    ...(!saved.automationReady
+      ? [{ code: "not_enabled", message: "Agent work has not been enabled" }]
+      : []),
+    ...(saved.holdReason ? [{ code: "hold", message: saved.holdReason }] : []),
+    ...(!saved.description.trim()
+      ? [{ code: "missing_description", message: "Add a description" }]
+      : []),
+    ...(!saved.acceptanceCriteria.trim()
+      ? [{ code: "missing_acceptance_criteria", message: "Add acceptance criteria" }]
+      : []),
+    ...(!saved.difficulty ? [{ code: "missing_difficulty", message: "Choose a difficulty" }] : []),
+    ...preserved.filter((item) => item.code !== "project_archived"),
+  ];
+  return { ready: reasons.length === 0, reasons };
+}
 const comments = new Set([
   "list_comments",
   "list_activity",
@@ -47,12 +90,20 @@ function needsPage(
       input.stateId &&
       input.stateId !== saved.stateId &&
       !fields.has("stateId") &&
-      !fields.has("status")
+      !fields.has("status") &&
+      !fields.has("parentId")
     )
       return false;
     if (input.stateId && (fields.has("stateId") || fields.has("status"))) return true;
     if (input.parentId && fields.has("parentId")) return true;
     if (input.epicId && fields.has("epicId")) return true;
+    if (
+      (input.eligibility || input.eligibilityNot) &&
+      [...fields].some((field) => eligibilityFilterFields.has(field))
+    )
+      return true;
+    if (input.view === "list" && [...fields].some((field) => dependencyReadinessFields.has(field)))
+      return true;
     // dueWhere restricts relative windows to open tickets. Scheduled and undated
     // filters depend only on the presence of a date.
     if (input.due) {
@@ -114,6 +165,87 @@ function containsTicket(data: unknown, ticketId: string): boolean {
     data.items.some((row: unknown) => !record(row) || row.id === ticketId)
   );
 }
+function hasRows(data: unknown): boolean {
+  if (!record(data)) return false;
+  if (Array.isArray(data.pages)) return data.pages.some((page: unknown) => hasRows(page));
+  return Array.isArray(data.items) && data.items.length > 0;
+}
+function referencesDependency(data: unknown, ticketId: string): boolean {
+  if (!record(data)) return false;
+  if (Array.isArray(data.pages))
+    return data.pages.some((page: unknown) => referencesDependency(page, ticketId));
+  if (Array.isArray(data.items))
+    return data.items.some((row: unknown) => referencesDependency(row, ticketId));
+  if (record(data.readiness) && Array.isArray(data.readiness.reasons))
+    return data.readiness.reasons.some(
+      (item: unknown) => record(item) && item.code === "dependency" && item.ticketId === ticketId,
+    );
+  return false;
+}
+// Earliest active-claim expiry timestamp (ms) across loaded readiness entries, so views refresh
+// when ownership lapses without an event.
+export function nextClaimExpiry(
+  entries: Iterable<{ readiness?: Readiness | undefined } | Readiness | null | undefined>,
+): number | null {
+  let earliest: number | null = null;
+  for (const entry of entries) {
+    if (!entry) continue;
+    const readiness = "reasons" in entry ? entry : entry.readiness;
+    if (!readiness) continue;
+    for (const item of readiness.reasons) {
+      if (item.code !== "claimed" || !item.expiresAt) continue;
+      const ms = Date.parse(item.expiresAt);
+      if (Number.isFinite(ms) && (earliest === null || ms < earliest)) earliest = ms;
+    }
+  }
+  return earliest;
+}
+const maxTimerDelay = 2_147_483_647;
+// Schedules a project ticket-read refresh when an active claim lapses without an event, and
+// optionally polls while viewing an expired-claim filter where active claims are absent.
+export function scheduleClaimExpiryRefresh(
+  cache: QueryClient,
+  projectId: string,
+  expiry: number | null,
+  triggered: { current: number | null },
+  options: { watchExpiredFilter?: boolean; isHidden?: () => boolean } = {},
+) {
+  const invalidate = () =>
+    cache.invalidateQueries({
+      predicate: (query) => {
+        const [namespace, , name, input] = query.queryKey;
+        return (
+          namespace === "kanvil" &&
+          (name === "list_tickets" || name === "get_ticket") &&
+          record(input) &&
+          input.projectId === projectId
+        );
+      },
+    });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (expiry !== null) {
+    const delay = expiry - Date.now();
+    if (delay > 0 || triggered.current !== expiry) {
+      const wait = Math.min(Math.max(50, delay + 50), maxTimerDelay);
+      timer = setTimeout(() => {
+        triggered.current = expiry;
+        void invalidate();
+      }, wait);
+    }
+  }
+  const interval = options.watchExpiredFilter
+    ? setInterval(() => {
+        if (!options.isHidden?.()) void invalidate();
+      }, 30_000)
+    : undefined;
+  return {
+    invalidate,
+    stop() {
+      if (timer !== undefined) clearTimeout(timer);
+      if (interval !== undefined) clearInterval(interval);
+    },
+  };
+}
 
 // Project-wide reads that only change on these event families; ticket traffic leaves them alone.
 const settledBy: Record<string, string[]> = {
@@ -172,8 +304,24 @@ export function affectedBy(event: Change) {
       typeof input.projectId === "string" &&
       input.projectId !== event.projectId &&
       detail?.projectId !== event.projectId
-    )
+    ) {
+      const statusChanged = Boolean(fields?.has("status"));
+      const dependencyChange =
+        statusChanged || event.type === "ticket.deleted" || event.type === "ticket.moved_away";
+      const subjectId =
+        event.ticketId ?? (typeof event.data.ticketId === "string" ? event.data.ticketId : null);
+      if (
+        dependencyChange &&
+        (name === "list_tickets" || name === "get_ticket") &&
+        ((subjectId && referencesDependency(data, subjectId)) ||
+          (name === "list_tickets" && Boolean(input.eligibility || input.eligibilityNot)) ||
+          (statusChanged &&
+            (name === "get_ticket" ||
+              (name === "list_tickets" && input.view === "list" && hasRows(data)))))
+      )
+        return true;
       return false;
+    }
     // A dependency becoming complete (or reopening) can change another ticket's readiness.
     if (
       name === "get_ticket" &&
@@ -321,7 +469,7 @@ function firstDelivery(cache: QueryClient, change: Change) {
   return true;
 }
 
-type Page = { items: TicketSummary[] };
+type Page = { items: (TicketSummary & { readiness?: Readiness | undefined })[] };
 function applySaved(cache: QueryClient, saved: Map<string, Ticket>) {
   for (const query of cache.getQueryCache().findAll({ queryKey: ["kanvil"] })) {
     const [, , name, input] = query.queryKey;
@@ -354,7 +502,13 @@ function applySaved(cache: QueryClient, saved: Map<string, Ticket>) {
             return row;
           changed = true;
           if (input.view === "summary") return ticketSummarySchema.parse(ticket);
-          return input.view === "list" ? ticketListRowSchema.parse(ticket) : ticket;
+          if (input.view === "list") {
+            const patched = ticketListRowSchema.parse(ticket);
+            return row.readiness !== undefined
+              ? { ...patched, readiness: patchReadiness(row.readiness, ticket) }
+              : patched;
+          }
+          return ticket;
         });
         return changed ? { ...page, items } : page;
       };

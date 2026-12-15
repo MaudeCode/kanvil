@@ -152,6 +152,8 @@ export interface Context {
   // Trackers an import reads; see adapters/import-sources.ts.
   sources: ImportSources;
   claimMaxLeaseSeconds: number;
+  // Wall clock for claim leases, expiry, and eligibility; tests may inject a deterministic clock.
+  now: () => Date;
   // What a write read from another tracker before the write lock; see `sourceReads`.
   read?: unknown;
 }
@@ -339,6 +341,7 @@ const baseContext = (db: Context["db"], actor: Actor): Context => ({
   publicUrl: "http://localhost",
   sources: noSources,
   claimMaxLeaseSeconds: defaultClaimMaxLeaseSeconds,
+  now: () => new Date(),
 });
 // Public reads hold no identity, scope, or project grant: nothing they reach can authorize by actor.
 const publicActor: Actor = {
@@ -898,7 +901,7 @@ export async function severedRelationEvents(
 export function ownsLiveClaim(ctx: Context, claim: typeof claims.$inferSelect) {
   return (
     claim.ownerId === ctx.actor.ownerId &&
-    claim.expiresAt > new Date() &&
+    claim.expiresAt > ctx.now() &&
     hasScope(ctx.actor, "claim") &&
     ctx.permissions.includes("ticket.write")
   );
@@ -1004,6 +1007,7 @@ export function createDomain(
     mail?: ((message: MailMessage) => Promise<void>) | undefined;
     sources?: ImportSources;
     claimMaxLeaseSeconds?: number;
+    now?: () => Date;
   } = {},
 ) {
   const tokens = createSealer(
@@ -1082,6 +1086,7 @@ export function createDomain(
     if (services.sources) ctx.sources = services.sources;
     if (services.claimMaxLeaseSeconds !== undefined)
       ctx.claimMaxLeaseSeconds = services.claimMaxLeaseSeconds;
+    if (services.now) ctx.now = services.now;
     return ctx;
   };
   // Existing background writers take 7361080 exclusively. Local operations share that
@@ -1184,7 +1189,11 @@ export function createDomain(
             .digest("base64url");
           if (continuation === "start") {
             if (offset !== 0) staleContinuation();
-            ctx.collection = { tokens, scope, asOf: clock.now };
+            ctx.collection = {
+              tokens,
+              scope,
+              asOf: services.now ? services.now().toISOString() : clock.now,
+            };
           } else {
             const after = decodeContinuation(tokens, continuation);
             if (after.scope !== scope || after.offset !== offset) staleContinuation();

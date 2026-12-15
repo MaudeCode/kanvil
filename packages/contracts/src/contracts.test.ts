@@ -4,7 +4,12 @@ import {
   capabilitiesOf,
   credentialInput,
   credentialProjectsSchema,
+  eligibilityCategories,
+  eligibilityFilters,
+  formatReadinessSummary,
   operationPermission,
+  readinessReasonText,
+  readinessRowItems,
   roleCategory,
   roleId,
   workspaceSchema,
@@ -915,5 +920,76 @@ describe("Inbox query, grouping, comment anchors, and badge counts", () => {
     expect(commentAnchorOf(entries[0]!.event)).toBe(`comment-${comment1}`);
     expect(commentAnchorOf(entries[2]!.event)).toBeUndefined();
     expect(groups[1]).toMatchObject({ ticketId: null, deleted: true, unreadCount: 1 });
+  });
+});
+
+describe("eligibility filters and compact row readiness", () => {
+  it("parses eligibility independently of automation, rejects conflicts, and summarizes reasons safely", () => {
+    for (const value of eligibilityFilters) {
+      expect(ticketFilter.parse({ eligibility: value, automation: "manual" })).toMatchObject({
+        eligibility: value,
+        automation: "manual",
+      });
+      expect(
+        ticketFilter.safeParse({ eligibility: [value], eligibilityNot: [value] }).success,
+      ).toBe(false);
+    }
+    const multi = {
+      ready: false,
+      reasons: [
+        { code: "not_open", message: "Ticket must be in a To do state and unarchived" },
+        { code: "hold", message: "Waiting on vendor" },
+        { code: "missing_description", message: "Add a description" },
+        { code: "missing_difficulty", message: "Choose a difficulty" },
+        {
+          code: "dependency",
+          message: "KAN-4 is unfinished",
+          ticketId: "10000000-0000-4000-8000-000000000004",
+          ticketKey: "KAN-4",
+          ticketProjectId: "10000000-0000-4000-8000-000000000001",
+        },
+        {
+          code: "dependency",
+          message: "A restricted dependency is unfinished",
+          restricted: true,
+        },
+        { code: "duplicate", message: "This ticket is marked as a duplicate" },
+        {
+          code: "claim_recovery_required",
+          message: "Confirm the previous worker stopped before recovering ownership",
+          workerId: "worker-1",
+        },
+      ],
+    };
+    expect(eligibilityCategories({ ready: true, reasons: [] })).toEqual(["ready"]);
+    expect(eligibilityCategories(multi)).toEqual([
+      "blocked",
+      "missing_requirements",
+      "held",
+      "expired_claim",
+    ]);
+    expect(readinessReasonText(multi.reasons[5]!)).toBe("A restricted dependency is unfinished");
+    expect(
+      readinessReasonText({
+        code: "claimed",
+        message: "Claimed by worker-2",
+        workerId: "worker-2",
+      }),
+    ).toBe("Claimed by worker-2");
+    const items = readinessRowItems(multi);
+    expect(formatReadinessSummary(items)).toBe(
+      "Expired claim — recovery required · Held: Waiting on vendor · Blocked by KAN-4, a restricted dependency · Missing description, difficulty · Duplicate · Not in To do",
+    );
+    const closedItems = readinessRowItems(
+      {
+        ready: false,
+        reasons: [
+          { code: "not_open", message: "Ticket must be in a To do state and unarchived" },
+          { code: "not_enabled", message: "Agent work has not been enabled" },
+        ],
+      },
+      { includeRoutine: false },
+    );
+    expect(closedItems).toEqual([]);
   });
 });

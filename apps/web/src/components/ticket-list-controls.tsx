@@ -5,6 +5,8 @@ import { ChevronsUpDown, Columns3, SlidersHorizontal, X } from "lucide-react";
 import {
   automationFilterLabels,
   automationFilters,
+  eligibilityFilterLabels,
+  eligibilityFilters,
   ticketFilter,
   states,
   priorities,
@@ -121,12 +123,16 @@ export function TicketListControls({
     );
   const projectKey = projectId ?? "";
   const choices: Record<
-    "status" | "priority" | "automation" | "label" | "assigneeId" | "customField",
+    "status" | "priority" | "automation" | "eligibility" | "label" | "assigneeId" | "customField",
     FilterChoice[]
   > = {
     automation: automationFilters.map((value) => ({
       value,
       text: automationFilterLabels[value],
+    })),
+    eligibility: eligibilityFilters.map((value) => ({
+      value,
+      text: eligibilityFilterLabels[value],
     })),
     status: states.map((status) => ({
       value: status,
@@ -180,6 +186,7 @@ export function TicketListControls({
     kind: kindLabels,
     difficulty: difficultyLabels,
     automation: automationFilterLabels,
+    eligibility: eligibilityFilterLabels,
     label: {},
     assigneeId: Object.fromEntries(choices.assigneeId.map((choice) => [choice.value, choice.text])),
     customField: Object.fromEntries(
@@ -271,6 +278,12 @@ export function TicketListControls({
                   field="automation"
                   search={search}
                   choices={choices.automation}
+                  onChange={setPredicate}
+                />
+                <FilterPicker
+                  field="eligibility"
+                  search={search}
+                  choices={choices.eligibility}
                   onChange={setPredicate}
                 />
                 {!!choices.customField.length && (

@@ -78,6 +78,7 @@ export default {
     kind: "Kind",
     difficulty: "Difficulty",
     automation: "Agent readiness",
+    eligibility: "Eligibility",
     label: "Label",
     assigneeId: "Assignee",
     customField: "Field",
@@ -85,6 +86,14 @@ export default {
   automationFilter: {
     ready: "Ready for agents",
     manual: "Needs a person",
+  },
+  eligibilityFilter: {
+    ready: "Ready to claim",
+    blocked: "Dependency blocked",
+    missing_requirements: "Missing requirements",
+    held: "Held",
+    claimed: "Actively claimed",
+    expired_claim: "Expired claim (recovery required)",
   },
   sort: {
     priority: "Priority",
@@ -353,6 +362,27 @@ export default {
     claim_recovery_required: "Confirm the previous worker stopped before recovering ownership",
     claimed: "Claimed by {{worker}}",
     dependency: "{{key}} is unfinished",
+    restrictedDependency: "A restricted dependency is unfinished",
+  },
+  // Concise row eligibility wording derived from authoritative server readiness.
+  eligibilitySummary: {
+    ready: "Ready to claim",
+    recoveryRequired: "Expired claim — recovery required",
+    held: "Held: {{reason}}",
+    blockedBy: "Blocked by {{dependencies}}",
+    restrictedDependency_one: "a restricted dependency",
+    restrictedDependency_other: "{{count, number}} restricted dependencies",
+    missing: "Missing {{fields}}",
+    missingField: {
+      description: "description",
+      acceptanceCriteria: "acceptance criteria",
+      difficulty: "difficulty",
+    },
+    duplicate: "Duplicate",
+    notEnabled: "Agent work off",
+    notTodo: "Not in To do",
+    archived: "Archived",
+    projectArchived: "Project archived",
   },
   person: {
     deleted: "Deleted account",

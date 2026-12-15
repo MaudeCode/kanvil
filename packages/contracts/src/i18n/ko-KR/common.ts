@@ -76,6 +76,7 @@ export default {
     kind: "유형",
     difficulty: "난이도",
     automation: "에이전트 준비 상태",
+    eligibility: "할당 가능 여부",
     label: "레이블",
     assigneeId: "담당자",
     customField: "필드",
@@ -83,6 +84,14 @@ export default {
   automationFilter: {
     ready: "에이전트 작업 가능",
     manual: "사람이 필요함",
+  },
+  eligibilityFilter: {
+    ready: "할당 가능",
+    blocked: "종속성으로 차단됨",
+    missing_requirements: "요구 사항 누락",
+    held: "보류 중",
+    claimed: "할당 중",
+    expired_claim: "만료된 할당(복구 필요)",
   },
   sort: {
     priority: "우선순위",
@@ -344,6 +353,25 @@ export default {
     claim_recovery_required: "소유권을 회수하기 전에 이전 워커가 중지되었는지 확인하세요",
     claimed: "{{worker}}이(가) 선점함",
     dependency: "{{key}}이(가) 완료되지 않았습니다",
+    restrictedDependency: "접근이 제한된 종속 티켓이 완료되지 않았습니다",
+  },
+  eligibilitySummary: {
+    ready: "할당 가능",
+    recoveryRequired: "만료된 할당 — 복구 필요",
+    held: "보류: {{reason}}",
+    blockedBy: "{{dependencies}}에 의해 차단됨",
+    restrictedDependency_other: "접근 제한 종속 {{count, number}}건",
+    missing: "누락: {{fields}}",
+    missingField: {
+      description: "설명",
+      acceptanceCriteria: "완료 기준",
+      difficulty: "난이도",
+    },
+    duplicate: "중복",
+    notEnabled: "에이전트 작업 꺼짐",
+    notTodo: "할 일 상태가 아님",
+    archived: "보관됨",
+    projectArchived: "프로젝트 보관됨",
   },
   person: {
     deleted: "삭제된 계정",

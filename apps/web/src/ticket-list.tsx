@@ -49,6 +49,7 @@ import {
   ticketFilter,
   closedStates,
   defaultOrder,
+  filterList,
   states,
   stateLabels,
   type CustomField,
@@ -84,6 +85,7 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { TicketTags } from "./components/ticket-tags.tsx";
+import { TicketReadinessSummary, useClaimExpiryRefresh } from "./components/ticket-readiness.tsx";
 import { TicketListControls } from "./components/ticket-list-controls.tsx";
 import { TicketSelectionToolbar } from "./components/ticket-selection-toolbar.tsx";
 import {
@@ -235,6 +237,7 @@ const PropertyCell = memo(function TicketPropertyCell<P extends PropertyName>({
 const ticketColumns = (
   locale: ReturnType<typeof activeLocale>,
   incomplete: boolean,
+  eligibilityFiltered: boolean,
 ): ColumnDef<typeof features, TicketListRow>[] => [
   {
     id: "select",
@@ -268,14 +271,17 @@ const ticketColumns = (
     enableHiding: false,
     minSize: 200,
     cell: ({ row }) => (
-      <Link
-        dir="auto"
-        className="ticket-title block text-[13px] leading-5 font-normal whitespace-normal wrap-anywhere text-foreground hover:text-primary"
-        to="/projects/$projectId/tickets/$ticketId"
-        params={{ projectId: row.original.projectId, ticketId: row.original.id }}
-      >
-        {row.original.title}
-      </Link>
+      <div className="min-w-0">
+        <Link
+          dir="auto"
+          className="ticket-title block text-[13px] leading-5 font-normal whitespace-normal wrap-anywhere text-foreground hover:text-primary"
+          to="/projects/$projectId/tickets/$ticketId"
+          params={{ projectId: row.original.projectId, ticketId: row.original.id }}
+        >
+          {row.original.title}
+        </Link>
+        <TicketReadinessSummary ticket={row.original} eligibilityFiltered={eligibilityFiltered} />
+      </div>
     ),
   },
   ...(["labels", "scopes"] as const).map(
@@ -800,6 +806,12 @@ export function TicketList({
         : [...latest.values()],
     [latest, placing],
   );
+  const eligibilityFiltered =
+    filterList(search.eligibility).length > 0 || filterList(search.eligibilityNot).length > 0;
+  const watchExpiredFilter =
+    filterList(search.eligibility).includes("expired_claim") ||
+    filterList(search.eligibilityNot).includes("claimed");
+  useClaimExpiryRefresh(project?.id, all, watchExpiredFilter);
   const total = groups.reduce((sum, group) => sum + (group.data?.total ?? 0), 0);
   // Due windows move with the clock, so a ticket passes into Overdue while the list stays open.
   // Whole minutes keep the sections from regrouping every tick.
@@ -888,11 +900,11 @@ export function TicketList({
   const locale = activeLocale();
   const columns = useMemo(
     () => [
-      ...ticketColumns(locale, incomplete),
+      ...ticketColumns(locale, incomplete, eligibilityFiltered),
       ...(fields.data ?? []).map(fieldColumn),
       ...timeColumns(),
     ],
-    [fields.data, locale, incomplete],
+    [fields.data, locale, incomplete, eligibilityFiltered],
   );
   const columnVisibility = useMemo(
     () => ({

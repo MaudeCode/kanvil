@@ -79,6 +79,7 @@ export default {
     kind: "Jenis",
     difficulty: "Tingkat kesulitan",
     automation: "Kesiapan agen",
+    eligibility: "Kelayakan",
     label: "Label",
     assigneeId: "Penerima tugas",
     customField: "Bidang",
@@ -86,6 +87,14 @@ export default {
   automationFilter: {
     ready: "Siap untuk agen",
     manual: "Perlu orang",
+  },
+  eligibilityFilter: {
+    ready: "Siap diklaim",
+    blocked: "Terhalang dependensi",
+    missing_requirements: "Persyaratan belum lengkap",
+    held: "Ditahan",
+    claimed: "Sedang diklaim",
+    expired_claim: "Klaim kedaluwarsa (perlu pemulihan)",
   },
   sort: {
     priority: "Prioritas",
@@ -360,6 +369,25 @@ export default {
       "Pastikan pekerja sebelumnya sudah berhenti sebelum memulihkan kepemilikan",
     claimed: "Diklaim oleh {{worker}}",
     dependency: "{{key}} belum selesai",
+    restrictedDependency: "Dependensi terbatas belum selesai",
+  },
+  eligibilitySummary: {
+    ready: "Siap diklaim",
+    recoveryRequired: "Klaim kedaluwarsa — perlu pemulihan",
+    held: "Ditahan: {{reason}}",
+    blockedBy: "Terhalang oleh {{dependencies}}",
+    restrictedDependency_other: "{{count, number}} dependensi terbatas",
+    missing: "Belum ada {{fields}}",
+    missingField: {
+      description: "deskripsi",
+      acceptanceCriteria: "kriteria penerimaan",
+      difficulty: "tingkat kesulitan",
+    },
+    duplicate: "Duplikat",
+    notEnabled: "Kerja agen nonaktif",
+    notTodo: "Bukan di Akan dikerjakan",
+    archived: "Diarsipkan",
+    projectArchived: "Proyek diarsipkan",
   },
   person: {
     deleted: "Akun yang dihapus",

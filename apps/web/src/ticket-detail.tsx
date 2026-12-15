@@ -19,7 +19,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ui/spinner";
 import { SheetTitle } from "@/components/ui/sheet";
 import { Trans } from "react-i18next";
-import { type Output, type Ticket, ApiError, readinessReasonText } from "@kanvil/contracts";
+import { type Output, type Ticket, ApiError } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { api, date, ActorName, useProjectAccess, useOperation } from "./data.tsx";
 import {
@@ -40,6 +40,7 @@ import {
   ticketTitleClass,
 } from "./ui.tsx";
 import { TicketEditor } from "./ticket-editor.tsx";
+import { TicketReadinessList, useClaimExpiryRefresh } from "./components/ticket-readiness.tsx";
 import { Relations } from "./relations.tsx";
 import { Discussion } from "./discussion.tsx";
 import { Attachments, Evidence, Activity, Links } from "./ticket-resources.tsx";
@@ -97,6 +98,7 @@ export function TicketDetail({
   useShortcut("j", () => step(1), { enabled: !editing, scope });
   useShortcut("k", () => step(-1), { enabled: !editing, scope });
   const ticket = result.data?.ticket;
+  useClaimExpiryRefresh(projectId, [result.data?.readiness]);
   const { change, pending } = useTicketChange(ticket ?? { id: ticketId, projectId, version: 1 });
   useShortcut(
     "e",
@@ -454,13 +456,7 @@ export function TicketDetail({
             <p className={readiness.ready ? "text-[var(--success)]" : "text-muted-foreground"}>
               {readiness.ready ? t("detail.readiness.ready") : t("detail.readiness.notReady")}
             </p>
-            <ul>
-              {readiness.reasons.map((reason, index) => (
-                <li key={`${reason.code}:${index}`}>
-                  {readinessReasonText(reason, claim?.workerId)}
-                </li>
-              ))}
-            </ul>
+            <TicketReadinessList readiness={readiness} worker={claim?.workerId} />
             {ticket.holdReason && (
               <p>{t("detail.readiness.hold", { reason: ticket.holdReason })}</p>
             )}

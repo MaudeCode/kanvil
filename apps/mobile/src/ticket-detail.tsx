@@ -9,11 +9,17 @@ import {
 import { t } from "@kanvil/contracts/i18n";
 import { ticketHeaderItems } from "./navigation-actions.tsx";
 import { useEffect, useLayoutEffect, useState } from "react";
-import { Alert, Text, View } from "react-native";
+import { Alert, Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { useConnection, useNow, useOperation, useProjectAccess } from "./data.tsx";
+import {
+  useClaimExpiryRefresh,
+  useConnection,
+  useNow,
+  useOperation,
+  useProjectAccess,
+} from "./data.tsx";
 import {
   nativeHeaderOptions,
   Body,
@@ -63,6 +69,7 @@ export function TicketContent({
   const access = useProjectAccess(projectId),
     now = useNow();
   const result = useQuery(api.query("get_ticket", { projectId, ticketId }));
+  useClaimExpiryRefresh(projectId, [result.data?.readiness]);
   useEffect(() => {
     if (preview && result.error instanceof ApiError && result.error.code === "not_found")
       onUnavailable?.();
@@ -201,11 +208,33 @@ export function TicketContent({
         <Body>
           {readiness.ready ? t("native.readiness.ready") : t("native.readiness.notReady")}
         </Body>
-        {readiness.reasons.map((item, index) => (
-          <Body key={`${item.code}:${index}`} muted>
-            • {readinessReasonText(item, claim?.workerId)}
-          </Body>
-        ))}
+        {readiness.reasons.map((item, index) => {
+          const targetProjectId = item.ticketProjectId;
+          const targetTicketId = item.ticketId;
+          return item.code === "dependency" &&
+            !item.restricted &&
+            targetTicketId &&
+            targetProjectId ? (
+            <Pressable
+              key={`${item.code}:${targetTicketId}`}
+              accessibilityRole="link"
+              onPress={() =>
+                navigation.navigate("Ticket", {
+                  projectId: targetProjectId,
+                  ticketId: targetTicketId,
+                })
+              }
+            >
+              <Text style={{ color: color.accent, fontSize: 15, lineHeight: 22 }}>
+                • {readinessReasonText(item, claim?.workerId)}
+              </Text>
+            </Pressable>
+          ) : (
+            <Body key={`${item.code}:${index}`} muted>
+              • {readinessReasonText(item, claim?.workerId)}
+            </Body>
+          );
+        })}
         {ticket.holdReason && (
           <Body>{t("native.readiness.hold", { reason: ticket.holdReason })}</Body>
         )}
