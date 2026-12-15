@@ -30,7 +30,12 @@ import {
   UserAvatar,
   usePalette,
 } from "./ui.tsx";
-import type { ScreenProps } from "./navigation.ts";
+import {
+  discussionWindowQueryInput,
+  initialDiscussionWindow,
+  type MobileWindowMode,
+  type ScreenProps,
+} from "./navigation.ts";
 
 export function Relations({
   ticket,
@@ -208,13 +213,6 @@ export function Relations({
     </Section>
   );
 }
-type MobileWindowMode =
-  | { kind: "around"; commentId: string }
-  | { kind: "unread" }
-  | { kind: "before"; commentId: string; offset: number }
-  | { kind: "after"; commentId: string; offset: number }
-  | { kind: "offset"; offset: number };
-
 export function Discussion({
   ticket,
   commentId,
@@ -226,7 +224,7 @@ export function Discussion({
     cache = useQueryClient(),
     identity = useIdentity(),
     [windowMode, setWindowMode] = useState<MobileWindowMode>(() =>
-      commentId ? { kind: "around", commentId } : { kind: "unread" },
+      initialDiscussionWindow(commentId),
     ),
     [lastTarget, setLastTarget] = useState(`${ticket.id}:${commentId ?? ""}`),
     [body, setBody] = useState(""),
@@ -239,30 +237,11 @@ export function Discussion({
   const targetKey = `${ticket.id}:${commentId ?? ""}`;
   if (targetKey !== lastTarget) {
     setLastTarget(targetKey);
-    setWindowMode(commentId ? { kind: "around", commentId } : { kind: "unread" });
+    setWindowMode(initialDiscussionWindow(commentId));
   }
   const access = useProjectAccess(ticket.projectId);
   const key = `${prefix}:${identity.id}:comment:${ticket.id}`;
-  const queryInput =
-    windowMode.kind === "around"
-      ? { projectId: ticket.projectId, ticketId: ticket.id, aroundCommentId: windowMode.commentId }
-      : windowMode.kind === "unread"
-        ? { projectId: ticket.projectId, ticketId: ticket.id, aroundUnread: true }
-        : windowMode.kind === "before"
-          ? {
-              projectId: ticket.projectId,
-              ticketId: ticket.id,
-              beforeCommentId: windowMode.commentId,
-              offset: windowMode.offset,
-            }
-          : windowMode.kind === "after"
-            ? {
-                projectId: ticket.projectId,
-                ticketId: ticket.id,
-                afterCommentId: windowMode.commentId,
-                offset: windowMode.offset,
-              }
-            : { projectId: ticket.projectId, ticketId: ticket.id, offset: windowMode.offset };
+  const queryInput = discussionWindowQueryInput(ticket.projectId, ticket.id, windowMode);
   const baseQuery = api.query("list_comments", queryInput);
   const comments = useQuery({
       ...baseQuery,

@@ -1,5 +1,11 @@
 import { expect, it } from "vite-plus/test";
-import { paneLayout, usableViewport } from "./pane-layout.ts";
+import {
+  canUseSplitPane,
+  paneLayout,
+  planTicketNavigation,
+  reconcileTicketLayoutChange,
+  usableViewport,
+} from "./pane-layout.ts";
 
 it("uses one full viewport on a compact phone and two panes when both minimum widths fit", () => {
   const compact = paneLayout({ width: 382, height: 508 }, []);
@@ -133,4 +139,139 @@ it("pins the last section heading above the line and lets the next one push it o
   expect(pinned(280)).toEqual({ index: 0, shift: -24 });
   expect(pinned(300)).toEqual({ index: 3, shift: 0 });
   expect(pinned(900)).toEqual({ index: 5, shift: 0 });
+});
+
+it("selects linked tickets in the existing split pane on iPad and Duo and stacks above the project list on compact layouts", () => {
+  const destination = {
+    projectId: "proj-new",
+    ticketId: "ticket-99",
+    commentId: "comment-4",
+    relocated: true,
+  };
+  const ipadSplit = canUseSplitPane({ width: 1200, height: 700 }, [], { layout: "list" });
+  const duoOpenSplit = canUseSplitPane(
+    { width: 867, height: 587 },
+    [{ kind: "division", frame: { x: 430, y: 0, width: 24, height: 587 }, occludesContent: false }],
+    { layout: "board" },
+  );
+  const duoBookSplit = canUseSplitPane(
+    { width: 669, height: 951 },
+    [{ kind: "division", frame: { x: 0, y: 458, width: 669, height: 36 }, occludesContent: false }],
+    { layout: "list" },
+  );
+  const compactPhone = canUseSplitPane({ width: 382, height: 508 }, [], { layout: "list" });
+  const constrainedFold = canUseSplitPane(
+    { width: 867, height: 587 },
+    [{ kind: "division", frame: { x: 40, y: 0, width: 24, height: 587 }, occludesContent: false }],
+    { layout: "list" },
+  );
+  const calendarWide = canUseSplitPane({ width: 1200, height: 700 }, [], { layout: "calendar" });
+
+  expect([ipadSplit, duoOpenSplit, duoBookSplit]).toEqual([true, true, true]);
+  expect([compactPhone, constrainedFold, calendarWide]).toEqual([false, false, false]);
+
+  expect(planTicketNavigation(destination, { useSplitPane: ipadSplit, layout: "list" })).toEqual({
+    mode: "split",
+    projectId: "proj-new",
+    layout: "list",
+    selectedTicketId: "ticket-99",
+    selectedCommentId: "comment-4",
+    selectedRelocated: true,
+  });
+  expect(
+    planTicketNavigation(destination, { useSplitPane: duoOpenSplit, layout: "board" }),
+  ).toEqual({
+    mode: "split",
+    projectId: "proj-new",
+    layout: "board",
+    selectedTicketId: "ticket-99",
+    selectedCommentId: "comment-4",
+    selectedRelocated: true,
+  });
+  expect(planTicketNavigation(destination, { useSplitPane: compactPhone, layout: "list" })).toEqual(
+    {
+      mode: "stack",
+      projectId: "proj-new",
+      layout: "list",
+      ticket: destination,
+    },
+  );
+  expect(planTicketNavigation(destination, { useSplitPane: true, layout: "calendar" })).toEqual({
+    mode: "stack",
+    projectId: "proj-new",
+    layout: "calendar",
+    ticket: destination,
+  });
+});
+
+it("preserves the active ticket and comment anchor across fold and unfold layout changes", () => {
+  const folded = reconcileTicketLayoutChange({
+    routes: [{ name: "Tickets", params: { projectId: "proj-new", layout: "list" } }],
+    useSplitPane: false,
+    selectedTicketId: "ticket-99",
+    selectedCommentId: "comment-4",
+    selectedRelocated: true,
+    secondaryVisible: true,
+  });
+  expect(folded).toEqual({
+    action: "pushCompactTicket",
+    target: {
+      projectId: "proj-new",
+      ticketId: "ticket-99",
+      commentId: "comment-4",
+      relocated: true,
+    },
+  });
+
+  // Unfolding from the compact stack restores the same ticket and comment into the split pane.
+  const unfolded = reconcileTicketLayoutChange({
+    routes: [
+      { name: "Tickets", params: { projectId: "proj-new", layout: "list" } },
+      {
+        name: "Ticket",
+        params:
+          folded.action === "pushCompactTicket" ? folded.target : { projectId: "", ticketId: "" },
+      },
+    ],
+    useSplitPane: true,
+  });
+  expect(unfolded).toEqual({
+    action: "promoteToSplit",
+    target: {
+      projectId: "proj-new",
+      ticketId: "ticket-99",
+      commentId: "comment-4",
+      relocated: true,
+    },
+  });
+
+  // Browsing the list without an active preview stays on the list across fold.
+  expect(
+    reconcileTicketLayoutChange({
+      routes: [{ name: "Tickets", params: { projectId: "proj-new", layout: "list" } }],
+      useSplitPane: false,
+      selectedTicketId: "ticket-99",
+      secondaryVisible: false,
+    }),
+  ).toEqual({ action: "none" });
+
+  // Unfolding keeps unrelated project stacks, deeper relation stacks and non-split layouts intact.
+  expect(
+    reconcileTicketLayoutChange({
+      routes: [
+        { name: "Tickets", params: { projectId: "proj-a", layout: "list" } },
+        { name: "Ticket", params: { projectId: "proj-b", ticketId: "ticket-2" } },
+      ],
+      useSplitPane: true,
+    }),
+  ).toEqual({ action: "none" });
+  expect(
+    reconcileTicketLayoutChange({
+      routes: [
+        { name: "Tickets", params: { projectId: "proj-a", layout: "calendar" } },
+        { name: "Ticket", params: { projectId: "proj-a", ticketId: "ticket-2" } },
+      ],
+      useSplitPane: true,
+    }),
+  ).toEqual({ action: "none" });
 });
