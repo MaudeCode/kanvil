@@ -238,13 +238,14 @@ export type StackRouteSummary =
 
 export type LayoutTransition =
   | { action: "none" }
-  | { action: "promoteToSplit"; target: TicketDestination }
+  | { action: "promoteToSplit"; target: TicketDestination; focusTab: boolean }
   | { action: "pushCompactTicket"; target: TicketDestination };
 
 // Preserves the active ticket and comment anchor across fold/unfold and window-width changes.
 export function reconcileTicketLayoutChange(input: {
   routes: readonly StackRouteSummary[];
   useSplitPane: boolean;
+  activeTab?: string | undefined;
   selectedTicketId?: string | undefined;
   selectedCommentId?: string | undefined;
   selectedRelocated?: boolean | undefined;
@@ -261,6 +262,7 @@ export function reconcileTicketLayoutChange(input: {
     if (!sameProject(first.params.projectId, second.params.projectId)) return { action: "none" };
     return {
       action: "promoteToSplit",
+      focusTab: input.activeTab === undefined || input.activeTab === "Projects",
       target: {
         projectId: first.params.projectId,
         ticketId: second.params.ticketId,

@@ -644,7 +644,12 @@ export const ProjectNavigation = createContext<{
   createWorkspace: () => void;
   openTicket: (
     params: Routes["Ticket"],
-    options?: { replace?: boolean; collection?: "all" | "planning"; projectName?: string },
+    options?: {
+      replace?: boolean;
+      collection?: "all" | "planning";
+      projectName?: string;
+      focusTab?: boolean;
+    },
   ) => void;
   contexts: ReturnType<typeof createProjectContexts>;
 } | null>(null);

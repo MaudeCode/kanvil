@@ -234,9 +234,36 @@ it("preserves the active ticket and comment anchor across fold and unfold layout
       },
     ],
     useSplitPane: true,
+    activeTab: "Projects",
   });
   expect(unfolded).toEqual({
     action: "promoteToSplit",
+    focusTab: true,
+    target: {
+      projectId: "proj-new",
+      ticketId: "ticket-99",
+      commentId: "comment-4",
+      relocated: true,
+    },
+  });
+
+  // Widening while another tab is active promotes Projects in the background without stealing focus.
+  expect(
+    reconcileTicketLayoutChange({
+      routes: [
+        { name: "Tickets", params: { projectId: "proj-new", layout: "list" } },
+        {
+          name: "Ticket",
+          params:
+            folded.action === "pushCompactTicket" ? folded.target : { projectId: "", ticketId: "" },
+        },
+      ],
+      useSplitPane: true,
+      activeTab: "Inbox",
+    }),
+  ).toEqual({
+    action: "promoteToSplit",
+    focusTab: false,
     target: {
       projectId: "proj-new",
       ticketId: "ticket-99",

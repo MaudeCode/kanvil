@@ -702,7 +702,10 @@ function Navigation({
     [projects.data],
   );
   const resetProjectsStack = useCallback(
-    (destination: { index: number; routes: { key?: string; name: string; params?: object }[] }) => {
+    (
+      destination: { index: number; routes: { key?: string; name: string; params?: object }[] },
+      focusTab = true,
+    ) => {
       const tabs = navigationRef.getRootState();
       const stack = tabs?.routes.find((item) => item.name === "Projects")?.state;
       if (stack?.key) {
@@ -711,11 +714,13 @@ function Navigation({
           payload: destination,
           target: stack.key,
         });
-        navigationRef.dispatch({
-          ...TabActions.jumpTo("Projects"),
-          ...(tabs?.key ? { target: tabs.key } : {}),
-        });
-      } else {
+        if (focusTab) {
+          navigationRef.dispatch({
+            ...TabActions.jumpTo("Projects"),
+            ...(tabs?.key ? { target: tabs.key } : {}),
+          });
+        }
+      } else if (focusTab) {
         navigationRef.navigate("Projects", { state: destination });
       }
     },
@@ -724,9 +729,15 @@ function Navigation({
   const openTicket = useCallback(
     (
       params: Routes["Ticket"],
-      options?: { replace?: boolean; collection?: "all" | "planning"; projectName?: string },
+      options?: {
+        replace?: boolean;
+        collection?: "all" | "planning";
+        projectName?: string;
+        focusTab?: boolean;
+      },
     ) => {
       if (!navigationRef.isReady()) return;
+      const focusTab = options?.focusTab ?? true;
       const project = findProject(params.projectId);
       const canonicalProjectId = project?.id ?? params.projectId;
       const projectAvailable = !!project || !!options?.projectName;
@@ -778,12 +789,15 @@ function Navigation({
           (findProject(existingProjectId)?.id ?? existingProjectId) === plan.projectId
             ? existing.key
             : undefined;
-        resetProjectsStack({
-          index: 0,
-          routes: [
-            { ...(existingKey ? { key: existingKey } : {}), name: "Tickets", params: listParams },
-          ],
-        });
+        resetProjectsStack(
+          {
+            index: 0,
+            routes: [
+              { ...(existingKey ? { key: existingKey } : {}), name: "Tickets", params: listParams },
+            ],
+          },
+          focusTab,
+        );
       } else {
         const fallbackProject =
           findProject(currentProjectId) ??
@@ -818,13 +832,16 @@ function Navigation({
                 },
               }
             : { name: "Home" };
-        resetProjectsStack({
-          index: 1,
-          routes: [baseRoute, { name: "Ticket", params: plan.ticket }],
-        });
+        resetProjectsStack(
+          {
+            index: 1,
+            routes: [baseRoute, { name: "Ticket", params: plan.ticket }],
+          },
+          focusTab,
+        );
       }
       if (projectAvailable) setCurrentProjectId(canonicalProjectId);
-      if (project && project.workspaceId !== activeWorkspace?.id)
+      if (focusTab && project && project.workspaceId !== activeWorkspace?.id)
         selectWorkspace(project.workspaceId);
     },
     [
@@ -909,10 +926,12 @@ function Navigation({
       const transition = reconcileTicketLayoutChange({
         routes: summarizeStackRoutes(stack.routes),
         useSplitPane: true,
+        activeTab: tabs?.routes[tabs.index]?.name,
         sameProject: (first, second) =>
           (findProject(first)?.id ?? first) === (findProject(second)?.id ?? second),
       });
-      if (transition.action === "promoteToSplit") openTicket(transition.target, { replace: true });
+      if (transition.action === "promoteToSplit")
+        openTicket(transition.target, { replace: true, focusTab: transition.focusTab });
     },
     [navigationRef, findProject, openTicket],
   );
