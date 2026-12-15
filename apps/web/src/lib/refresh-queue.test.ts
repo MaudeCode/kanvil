@@ -858,6 +858,50 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
     expect(listReads).toBe(2);
     expect(filteredReads).toBe(2);
 
+    // Reopening a previously completed cross-project blocker refreshes unfiltered rows and detail
+    // even when cached readiness omitted the completed blocker; non-status edits stay ignored.
+    const readyRow = ticketListRowSchema.parse({
+      ...enabledTicket,
+      readiness: { ready: true, reasons: [] },
+    });
+    const detailKey = api.query("get_ticket", {
+      projectId: ticket.projectId,
+      ticketId: ticket.id,
+    }).queryKey;
+    let detailReads = 0;
+    const stopDetail = new QueryObserver(cache, {
+      queryKey: detailKey,
+      initialData: { ticket: enabledTicket, readiness: { ready: true, reasons: [] } },
+      staleTime: Infinity,
+      queryFn: async () => {
+        detailReads++;
+        return { ticket: enabledTicket, readiness: { ready: true, reasons: [] } };
+      },
+    }).subscribe(() => {});
+    stop.push(stopDetail);
+    cache.setQueryData(listKey, { items: [readyRow], total: 1 });
+    await refreshCache(cache, [
+      {
+        type: "ticket.updated",
+        projectId: otherProjectId,
+        ticketId: "00000000-0000-4000-8000-000000000098",
+        data: { version: 2, changedFields: ["priority"] },
+      },
+    ]);
+    expect(listReads).toBe(2);
+    expect(detailReads).toBe(0);
+    await refreshCache(cache, [
+      {
+        type: "ticket.updated",
+        projectId: otherProjectId,
+        ticketId: "00000000-0000-4000-8000-000000000098",
+        data: { version: 3, changedFields: ["status"] },
+      },
+    ]);
+    expect(listReads).toBe(3);
+    expect(filteredReads).toBe(3);
+    expect(detailReads).toBe(1);
+
     await refreshCache(cache, [
       {
         type: "claim.recovered",
@@ -866,8 +910,8 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
         data: {},
       },
     ]);
-    expect(listReads).toBe(3);
-    expect(filteredReads).toBe(3);
+    expect(listReads).toBe(4);
+    expect(filteredReads).toBe(4);
 
     expect(
       nextClaimExpiry([

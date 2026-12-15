@@ -169,6 +169,11 @@ function containsTicket(data: unknown, ticketId: string): boolean {
     data.items.some((row: unknown) => !record(row) || row.id === ticketId)
   );
 }
+function hasRows(data: unknown): boolean {
+  if (!record(data)) return false;
+  if (Array.isArray(data.pages)) return data.pages.some((page: unknown) => hasRows(page));
+  return Array.isArray(data.items) && data.items.length > 0;
+}
 function referencesDependency(data: unknown, ticketId: string): boolean {
   if (!record(data)) return false;
   if (Array.isArray(data.pages))
@@ -304,17 +309,19 @@ export function affectedBy(event: Change) {
       input.projectId !== event.projectId &&
       detail?.projectId !== event.projectId
     ) {
+      const statusChanged = Boolean(fields?.has("status"));
       const dependencyChange =
-        fields?.has("status") ||
-        event.type === "ticket.deleted" ||
-        event.type === "ticket.moved_away";
+        statusChanged || event.type === "ticket.deleted" || event.type === "ticket.moved_away";
       const subjectId =
         event.ticketId ?? (typeof event.data.ticketId === "string" ? event.data.ticketId : null);
       if (
         dependencyChange &&
         (name === "list_tickets" || name === "get_ticket") &&
         ((subjectId && referencesDependency(data, subjectId)) ||
-          (name === "list_tickets" && Boolean(input.eligibility || input.eligibilityNot)))
+          (name === "list_tickets" && Boolean(input.eligibility || input.eligibilityNot)) ||
+          (statusChanged &&
+            (name === "get_ticket" ||
+              (name === "list_tickets" && input.view === "list" && hasRows(data)))))
       )
         return true;
       return false;
