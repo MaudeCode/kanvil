@@ -1105,5 +1105,36 @@ describe("eligibility filters and compact row readiness", () => {
         tickets: [{ ref: "empty", title: "Empty token", description: "Bad {{ref:}}" }],
       }).success,
     ).toBe(false);
+
+    // Aggregate blockedBy across a batch is capped at 500 entries and names the item that crossed it.
+    const twoHundred = Array.from({ length: 200 }, (_, i) => `EXT-${i + 1}`);
+    expect(
+      operations.create_tickets.input.safeParse({
+        projectId: "KAN",
+        tickets: [
+          { ref: "b1", title: "One", blockedBy: twoHundred },
+          { ref: "b2", title: "Two", blockedBy: twoHundred },
+          { ref: "b3", title: "Three", blockedBy: twoHundred.slice(0, 100) },
+        ],
+      }).success,
+    ).toBe(true);
+    const tooManyBlockers = operations.create_tickets.input.safeParse({
+      projectId: "KAN",
+      tickets: [
+        { ref: "b1", title: "One", blockedBy: twoHundred },
+        { ref: "b2", title: "Two", blockedBy: twoHundred },
+        { ref: "b3", title: "Three", blockedBy: twoHundred.slice(0, 101) },
+      ],
+    });
+    expect(tooManyBlockers.success).toBe(false);
+    if (!tooManyBlockers.success)
+      expect(tooManyBlockers.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["tickets", 2, "blockedBy"],
+            message: expect.stringContaining("b3"),
+          }),
+        ]),
+      );
   });
 });

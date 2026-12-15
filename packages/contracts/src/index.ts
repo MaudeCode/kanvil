@@ -2347,6 +2347,7 @@ const fileMetadata = {
 const fileFields = { ...fileMetadata, data: z.string().max(Math.ceil(attachmentLimit / 3) * 4) };
 const blockerLimit = 200;
 export const batchCreateLimit = 50;
+export const batchBlockerLimit = 500;
 export const batchRefPrefix = "ref:";
 const batchTicketRef = z
   .string()
@@ -2424,7 +2425,18 @@ const batchTickets = z
       else seen.add(item.ref);
     }
     const claimedUploads = new Map<string, string>();
+    let totalBlockers = 0;
+    let exceededBlockers = false;
     for (const [index, item] of items.entries()) {
+      totalBlockers += item.blockedBy.length;
+      if (!exceededBlockers && totalBlockers > batchBlockerLimit) {
+        exceededBlockers = true;
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "blockedBy"],
+          message: `Item "${item.ref}" exceeds the batch limit of ${batchBlockerLimit} total blockers`,
+        });
+      }
       for (const field of ["description", "acceptanceCriteria", "holdReason"] as const) {
         const value = item[field];
         if (!value) continue;
@@ -3500,7 +3512,7 @@ export const operations = {
     "POST",
     "/projects/{projectId}/tickets/batch",
     "write",
-    `Create up to ${batchCreateLimit} tickets in one atomic write, each with a unique \`ref\` and the same fields as \`create_ticket\`. In \`description\`, \`acceptanceCriteria\`, and \`holdReason\`, \`{{ref:<ref>}}\` is replaced with that ticket's assigned key, including mutual references. \`blockedBy\` accepts \`ref:<ref>\` beside existing ticket IDs or keys from any project you can read; dependency cycles, unknown or duplicate refs, and unreadable blockers reject the whole batch and name the item. Returns \`{ref, id, key, version}\` per ticket in input order. Reuse \`requestId\` when retrying this write.`,
+    `Create up to ${batchCreateLimit} tickets in one atomic write, each with a unique \`ref\` and the same fields as \`create_ticket\`. In \`description\`, \`acceptanceCriteria\`, and \`holdReason\`, \`{{ref:<ref>}}\` is replaced with that ticket's assigned key, including mutual references. \`blockedBy\` accepts \`ref:<ref>\` beside existing ticket IDs or keys from any project you can read (up to ${batchBlockerLimit} total blockers across the batch); dependency cycles, unknown or duplicate refs, and unreadable blockers reject the whole batch and name the item. Returns \`{ref, id, key, version}\` per ticket in input order. Reuse \`requestId\` when retrying this write.`,
   ),
   duplicate_ticket: op(
     ticketInput.extend(mutation).strict(),
