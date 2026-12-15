@@ -1705,7 +1705,10 @@ export function TicketList({
                 })
                 .then((updated) => {
                   setViewModal(null);
-                  if (activeView?.id === updated.id || route.view === updated.id)
+                  if (
+                    viewUpdateFilters &&
+                    (activeView?.id === updated.id || route.view === updated.id)
+                  )
                     changeSearch({
                       ...searchSchema.parse(updated.filters),
                       view: updated.id,

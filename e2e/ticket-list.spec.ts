@@ -1392,9 +1392,25 @@ test("saved views update in place with conflict checks, pin ordering, personal d
   await page.keyboard.press("Escape");
   await expectTicketCount(page, 1);
 
+  // Metadata-only edit preserves the user's current modified list filters.
   await page.getByRole("button", { name: "Ticket views", exact: true }).click();
   await page.getByRole("menuitem", { name: "Edit view Zeta bugs", exact: true }).click();
-  const editDialog = page.getByRole("dialog", { name: "Edit view Zeta bugs", exact: true });
+  const metaDialog = page.getByRole("dialog", { name: "Edit view Zeta bugs", exact: true });
+  await metaDialog
+    .getByRole("checkbox", {
+      name: "Update filters to match the current list",
+      exact: true,
+    })
+    .uncheck();
+  await metaDialog.getByLabel("View name", { exact: true }).fill("Zeta renamed");
+  await metaDialog.getByRole("button", { name: "Update view", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Difficulty: High", exact: true })).toBeVisible();
+  await expectTicketCount(page, 1);
+
+  await page.getByRole("button", { name: "Ticket views", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit view Zeta renamed", exact: true }).click();
+  const editDialog = page.getByRole("dialog", { name: "Edit view Zeta renamed", exact: true });
   await expect(
     editDialog.getByRole("checkbox", {
       name: "Update filters to match the current list",
@@ -1418,7 +1434,7 @@ test("saved views update in place with conflict checks, pin ordering, personal d
     name: "Zeta critical",
     pinned: true,
     isDefault: true,
-    version: 2,
+    version: 3,
   });
 
   // Stale edit is rejected with a version conflict notice in the edit dialog.
@@ -1426,7 +1442,7 @@ test("saved views update in place with conflict checks, pin ordering, personal d
   await page.getByRole("menuitem", { name: "Edit view Zeta critical", exact: true }).click();
   const staleDialog = page.getByRole("dialog", { name: "Edit view Zeta critical", exact: true });
   const concurrent = await page.request.patch(`/api/v1/projects/${project.id}/views/${zetaId}`, {
-    data: { expectedVersion: 2, name: "Zeta concurrent" },
+    data: { expectedVersion: 3, name: "Zeta concurrent" },
   });
   expect(concurrent.ok()).toBe(true);
   await staleDialog.getByLabel("View name", { exact: true }).fill("Stale overwrite");
