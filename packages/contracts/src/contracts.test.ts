@@ -1091,5 +1091,19 @@ describe("eligibility filters and compact row readiness", () => {
     expect(JSON.stringify(schema)).toContain('"maxItems":50');
     expect(operations.create_tickets.description).toContain("{{ref:<ref>}}");
     expect(operations.create_tickets.description).toContain("ref:<ref>");
+
+    // Unclosed repeated openers scan linearly without polynomial backtracking; empty tokens fail.
+    expect(
+      operations.create_tickets.input.safeParse({
+        projectId: "KAN",
+        tickets: [{ ref: "ok", title: "Linear scan", description: "{{ref:".repeat(2000) }],
+      }).success,
+    ).toBe(true);
+    expect(
+      operations.create_tickets.input.safeParse({
+        projectId: "KAN",
+        tickets: [{ ref: "empty", title: "Empty token", description: "Bad {{ref:}}" }],
+      }).success,
+    ).toBe(false);
   });
 });

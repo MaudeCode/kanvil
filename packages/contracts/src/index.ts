@@ -2354,11 +2354,33 @@ const batchTicketRef = z
     /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
     "Use 1 to 64 letters, numbers, dots, underscores, or hyphens, starting with a letter or number",
   );
+const batchRefOpen = "{{ref:";
+const batchRefClose = "}}";
+// Linear-time scanner for `{{ref:<name>}}` tokens (avoids polynomial regex backtracking).
+function scanBatchRefs(value: string, visit: (name: string, start: number, end: number) => void) {
+  let at = 0;
+  while (at < value.length) {
+    const start = value.indexOf(batchRefOpen, at);
+    if (start === -1) break;
+    const end = value.indexOf(batchRefClose, start + batchRefOpen.length);
+    if (end === -1) break;
+    visit(value.slice(start + batchRefOpen.length, end), start, end + batchRefClose.length);
+    at = end + batchRefClose.length;
+  }
+}
 export function batchRefTokens(value: string): string[] {
-  return [...value.matchAll(/\{\{ref:([^}]*)\}\}/g)].map((match) => match[1] ?? "");
+  const tokens: string[] = [];
+  scanBatchRefs(value, (name) => tokens.push(name));
+  return tokens;
 }
 export function replaceBatchRefs(value: string, keys: ReadonlyMap<string, string>): string {
-  return value.replace(/\{\{ref:([^}]*)\}\}/g, (token, name: string) => keys.get(name) ?? token);
+  let out = "";
+  let cursor = 0;
+  scanBatchRefs(value, (name, start, end) => {
+    out += value.slice(cursor, start) + (keys.get(name) ?? value.slice(start, end));
+    cursor = end;
+  });
+  return cursor === 0 ? value : out + value.slice(cursor);
 }
 const createTicketFields = {
   title: ticketFields.shape.title,
