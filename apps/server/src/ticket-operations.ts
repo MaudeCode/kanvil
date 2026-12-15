@@ -57,6 +57,7 @@ import {
   fail,
   getTicket,
   getTickets,
+  insertAll,
   intakeOnly,
   intakeHoldReason,
   json,
@@ -76,7 +77,7 @@ import {
   ticketMatch,
 } from "./domain.ts";
 import { accessibleProjectRows, projectRoleSQL } from "./project-access.ts";
-import { endPosition, positionNear, ticketPositions } from "./ordering.ts";
+import { endPosition, endPositions, positionNear, ticketPositions } from "./ordering.ts";
 import { projectStates, resolveState } from "./workflow-operations.ts";
 import { likePattern, parseQuery, phraseRegExp, postgresSearch } from "./search.ts";
 import {
@@ -87,6 +88,8 @@ import {
 } from "./custom-field-operations.ts";
 import { z } from "zod";
 import {
+  ApiError,
+  batchRefPrefix,
   closedStates,
   continuationWindow,
   defaultOrder,
@@ -95,6 +98,7 @@ import {
   operations,
   eventLabels,
   formatEvent,
+  replaceBatchRefs,
   searchResultTypes,
   suggestionLimit,
   states,
@@ -946,23 +950,184 @@ export async function collectionPage(
   return input.view === "summary" ? { ...page, items: page.items.map(summarize) } : page;
 }
 const copySuffix = " (copy)";
-// Takes the context project's next number, its key under the current prefix, and a place at the
-// end of its order. Numbers only grow, so with reserved prefixes no key is ever issued twice.
-async function allocateTicket(ctx: Context) {
+// Takes the context project's next numbers, their keys under the current prefix, and evenly-spaced
+// places at the end of its order. Numbers only grow, so with reserved prefixes no key is issued twice.
+async function allocateTickets(ctx: Context, amount: number) {
   const counter = one(
     await ctx.db
       .update(projects)
-      .set({ nextNumber: sql`${projects.nextNumber} + 1` })
+      .set({ nextNumber: sql`${projects.nextNumber} + ${amount}` })
       .where(eq(projects.id, project(ctx).id))
       .returning(),
   );
-  const number = counter.nextNumber - 1;
-  return {
-    projectId: counter.id,
-    number,
-    key: `${counter.key}-${number}`,
-    position: endPosition(ticketPositions, eq(tickets.projectId, counter.id)),
+  const first = counter.nextNumber - amount;
+  const positions =
+    amount === 1
+      ? [endPosition(ticketPositions, eq(tickets.projectId, counter.id))]
+      : await endPositions(ctx, ticketPositions, eq(tickets.projectId, counter.id), amount);
+  return positions.map((position, index) => {
+    const number = first + index;
+    return { projectId: counter.id, number, key: `${counter.key}-${number}`, position };
+  });
+}
+async function allocateTicket(ctx: Context) {
+  return one(await allocateTickets(ctx, 1));
+}
+async function forBatchItem<T>(ref: string, index: number, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    const message = `Item "${ref}": ${error.message}`;
+    if (Array.isArray(error.details)) {
+      const details = error.details.map((entry: unknown) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        "path" in entry &&
+        typeof entry.path === "string"
+          ? { ...entry, path: `tickets.${index}.${entry.path}` }
+          : entry,
+      );
+      throw new ApiError(error.status, error.code, message, details);
+    }
+    const details =
+      typeof error.details === "object" && error.details !== null
+        ? { ...error.details, ref, index }
+        : { ref, index };
+    throw new ApiError(error.status, error.code, message, details);
+  }
+}
+// Rejects self-blocks and any directed cycle among ref:<ref> blockers in a batch before writing.
+function assertNoBatchCycle(items: ParsedInput<"create_tickets">["tickets"]) {
+  const indexByRef = new Map<string, number>();
+  const depsByRef = new Map<string, string[]>();
+  for (const [index, item] of items.entries()) {
+    indexByRef.set(item.ref, index);
+    const deps = [
+      ...new Set(
+        item.blockedBy
+          .filter((entry) => entry.startsWith(batchRefPrefix))
+          .map((entry) => entry.slice(batchRefPrefix.length)),
+      ),
+    ];
+    if (deps.includes(item.ref))
+      fail(409, "dependency_cycle", `Item "${item.ref}" cannot depend on itself`, {
+        ref: item.ref,
+        index,
+        cycle: [item.ref, item.ref],
+      });
+    depsByRef.set(item.ref, deps);
+  }
+  const state = new Map<string, 1 | 2>();
+  const stack: string[] = [];
+  const visit = (ref: string) => {
+    state.set(ref, 1);
+    stack.push(ref);
+    for (const dep of depsByRef.get(ref) ?? []) {
+      const seen = state.get(dep);
+      if (seen === 1) {
+        const cycle = [...stack.slice(stack.indexOf(dep)), dep];
+        fail(409, "dependency_cycle", `Dependency cycle involving ${cycle.join(" -> ")}`, {
+          ref,
+          index: indexByRef.get(ref),
+          cycle,
+        });
+      }
+      if (!seen) visit(dep);
+    }
+    stack.pop();
+    state.set(ref, 2);
   };
+  for (const item of items) if (!state.has(item.ref)) visit(item.ref);
+}
+// Resolves all non-ref blockers across the batch in one direct query with alias fallback,
+// rejecting any unreadable or missing blocker while naming the offending item.
+async function resolveBatchBlockers(ctx: Context, items: ParsedInput<"create_tickets">["tickets"]) {
+  const external = [
+    ...new Set(
+      items.flatMap((item) => item.blockedBy.filter((entry) => !entry.startsWith(batchRefPrefix))),
+    ),
+  ];
+  const resolved = new Map<string, { id: string; key: string; projectId: string }>();
+  if (!external.length) return resolved;
+  const { scope, resolve } = await readableTicketLookup(ctx);
+  const keys = external.map((identifier) => identifier.toUpperCase());
+  const rows = await ctx.db
+    .select({ id: tickets.id, key: tickets.key, projectId: tickets.projectId })
+    .from(tickets)
+    .where(and(scope, or(inArray(sql`${tickets.id}::text`, external), inArray(tickets.key, keys))));
+  const byName = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    byName.set(row.id, row);
+    byName.set(row.key, row);
+  }
+  for (const [index, item] of items.entries()) {
+    for (const blocker of item.blockedBy) {
+      if (blocker.startsWith(batchRefPrefix) || resolved.has(blocker)) continue;
+      const direct = byName.get(blocker) ?? byName.get(blocker.toUpperCase());
+      if (direct) {
+        resolved.set(blocker, direct);
+        continue;
+      }
+      try {
+        const { ticket } = await resolve(blocker);
+        resolved.set(blocker, { id: ticket.id, key: ticket.key, projectId: ticket.projectId });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404)
+          fail(404, "not_found", `Blocker "${blocker}" on "${item.ref}" was not found`, {
+            ref: item.ref,
+            index,
+            blocker,
+          });
+        throw error;
+      }
+    }
+  }
+  return resolved;
+}
+// Detects cycles crossing from a batch ticket through an existing parentId and back via blockers.
+async function assertNoBatchDatabaseCycle(
+  ctx: Context,
+  batchIds: string[],
+  refById: ReadonlyMap<string, string>,
+  indexById: ReadonlyMap<string, number>,
+) {
+  const { rows } = await ctx.db.execute(sql`WITH RECURSIVE reach(origin, id) AS (
+      SELECT edge.id, edge.next
+      FROM (
+        SELECT source_id AS id, target_id AS next FROM ${relations} WHERE type = 'blocks'
+        UNION ALL
+        SELECT id, parent_id FROM ${tickets} WHERE parent_id IS NOT NULL
+      ) edge
+      WHERE ${inArray(sql`edge.id`, batchIds)}
+      UNION
+      SELECT reach.origin, edge.next
+      FROM reach
+      JOIN (
+        SELECT source_id AS id, target_id AS next FROM ${relations} WHERE type = 'blocks'
+        UNION ALL
+        SELECT id, parent_id FROM ${tickets} WHERE parent_id IS NOT NULL
+      ) edge ON edge.id = reach.id
+    )
+    SELECT origin::text AS origin FROM reach WHERE origin = id LIMIT 1`);
+  if (!rows.length) return;
+  const origin = z.object({ origin: z.string() }).parse(rows[0]).origin;
+  const ref = refById.get(origin) ?? origin;
+  const index = indexById.get(origin);
+  fail(409, "dependency_cycle", `Item "${ref}" would create a dependency cycle`, { ref, index });
+}
+function substituteBatchField(
+  value: string,
+  keys: ReadonlyMap<string, string>,
+  field: "description" | "acceptanceCriteria" | "holdReason",
+  max: number,
+) {
+  const replaced = replaceBatchRefs(value, keys);
+  if (replaced.length > max) {
+    const message = `${field} exceeds ${max} characters after ref substitution`;
+    fail(400, "validation_error", message, [{ path: field, message }]);
+  }
+  return replaced;
 }
 // Inserts one ticket with the next project number and returns its event for the caller to publish.
 export async function createTicketRow(ctx: Context, input: ParsedInput<"create_ticket">) {
@@ -1426,6 +1591,7 @@ export const ticketHandlers: Pick<
   | "list_ticket_labels"
   | "get_ticket"
   | "create_ticket"
+  | "create_tickets"
   | "duplicate_ticket"
   | "update_ticket"
   | "update_ticket_labels"
@@ -1584,6 +1750,216 @@ export const ticketHandlers: Pick<
       })),
     ]);
     return row;
+  },
+  async create_tickets(ctx, input) {
+    assertNoBatchCycle(input.tickets);
+    const externalBlockers = await resolveBatchBlockers(ctx, input.tickets);
+    await registerLabels(ctx, [...new Set(input.tickets.flatMap((item) => item.labels))]);
+    const projectFields = await projectCustomFields(ctx);
+    const validatedEpics = new Set<string>();
+    const validatedAssignees = new Set<string>();
+    const validatedParents = new Set<string>();
+    const resolvedStates = new Map<string, { status: (typeof states)[number]; stateId: string }>();
+    const preparedMeta: {
+      state: { status: (typeof states)[number]; stateId: string };
+      dates: ReturnType<typeof dateColumns>;
+      customFields: Record<string, CustomFieldValue>;
+    }[] = [];
+    for (const [index, item] of input.tickets.entries()) {
+      preparedMeta.push(
+        await forBatchItem(item.ref, index, async () => {
+          if (item.epicId && !validatedEpics.has(item.epicId)) {
+            const epic = await readableEpic(ctx, item.epicId);
+            if (!epic) fail(404, "not_found", "Epic was not found");
+            if (epic.archived) {
+              const message = "Restore this Epic before adding tickets to it";
+              fail(400, "validation_error", message, [{ path: "epicId", message }]);
+            }
+            validatedEpics.add(item.epicId);
+          }
+          if (item.assigneeId && !validatedAssignees.has(item.assigneeId)) {
+            if (!(await projectMember(ctx, item.assigneeId)))
+              fail(400, "invalid_assignee", "Assign a project member");
+            validatedAssignees.add(item.assigneeId);
+          }
+          if (item.parentId && !validatedParents.has(item.parentId)) {
+            await getTicket(ctx, item.parentId);
+            validatedParents.add(item.parentId);
+          }
+          const dates = dateColumns({ startAt: item.startAt, dueAt: item.dueAt });
+          assertSchedule(dates.startAt ?? null, dates.dueAt ?? null);
+          const stateKey = `${item.stateId ?? ""}:${item.status ?? ""}`;
+          let state = resolvedStates.get(stateKey);
+          if (!state) {
+            state = requireRow(
+              await resolveState(ctx, {
+                status: item.status ?? (item.stateId ? undefined : "todo"),
+                stateId: item.stateId,
+              }),
+            );
+            resolvedStates.set(stateKey, state);
+          }
+          const customFields = applyCustomFieldValues(projectFields, null, item.customFields);
+          return { state, dates, customFields };
+        }),
+      );
+    }
+
+    const slots = await allocateTickets(ctx, input.tickets.length);
+    const ids = input.tickets.map(() => crypto.randomUUID());
+    const keyByRef = new Map<string, string>();
+    const refById = new Map<string, string>();
+    const indexById = new Map<string, number>();
+    for (const [index, item] of input.tickets.entries()) {
+      const slot = requireRow(slots[index]);
+      const id = requireRow(ids[index]);
+      keyByRef.set(item.ref, slot.key);
+      refById.set(id, item.ref);
+      indexById.set(id, index);
+    }
+
+    const insertValues = await Promise.all(
+      input.tickets.map((item, index) =>
+        forBatchItem(item.ref, index, async () => {
+          const {
+            ref: _ref,
+            uploads: _uploads,
+            blockedBy: _blockedBy,
+            startAt: _startAt,
+            dueAt: _dueAt,
+            customFields: _customFields,
+            ...fields
+          } = item;
+          const meta = requireRow(preparedMeta[index]);
+          const slot = requireRow(slots[index]);
+          const id = requireRow(ids[index]);
+          const description = substituteBatchField(
+            fields.description,
+            keyByRef,
+            "description",
+            100_000,
+          );
+          const acceptanceCriteria = substituteBatchField(
+            fields.acceptanceCriteria,
+            keyByRef,
+            "acceptanceCriteria",
+            50_000,
+          );
+          const holdReason =
+            fields.holdReason === null
+              ? null
+              : substituteBatchField(fields.holdReason, keyByRef, "holdReason", 2000);
+          return {
+            ...fields,
+            description,
+            acceptanceCriteria,
+            holdReason,
+            ...meta.state,
+            ...meta.dates,
+            customFields: meta.customFields,
+            ...slot,
+            id,
+            createdBy: ctx.actor.id,
+            intakeCredentialId: null,
+          };
+        }),
+      ),
+    );
+
+    const inserted = await ctx.db.insert(tickets).values(insertValues).returning();
+    const rowById = new Map(inserted.map((row) => [row.id, row]));
+    const rows = ids.map((id) => requireRow(rowById.get(id)));
+    const rowByRef = new Map(
+      input.tickets.map((item, index) => [item.ref, requireRow(rows[index])] as const),
+    );
+
+    await subscribeMany(
+      ctx,
+      rows.flatMap((row) =>
+        [ctx.actor.id, row.assigneeId]
+          .filter((userId): userId is string => !!userId)
+          .map((userId) => ({ projectId: row.projectId, ticketId: row.id, userId })),
+      ),
+    );
+
+    const edges: {
+      projectId: string;
+      sourceId: string;
+      targetId: string;
+      type: "blocks";
+      sides: readonly { id: string; projectId: string }[];
+    }[] = [];
+    for (const [index, item] of input.tickets.entries()) {
+      if (!item.blockedBy.length) continue;
+      const target = requireRow(rows[index]);
+      const seenSources = new Set<string>();
+      for (const blocker of item.blockedBy) {
+        const source = blocker.startsWith(batchRefPrefix)
+          ? requireRow(rowByRef.get(blocker.slice(batchRefPrefix.length)))
+          : requireRow(externalBlockers.get(blocker));
+        if (seenSources.has(source.id)) continue;
+        seenSources.add(source.id);
+        edges.push({
+          projectId: project(ctx).id,
+          sourceId: source.id,
+          targetId: target.id,
+          type: "blocks",
+          sides: [source, target],
+        });
+      }
+    }
+
+    const relationPendingEvents: PendingEvent[] = [];
+    if (edges.length) {
+      const createdRelations = await insertAll(
+        edges.map(({ projectId, sourceId, targetId, type }) => ({
+          projectId,
+          sourceId,
+          targetId,
+          type,
+        })),
+        (batch) => ctx.db.insert(relations).values(batch).returning(),
+      );
+      if (validatedParents.size > 0) await assertNoBatchDatabaseCycle(ctx, ids, refById, indexById);
+      const byPair = new Map(
+        createdRelations.map((relation) => [`${relation.sourceId}:${relation.targetId}`, relation]),
+      );
+      for (const edge of edges) {
+        const relation = requireRow(byPair.get(`${edge.sourceId}:${edge.targetId}`));
+        relationPendingEvents.push(...relationEvents("relation.added", relation, edge.sides));
+      }
+    }
+
+    const attachmentPendingEvents: PendingEvent[] = [];
+    for (const [index, item] of input.tickets.entries()) {
+      if (!item.uploads.length) continue;
+      const row = requireRow(rows[index]);
+      const claimed = await forBatchItem(item.ref, index, () =>
+        claimStagedUploads(ctx, row.id, item.uploads),
+      );
+      attachmentPendingEvents.push(
+        ...claimed.map((attachment) => ({
+          type: "attachment.created",
+          ticketId: row.id,
+          data: { attachmentId: attachment.id, size: attachment.size },
+        })),
+      );
+    }
+
+    await publishMany(ctx, [
+      ...rows.map((row) => ({
+        type: "ticket.created",
+        ticketId: row.id,
+        data: { key: row.key, version: row.version },
+      })),
+      ...relationPendingEvents,
+      ...attachmentPendingEvents,
+    ]);
+
+    return input.tickets.map((item, index) => {
+      const row = requireRow(rows[index]);
+      return { ref: item.ref, id: row.id, key: row.key, version: row.version };
+    });
   },
   async duplicate_ticket(ctx, input) {
     const source = await getTicket(ctx, input.ticketId),

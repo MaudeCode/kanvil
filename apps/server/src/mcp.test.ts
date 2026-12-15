@@ -636,4 +636,163 @@ describe("MCP tool list", () => {
       expect(errorOf(await write()).code).toBe("not_found");
     expect(errorOf(await write())).toMatchObject({ status: 429, code: "rate_limited" });
   });
+
+  it("discovers and runs create_tickets atomically with mutual refs, blockers, validation, and requestId retries", async () => {
+    const listed = z
+      .object({
+        operations: z.array(z.object({ name: z.string(), access: z.string() })),
+      })
+      .parse(
+        resultOf(
+          await agent.callTool({ name: "find_operation", arguments: { query: "create_tickets" } }),
+        ),
+      );
+    expect(listed.operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "create_tickets", access: "write" }),
+      ]),
+    );
+    const described = resultOf(
+      await agent.callTool({ name: "find_operation", arguments: { name: "create_tickets" } }),
+    );
+    expect(described).toMatchObject({
+      name: "create_tickets",
+      access: "write",
+      method: "POST",
+      scope: "write",
+      description: expect.stringContaining("{{ref:"),
+      inputSchema: {
+        properties: {
+          tickets: { maxItems: 50 },
+        },
+      },
+    });
+    expect(
+      errorOf(await run(agent, "read_operation", "create_tickets", { projectId: project.id })),
+    ).toMatchObject({ status: 400, code: "invalid_request" });
+
+    const beforeTotal = (
+      await application.domain.execute("list_tickets", { projectId: project.id }, owner)
+    ).total;
+    const requestId = crypto.randomUUID();
+    const batchInput = {
+      projectId: project.id,
+      requestId,
+      tickets: [
+        {
+          ref: "second",
+          title: "Follow-up task",
+          description: "Depends on {{ref:first}}.",
+          acceptanceCriteria: "Verify {{ref:first}} before closing {{ref:second}}.",
+          holdReason: "Waiting on {{ref:first}}",
+          blockedBy: ["ref:first"],
+        },
+        {
+          ref: "first",
+          title: "Foundation task",
+          description: "Unblocks {{ref:second}}.",
+          acceptanceCriteria: "Referenced by {{ref:second}}.",
+        },
+      ],
+    };
+    const created = z
+      .array(
+        z.object({
+          ref: z.string(),
+          id: z.uuid(),
+          key: z.string(),
+          version: z.number().int(),
+        }),
+      )
+      .parse(resultOf(await run(agent, "run_operation", "create_tickets", batchInput)));
+    expect(created.map((item) => item.ref)).toEqual(["second", "first"]);
+    const [secondRef, firstRef] = created;
+    expect(secondRef!.version).toBe(1);
+    expect(firstRef!.version).toBe(1);
+
+    const secondTicket = await application.domain.execute(
+      "get_ticket",
+      { projectId: project.id, ticketId: secondRef!.id },
+      owner,
+    );
+    const firstTicket = await application.domain.execute(
+      "get_ticket",
+      { projectId: project.id, ticketId: firstRef!.id },
+      owner,
+    );
+    expect(secondTicket.ticket).toMatchObject({
+      description: `Depends on ${firstRef!.key}.`,
+      acceptanceCriteria: `Verify ${firstRef!.key} before closing ${secondRef!.key}.`,
+      holdReason: `Waiting on ${firstRef!.key}`,
+    });
+    expect(firstTicket.ticket).toMatchObject({
+      description: `Unblocks ${secondRef!.key}.`,
+      acceptanceCriteria: `Referenced by ${secondRef!.key}.`,
+    });
+    const rels = await application.domain.execute(
+      "list_relations",
+      { projectId: project.id, ticketId: secondRef!.id },
+      owner,
+    );
+    expect(rels).toEqual([
+      expect.objectContaining({
+        type: "blocks",
+        sourceId: firstRef!.id,
+        targetId: secondRef!.id,
+      }),
+    ]);
+
+    // Retrying with the same requestId returns the same tickets without creating duplicates.
+    const retried = resultOf(await run(agent, "run_operation", "create_tickets", batchInput));
+    expect(retried).toEqual(created);
+    expect(
+      (await application.domain.execute("list_tickets", { projectId: project.id }, owner)).total,
+    ).toBe(beforeTotal + 2);
+
+    // Invalid batches reject with errors naming the item and create nothing.
+    const unknownRefError = errorOf(
+      await run(agent, "run_operation", "create_tickets", {
+        projectId: project.id,
+        tickets: [{ ref: "orphan", title: "Bad ref", description: "See {{ref:ghost}}" }],
+      }),
+    );
+    expect(unknownRefError.code).toBe("validation_error");
+    expect(JSON.stringify(unknownRefError)).toContain("orphan");
+    expect(JSON.stringify(unknownRefError)).toContain("ghost");
+
+    const duplicateRefError = errorOf(
+      await run(agent, "run_operation", "create_tickets", {
+        projectId: project.id,
+        tickets: [
+          { ref: "dup", title: "First" },
+          { ref: "dup", title: "Second" },
+        ],
+      }),
+    );
+    expect(duplicateRefError.code).toBe("validation_error");
+    expect(JSON.stringify(duplicateRefError)).toContain("dup");
+
+    const tooManyError = errorOf(
+      await run(agent, "run_operation", "create_tickets", {
+        projectId: project.id,
+        tickets: Array.from({ length: 51 }, (_, i) => ({ ref: `t${i}`, title: `Ticket ${i}` })),
+      }),
+    );
+    expect(tooManyError.code).toBe("validation_error");
+
+    const cycleError = errorOf(
+      await run(agent, "run_operation", "create_tickets", {
+        projectId: project.id,
+        tickets: [
+          { ref: "a", title: "A", blockedBy: ["ref:b"] },
+          { ref: "b", title: "B", blockedBy: ["ref:a"] },
+        ],
+      }),
+    );
+    expect(cycleError.code).toBe("dependency_cycle");
+    expect(JSON.stringify(cycleError)).toContain("a");
+    expect(
+      (await application.domain.execute("list_tickets", { projectId: project.id }, owner)).total,
+    ).toBe(beforeTotal + 2);
+  });
 });

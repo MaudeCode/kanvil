@@ -5099,4 +5099,314 @@ describe("ticket operations on PostgreSQL", () => {
       )?.id,
     ).toBe(memberDefault.id);
   });
+
+  it("creates up to 50 tickets atomically with mutual ref substitution, blockers, uploads, events, and requestId retries", async () => {
+    const siblingProject = await domain.execute(
+      "create_project",
+      { key: `XB${crypto.randomUUID().slice(0, 6).toUpperCase()}`, name: "Cross blockers" },
+      owner,
+    );
+    const localBlocker = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Existing local blocker" },
+      owner,
+    );
+    const crossBlocker = await domain.execute(
+      "create_ticket",
+      { projectId: siblingProject.id, title: "Existing cross-project blocker" },
+      owner,
+    );
+    const staged = await domain.execute(
+      "stage_upload",
+      {
+        projectId: project.id,
+        name: "spec.txt",
+        contentType: "text/plain",
+        data: Buffer.from("batch attachment").toString("base64"),
+      },
+      owner,
+    );
+
+    const beforeClock = (await domain.readEventClock()).value;
+    const requestId = crypto.randomUUID();
+    const batchInput = {
+      projectId: project.id,
+      requestId,
+      tickets: [
+        {
+          ref: "follow",
+          title: "Follow-up",
+          description:
+            "Follows {{ref:base}} and mentions itself {{ref:follow}}; keeps {{mustache}}.",
+          acceptanceCriteria: "Blocked by {{ref:base}}.",
+          holdReason: "Waiting on {{ref:base}}",
+          labels: ["batch-a"],
+          uploads: [staged.id],
+          blockedBy: ["ref:base", "ref:base", localBlocker.key, localBlocker.id, crossBlocker.id],
+        },
+        {
+          ref: "base",
+          title: "Base work",
+          description: "Unblocks {{ref:follow}}.",
+          acceptanceCriteria: "Unblocks {{ref:follow}} cleanly.",
+          labels: ["batch-b"],
+        },
+      ],
+    };
+    const created = await domain.execute("create_tickets", batchInput, owner);
+    expect(created).toEqual([
+      { ref: "follow", id: expect.any(String), key: `${project.key}-2`, version: 1 },
+      { ref: "base", id: expect.any(String), key: `${project.key}-3`, version: 1 },
+    ]);
+    const [followRef, baseRef] = created;
+
+    const follow = await domain.execute(
+      "get_ticket",
+      { projectId: project.id, ticketId: followRef!.id },
+      owner,
+    );
+    const base = await domain.execute(
+      "get_ticket",
+      { projectId: project.id, ticketId: baseRef!.id },
+      owner,
+    );
+    expect(follow.ticket).toMatchObject({
+      description: `Follows ${baseRef!.key} and mentions itself ${followRef!.key}; keeps {{mustache}}.`,
+      acceptanceCriteria: `Blocked by ${baseRef!.key}.`,
+      holdReason: `Waiting on ${baseRef!.key}`,
+    });
+    expect(base.ticket).toMatchObject({
+      description: `Unblocks ${followRef!.key}.`,
+      acceptanceCriteria: `Unblocks ${followRef!.key} cleanly.`,
+    });
+
+    const rels = await domain.execute(
+      "list_relations",
+      { projectId: project.id, ticketId: followRef!.id },
+      owner,
+    );
+    expect(rels.map((rel) => rel.sourceId).toSorted()).toEqual(
+      [baseRef!.id, localBlocker.id, crossBlocker.id].toSorted(),
+    );
+    expect(rels.every((rel) => rel.type === "blocks" && rel.targetId === followRef!.id)).toBe(true);
+
+    const attached = await domain.execute(
+      "list_attachments",
+      { projectId: project.id, ticketId: followRef!.id },
+      owner,
+    );
+    expect(attached.map((item) => item.id)).toEqual([staged.id]);
+
+    // Events commit in one batch, including cross-project relation.added.
+    const batchEvents = await domain.readEvents(owner, beforeClock);
+    expect(batchEvents.items.filter((event) => event.type === "ticket.created")).toHaveLength(2);
+    expect(
+      batchEvents.items.filter(
+        (event) => event.type === "relation.added" && event.projectId === siblingProject.id,
+      ),
+    ).toHaveLength(1);
+    expect(batchEvents.items.filter((event) => event.type === "attachment.created")).toHaveLength(
+      1,
+    );
+
+    // Retrying with the same requestId replays the exact result without creating duplicates.
+    const retried = await domain.execute("create_tickets", batchInput, owner);
+    expect(retried).toEqual(created);
+    expect((await domain.execute("list_tickets", { projectId: project.id }, owner)).total).toBe(3);
+    await expect(
+      domain.execute(
+        "create_tickets",
+        {
+          projectId: project.id,
+          requestId,
+          tickets: [{ ref: "different", title: "Changed payload" }],
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "idempotency_conflict" });
+
+    // Maximum batch size of 50 tickets succeeds atomically in input order.
+    const fifty = await domain.execute(
+      "create_tickets",
+      {
+        projectId: project.id,
+        tickets: Array.from({ length: 50 }, (_, index) => ({
+          ref: `n${index}`,
+          title: `Batch ${index}`,
+          description: index === 0 ? "Chain ends at {{ref:n49}}" : "After {{ref:n0}}",
+          blockedBy: index > 0 ? [`ref:n${index - 1}`] : [],
+        })),
+      },
+      owner,
+    );
+    expect(fifty).toHaveLength(50);
+    expect(fifty[0]!.ref).toBe("n0");
+    expect(fifty[49]!.ref).toBe("n49");
+    expect(
+      (await domain.execute("get_ticket", { projectId: project.id, ticketId: fifty[0]!.id }, owner))
+        .ticket.description,
+    ).toBe(`Chain ends at ${fifty[49]!.key}`);
+  });
+
+  it("rejects batch cycles, unreadable blockers, validation errors, overflow, and intake credentials atomically", async () => {
+    await domain.execute(
+      "set_member",
+      { projectId: project.id, email: "writer@example.test", role: "writer" },
+      owner,
+    );
+    const secretProject = await domain.execute(
+      "create_project",
+      {
+        key: `SEC${crypto.randomUUID().slice(0, 5).toUpperCase()}`,
+        name: "Private blockers",
+        visibility: "private",
+      },
+      owner,
+    );
+    const secretTicket = await domain.execute(
+      "create_ticket",
+      { projectId: secretProject.id, title: "Hidden from member" },
+      owner,
+    );
+    // Existing parent/blocker chain in project for mixed DB cycle test: parent blocks root.
+    const root = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Root" },
+      owner,
+    );
+    const parent = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Parent" },
+      owner,
+    );
+    await domain.execute(
+      "add_relation",
+      { projectId: project.id, ticketId: parent.id, targetId: root.id, type: "blocks" },
+      owner,
+    );
+
+    const beforeTotal = (await domain.execute("list_tickets", { projectId: project.id }, owner))
+      .total;
+    const beforeClock = (await domain.readEventClock()).value;
+
+    // Self-block cycle.
+    await expect(
+      domain.execute(
+        "create_tickets",
+        {
+          projectId: project.id,
+          tickets: [{ ref: "solo", title: "Self loop", blockedBy: ["ref:solo"] }],
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "dependency_cycle",
+      message: expect.stringContaining("solo"),
+    });
+
+    // Multi-node batch cycle (a -> b -> c -> a).
+    await expect(
+      domain.execute(
+        "create_tickets",
+        {
+          projectId: project.id,
+          tickets: [
+            { ref: "a", title: "A", blockedBy: ["ref:c"] },
+            { ref: "b", title: "B", blockedBy: ["ref:a"] },
+            { ref: "c", title: "C", blockedBy: ["ref:b"] },
+          ],
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "dependency_cycle",
+      details: expect.objectContaining({ cycle: expect.any(Array) }),
+    });
+
+    // Mixed batch + database cycle: root -> step1 -> step2 -> parent -> root.
+    await expect(
+      domain.execute(
+        "create_tickets",
+        {
+          projectId: project.id,
+          tickets: [
+            { ref: "step1", title: "Step 1", blockedBy: [root.id] },
+            { ref: "step2", title: "Step 2", parentId: parent.id, blockedBy: ["ref:step1"] },
+          ],
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "dependency_cycle",
+      details: expect.objectContaining({ ref: expect.stringMatching(/^step[12]$/) }),
+    });
+
+    // Unreadable blocker (private project) and unknown blocker both fail 404 naming the item.
+    await expect(
+      domain.execute(
+        "create_tickets",
+        {
+          projectId: project.id,
+          tickets: [
+            { ref: "okItem", title: "Valid first" },
+            { ref: "badBlocker", title: "Hidden dep", blockedBy: [secretTicket.id] },
+          ],
+        },
+        writer,
+      ),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: "not_found",
+      message: expect.stringContaining("badBlocker"),
+      details: { ref: "badBlocker", index: 1, blocker: secretTicket.id },
+    });
+
+    // Post-substitution length overflow on holdReason rejects atomically and names the item.
+    await expect(
+      domain.execute(
+        "create_tickets",
+        {
+          projectId: project.id,
+          tickets: [
+            { ref: "x", title: "Target" },
+            {
+              ref: "overflow",
+              title: "Too long after substitution",
+              holdReason: `${"h".repeat(1991)}{{ref:x}}`,
+            },
+          ],
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: "validation_error",
+      message: expect.stringContaining("overflow"),
+    });
+
+    // Intake-only credentials cannot run create_tickets.
+    const intakeActor = { ...owner, machine: true, scopes: ["intake" as const] };
+    await expect(
+      domain.execute(
+        "create_tickets",
+        { projectId: project.id, tickets: [{ ref: "i1", title: "Intake batch" }] },
+        intakeActor,
+      ),
+    ).rejects.toMatchObject({ status: 403, code: "insufficient_scope" });
+
+    // Nothing was created, no events published, and nextNumber did not advance.
+    expect((await domain.execute("list_tickets", { projectId: project.id }, owner)).total).toBe(
+      beforeTotal,
+    );
+    expect((await domain.readEventClock()).value).toBe(beforeClock);
+    const next = await domain.execute(
+      "create_ticket",
+      { projectId: project.id, title: "Next sequential key" },
+      owner,
+    );
+    expect(next.key).toBe(`${project.key}-3`);
+  });
 });

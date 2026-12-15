@@ -992,4 +992,104 @@ describe("eligibility filters and compact row readiness", () => {
     );
     expect(closedItems).toEqual([]);
   });
+
+  it("validates create_tickets batch limits, ref syntax, duplicates, unknown refs, and JSON Schema", () => {
+    expect(operationPermission("create_tickets")).toBe("ticket.write");
+    const ok = operations.create_tickets.input.safeParse({
+      projectId: "KAN",
+      tickets: Array.from({ length: 50 }, (_, index) => ({
+        ref: `item_${index}`,
+        title: `Ticket ${index}`,
+        description:
+          index === 0 ? "Mutual {{ref:item_49}} and literal {{keep}}." : "Back to {{ref:item_0}}.",
+        acceptanceCriteria: "Done with {{ref:item_0}}.",
+        holdReason: index === 0 ? "Wait for {{ref:item_1}}" : null,
+        blockedBy: index > 0 ? ["ref:item_0"] : [],
+      })),
+    });
+    expect(ok.success).toBe(true);
+
+    // 0 items and 51 items fail validation.
+    expect(
+      operations.create_tickets.input.safeParse({ projectId: "KAN", tickets: [] }).success,
+    ).toBe(false);
+    const over = operations.create_tickets.input.safeParse({
+      projectId: "KAN",
+      tickets: Array.from({ length: 51 }, (_, index) => ({
+        ref: `t${index}`,
+        title: `Ticket ${index}`,
+      })),
+    });
+    expect(over.success).toBe(false);
+
+    // Duplicate ref names the item and ref.
+    const dup = operations.create_tickets.input.safeParse({
+      projectId: "KAN",
+      tickets: [
+        { ref: "alpha", title: "One" },
+        { ref: "alpha", title: "Two" },
+      ],
+    });
+    expect(dup.success).toBe(false);
+    if (!dup.success)
+      expect(dup.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["tickets", 1, "ref"],
+            message: expect.stringContaining("alpha"),
+          }),
+        ]),
+      );
+
+    // Unknown refs in description, acceptanceCriteria, holdReason, and blockedBy name the item.
+    const unknown = operations.create_tickets.input.safeParse({
+      projectId: "KAN",
+      tickets: [
+        {
+          ref: "target",
+          title: "Missing refs",
+          description: "See {{ref:missingDesc}}",
+          acceptanceCriteria: "Check {{ref:missingAc}}",
+          holdReason: "Hold {{ref:missingHold}}",
+          blockedBy: ["ref:missingBlocker"],
+        },
+      ],
+    });
+    expect(unknown.success).toBe(false);
+    if (!unknown.success) {
+      const paths = unknown.error.issues.map((issue) => issue.path.join("."));
+      expect(paths).toEqual([
+        "tickets.0.description",
+        "tickets.0.acceptanceCriteria",
+        "tickets.0.holdReason",
+        "tickets.0.blockedBy.0",
+      ]);
+      for (const issue of unknown.error.issues) expect(issue.message).toContain("target");
+    }
+
+    // Reusing one staged upload across two tickets fails validation and names the item.
+    const uploadId = "10000000-0000-4000-8000-000000000001";
+    const dupUpload = operations.create_tickets.input.safeParse({
+      projectId: "KAN",
+      tickets: [
+        { ref: "first", title: "One", uploads: [uploadId] },
+        { ref: "second", title: "Two", uploads: [uploadId] },
+      ],
+    });
+    expect(dupUpload.success).toBe(false);
+    if (!dupUpload.success)
+      expect(dupUpload.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["tickets", 1, "uploads", 0],
+            message: expect.stringContaining("second"),
+          }),
+        ]),
+      );
+
+    const schema = z.toJSONSchema(operations.create_tickets.input, { io: "input" });
+    expect(JSON.stringify(schema)).toContain('"maxItems":50');
+    expect(operations.create_tickets.description).toContain("{{ref:<ref>}}");
+    expect(operations.create_tickets.description).toContain("ref:<ref>");
+  });
 });
