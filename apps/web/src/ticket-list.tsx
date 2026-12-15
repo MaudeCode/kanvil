@@ -875,6 +875,7 @@ export function TicketList({
   const saveView = useOperation("save_view"),
     deleteView = useOperation("delete_view");
   const [creating, setCreating] = useState(false);
+  const [bulkActive, setBulkActive] = useState(false);
   const [viewName, setViewName] = useState(""),
     [savingView, setSavingView] = useState(false);
   const [deletingView, setDeletingView] = useState<Output<"list_views">[number] | null>(null);
@@ -1539,12 +1540,22 @@ export function TicketList({
           )
         }
       />
-      {canWrite && !incomplete && selected.length > 0 && (
+      {canWrite && project && ((selected.length > 0 && !incomplete) || bulkActive) && (
         <TicketSelectionToolbar
+          projectId={project.id}
           selected={selected}
           total={orderedIds.length}
           collection={collection}
+          incomplete={incomplete}
           onClear={() => table.resetRowSelection()}
+          onDeselect={(ids) =>
+            table.setRowSelection((previous) => {
+              const next = { ...previous };
+              for (const id of ids) delete next[id];
+              return next;
+            })
+          }
+          onActiveChange={setBulkActive}
         />
       )}
       {tickets.isPending ? (

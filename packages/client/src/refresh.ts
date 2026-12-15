@@ -377,7 +377,20 @@ function applySaved(cache: QueryClient, saved: Map<string, Ticket>) {
   }
 }
 
+type RefreshHold = {
+  depth: number;
+  full: boolean;
+  buffered: Change[];
+};
+const heldRefreshes = new WeakMap<QueryClient, RefreshHold>();
+
 export function refreshCache(cache: QueryClient, changes?: Change[]) {
+  const hold = heldRefreshes.get(cache);
+  if (hold && hold.depth > 0) {
+    if (!changes) hold.full = true;
+    else hold.buffered.push(...changes);
+    return Promise.resolve();
+  }
   if (!changes) {
     applied.delete(cache);
     void cache.cancelQueries({ queryKey: ["kanvil"], fetchStatus: "fetching" });
@@ -403,7 +416,45 @@ export function refreshCache(cache: QueryClient, changes?: Change[]) {
   return affected.size ? cache.invalidateQueries({ predicate }) : Promise.resolve();
 }
 
-function mutationChanges(name: Operation, input: unknown, result: unknown): Change[] | undefined {
+// Holds live and local cache invalidations for the duration of a multi-batch action, then
+// settles them in one refresh (patching saved rows first so SSE echoes deduplicate).
+export async function coalesceRefresh<T>(
+  cache: QueryClient,
+  run: (record: (changes?: Change[]) => void) => Promise<T>,
+): Promise<T> {
+  const existing = heldRefreshes.get(cache);
+  const hold: RefreshHold = existing ?? { depth: 0, full: false, buffered: [] };
+  hold.depth++;
+  if (!existing) heldRefreshes.set(cache, hold);
+  const local: Change[] = [];
+  let localFull = false;
+  const add = (changes?: Change[]) => {
+    if (!changes) localFull = true;
+    else local.push(...changes);
+  };
+  let flush: Promise<unknown> = Promise.resolve();
+  try {
+    return await run(add);
+  } finally {
+    hold.depth--;
+    if (hold.depth === 0) {
+      heldRefreshes.delete(cache);
+      const all = localFull || hold.full ? undefined : [...local, ...hold.buffered];
+      if (!all || all.length) flush = refreshCache(cache, all);
+    } else if (localFull) {
+      hold.full = true;
+    } else if (local.length) {
+      hold.buffered.unshift(...local);
+    }
+    await flush;
+  }
+}
+
+export function mutationChanges(
+  name: Operation,
+  input: unknown,
+  result: unknown,
+): Change[] | undefined {
   if (!record(input)) return undefined;
   if (
     name === "set_subscription" &&

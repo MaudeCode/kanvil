@@ -15,7 +15,13 @@ import {
   ticketRows,
   toggleDisplay,
 } from "./controls.ts";
-import { parseOutput, priorities, priorityLabels } from "../packages/contracts/src/index.ts";
+import {
+  operations,
+  parseOutput,
+  priorities,
+  priorityLabels,
+  snapshotSchema,
+} from "../packages/contracts/src/index.ts";
 
 async function expectFullWidth(table: Locator) {
   expect(
@@ -893,4 +899,179 @@ test("keyboard highlight walks the list, opens tickets, and the detail steps thr
   await expect(ticketRows(page)).toHaveCount(2);
   await chip.click();
   await expect(ticketRows(page)).toHaveCount(3);
+});
+
+test("multi-batch bulk edits show progress, coalesce refresh, reconcile stale versions, and replay uncertain batches", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = parseOutput(
+    "create_project",
+    await (
+      await page.request.post("/api/v1/projects", {
+        data: { key: "BATCH", name: "Multi-batch selection" },
+      })
+    ).json(),
+  );
+  for (let start = 0; start < 201; start += 25) {
+    await Promise.all(
+      Array.from({ length: Math.min(25, 201 - start) }, async (_, offset) => {
+        const index = start + offset + 1;
+        const response = await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+          data: { title: `Batch ticket ${index}`, status: "todo", priority: "medium" },
+        });
+        expect(response.ok()).toBe(true);
+      }),
+    );
+  }
+  await page.goto(`/projects/${project.id}`);
+  await expect(page.locator("footer")).toHaveText("201 tickets");
+  const selectAll = page.getByRole("checkbox", {
+    name: "Select all displayed tickets",
+    exact: true,
+  });
+  await expect(selectAll).toBeEnabled();
+  await selectAll.check();
+  const dock = page.getByRole("region", { name: "Selected tickets", exact: true });
+  await expect(dock.getByRole("status")).toHaveText("201 selected");
+
+  // Delete remains capped at 100 while multi-batch edits proceed.
+  await dock.getByRole("button", { name: "More actions", exact: true }).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Delete up to 100 at once", exact: true }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+
+  const bulkPath = `**/api/v1/projects/${project.id}/tickets/bulk`;
+  const listUrl = `/api/v1/projects/${project.id}/tickets`;
+  let listRequests = 0;
+  const countList = (request: { url: () => string; method: () => string }) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === listUrl) listRequests++;
+  };
+  page.on("request", countList);
+
+  const bulkInput = operations.bulk_update_tickets.input.omit({ projectId: true });
+  type BulkBody = ReturnType<typeof bulkInput.parse>;
+  const bulkBodies: BulkBody[] = [];
+  let releaseBatch2: (() => void) | undefined;
+  let enteredBatch2: (() => void) | undefined;
+  const batch2Ready = new Promise<void>((resolve) => {
+    enteredBatch2 = resolve;
+  });
+  let batch2Held = false;
+  let listRequestsDuringBatch2 = -1;
+  await page.route(bulkPath, async (route) => {
+    const body = bulkInput.parse(route.request().postDataJSON());
+    bulkBodies.push(body);
+    if (bulkBodies.length === 2 && !batch2Held) {
+      batch2Held = true;
+      const victim = body.tickets[0]!;
+      const bump = await page.request.patch(
+        `/api/v1/projects/${project.id}/tickets/${victim.ticketId}`,
+        {
+          data: {
+            expectedVersion: victim.expectedVersion,
+            changes: { title: "Bumped concurrently" },
+          },
+        },
+      );
+      expect(bump.ok()).toBe(true);
+      listRequestsDuringBatch2 = listRequests;
+      await new Promise<void>((resolve) => {
+        releaseBatch2 = resolve;
+        enteredBatch2?.();
+      });
+    }
+    await route.continue();
+  });
+
+  await setProperty(dock, "Priority", "High");
+  await batch2Ready;
+  await expect(dock.getByRole("status")).toHaveText("Updating 100 of 201 (2/3)");
+  // Batch 1 did not trigger a collection reload while batch 2 was in flight.
+  expect(listRequestsDuringBatch2).toBe(0);
+  releaseBatch2?.();
+
+  const retryButton = dock.getByRole("button", {
+    name: "Retry 101 remaining tickets",
+    exact: true,
+  });
+  await expect(retryButton).toBeVisible();
+  await expect(dock.getByRole("status")).toHaveText("100 of 201 updated · 101 remaining");
+  await expect(retryButton).toBeEnabled();
+  // One coalesced reload of the 8 section/page queries (3 todo pages + 5 other sections), not two reloads.
+  expect(listRequests).toBe(8);
+  expect(bulkBodies).toHaveLength(2);
+  expect(bulkBodies[0]!.tickets).toHaveLength(100);
+  expect(bulkBodies[1]!.tickets).toHaveLength(100);
+
+  // Retry reconciles the bumped ticket's version and sends only the 101 unfinished items.
+  listRequests = 0;
+  await retryButton.click();
+  await expect(dock).toHaveCount(0);
+  expect(bulkBodies).toHaveLength(4);
+  expect(bulkBodies[2]!.tickets).toHaveLength(100);
+  expect(bulkBodies[3]!.tickets).toHaveLength(1);
+  const batch1Ids = new Set(bulkBodies[0]!.tickets.map((item) => item.ticketId));
+  for (const item of [...bulkBodies[2]!.tickets, ...bulkBodies[3]!.tickets])
+    expect(batch1Ids.has(item.ticketId)).toBe(false);
+  // Coalesced refresh after the two retry batches reloads only the 3 affected todo pages once, not twice.
+  expect(listRequests).toBe(3);
+  await page.unroute(bulkPath);
+
+  // Part 2: Uncertain outcome (503 after server commit) replays the exact requestId receipt with zero duplicate events.
+  const before = snapshotSchema.parse(
+    await (await page.request.get(`/api/v1/snapshot?projectId=${project.id}`)).json(),
+  );
+  expect(before.tickets.every((ticket) => ticket.priority === "high")).toBe(true);
+  await selectAll.check();
+  await expect(dock.getByRole("status")).toHaveText("201 selected");
+
+  const part2Bodies: BulkBody[] = [];
+  let droppedBatch2 = false;
+  await page.route(bulkPath, async (route) => {
+    const body = bulkInput.parse(route.request().postDataJSON());
+    part2Bodies.push(body);
+    if (part2Bodies.length === 2 && !droppedBatch2) {
+      droppedBatch2 = true;
+      // Forward to the server so batch 2 commits and saves its receipt, then simulate a lost 503 response.
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(200);
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: "unavailable", message: "Gateway timeout" } },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await setProperty(dock, "Difficulty", "High");
+  await expect(dock.getByRole("status")).toHaveText("100 of 201 updated · 101 remaining");
+  await expect(retryButton).toBeVisible();
+  await expect(retryButton).toBeEnabled();
+  // Retrying a non-sorting edit patches cached rows in place with zero collection reloads.
+  listRequests = 0;
+  await retryButton.click();
+  await expect(dock).toHaveCount(0);
+  expect(listRequests).toBe(0);
+  await page.unroute(bulkPath);
+  page.off("request", countList);
+
+  expect(part2Bodies).toHaveLength(4);
+  expect(part2Bodies[1]!.requestId).toBeTruthy();
+  expect(part2Bodies[2]!.requestId).toBe(part2Bodies[1]!.requestId);
+  expect(part2Bodies[2]!.tickets).toEqual(part2Bodies[1]!.tickets);
+  expect(part2Bodies[3]!.tickets).toHaveLength(1);
+
+  const after = snapshotSchema.parse(
+    await (await page.request.get(`/api/v1/snapshot?projectId=${project.id}`)).json(),
+  );
+  expect(BigInt(after.cursor) - BigInt(before.cursor)).toBe(201n);
+  expect(after.tickets.every((ticket) => ticket.difficulty === "high")).toBe(true);
+  const beforeVersion = new Map(before.tickets.map((ticket) => [ticket.id, ticket.version]));
+  expect(
+    after.tickets.every((ticket) => ticket.version === (beforeVersion.get(ticket.id) ?? 0) + 1),
+  ).toBe(true);
 });

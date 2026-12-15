@@ -206,11 +206,18 @@ export default {
     selectedOf_other: "{{total}}개 중 {{count, number}}개<wide> 선택됨</wide>",
     applied_other: "티켓 {{count, number}}개에 {{label}} 적용됨",
     partlyApplied_other: "티켓 {{count, number}}개 중 {{done, number}}개에 적용됨",
+    progress:
+      "{{count, number}}개 중 {{done, number}}개 업데이트 중 ({{batch, number}}/{{batches, number}})",
+    updating_other: "티켓 {{count, number}}개 업데이트 중",
+    remaining:
+      "{{count, number}}개 중 {{done, number}}개 업데이트됨 · {{remaining, number}}개 남음",
+    retryRemaining_other: "남은 티켓 {{count, number}}개 다시 시도",
     mixedDue: "마감일 혼합",
     fields: "필드",
     more: "추가 작업",
     moveTo: "{{status}}(으)로 이동",
     restoreChange: "복원",
+    archiveChange: "보관",
     restore: "선택 항목 복원",
     archive: "선택 항목 보관",
     delete: "선택 항목 삭제",

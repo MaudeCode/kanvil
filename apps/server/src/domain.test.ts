@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { parseQuery } from "./search.ts";
 import { createFixture, holdTicketRow } from "./test-fixture.ts";
+import { drizzle } from "drizzle-orm/node-postgres";
+import * as authSchema from "./auth-schema.ts";
 import { user } from "./auth-schema.ts";
-import { notifications, tickets as ticketTable } from "./schema.ts";
+import { notifications, subscriptions, tickets as ticketTable } from "./schema.ts";
 import { createDomain, requireRow, type Actor, type Domain } from "./domain.ts";
 import { relationReference, relationChoices, type Project } from "@kanvil/contracts";
 
@@ -1363,6 +1365,249 @@ describe("ticket operations on PostgreSQL", () => {
       owner,
     );
     expect(people.map(({ priority }) => priority)).toEqual(["low", "low", "low"]);
+  });
+  it("batches 100-row bulk updates in bounded SQL calls and preserves atomicity, claims, custom fields, and receipts across 201 records", async () => {
+    const custom = await domain.execute(
+      "create_custom_field",
+      {
+        projectId: project.id,
+        name: "Batch note",
+        type: "text",
+        required: false,
+      },
+      owner,
+    );
+    const extraState = await domain.execute(
+      "create_workflow_state",
+      { projectId: project.id, name: "Blocked", category: "in_progress", color: "amber" },
+      owner,
+    );
+    // Insert 201 synthetic tickets in one SQL batch so fixture setup stays fast.
+    const defaultStates = await domain.execute(
+      "list_workflow_states",
+      { projectId: project.id },
+      owner,
+    );
+    const todoState = requireRow(defaultStates.find((state) => state.category === "todo"));
+    const inProgressState = requireRow(
+      defaultStates.find((state) => state.category === "in_progress" && state.id !== extraState.id),
+    );
+    const created = await fixture.database.db
+      .insert(ticketTable)
+      .values(
+        Array.from({ length: 201 }, (_, index) => ({
+          projectId: project.id,
+          number: index + 1,
+          key: `${project.key}-${index + 1}`,
+          title: `Bulk item ${index + 1}`,
+          description: "Synthetic ticket for batch validation.",
+          acceptanceCriteria: "Updated atomically in batches.",
+          status: index === 0 ? "in_progress" : "todo",
+          stateId: index === 0 ? extraState.id : todoState.id,
+          priority: "medium",
+          kind: "feature",
+          difficulty: "low",
+          automationReady: true,
+          position: (index + 1) * 1024,
+          customFields: index === 1 ? { [custom.id]: "keep-unless-overwritten" } : {},
+          createdBy: owner.id,
+        })),
+      )
+      .returning();
+    await fixture.database.pool.query("UPDATE projects SET next_number = 202 WHERE id = $1", [
+      project.id,
+    ]);
+    let statements = 0;
+    const counted = createDomain({
+      pool: fixture.database.pool,
+      db: drizzle(fixture.database.pool, {
+        schema: authSchema,
+        logger: {
+          logQuery() {
+            statements++;
+          },
+        },
+      }),
+    });
+    const cursor = (await domain.readEvents(owner, 0n, project.id)).cursor;
+    const batch1Items = created
+      .slice(0, 100)
+      .map((row) => ({ ticketId: row.id, expectedVersion: row.version }));
+    const batch1Request = crypto.randomUUID();
+    statements = 0;
+    const firstBatch = await counted.execute(
+      "bulk_update_tickets",
+      {
+        projectId: project.id,
+        requestId: batch1Request,
+        tickets: batch1Items,
+        changes: {
+          status: "in_progress",
+          priority: "high",
+          assigneeId: owner.id,
+          labels: ["batched"],
+          customFields: { [custom.id]: "batch-1" },
+        },
+      },
+      owner,
+    );
+    // Batched loading, validation, set-based update, subscriptions, and grouped publication keep SQL count bounded.
+    expect(statements).toBeLessThanOrEqual(30);
+    expect(firstBatch).toHaveLength(100);
+    expect(firstBatch.map((row) => row.id)).toEqual(created.slice(0, 100).map((row) => row.id));
+    // Ticket 0 was already in category `in_progress` ("Blocked") so status-only write keeps its state;
+    // tickets 1..99 move from `todo` to the category's first state.
+    expect(firstBatch[0]!.stateId).toBe(extraState.id);
+    expect(firstBatch[1]!.stateId).toBe(inProgressState.id);
+    expect(firstBatch[0]!.customFields[custom.id]).toBe("batch-1");
+    expect(firstBatch[1]!.customFields[custom.id]).toBe("batch-1");
+    const subscribed = await fixture.database.db
+      .select({ ticketId: subscriptions.ticketId })
+      .from(subscriptions)
+      .where(and(eq(subscriptions.projectId, project.id), eq(subscriptions.userId, owner.id)));
+    expect(subscribed).toHaveLength(100);
+    expect((await domain.readEvents(owner, cursor, project.id)).items).toHaveLength(100);
+
+    // Receipt replay returns the exact 100 rows without writing again or emitting extra events.
+    const replayed = await domain.execute(
+      "bulk_update_tickets",
+      {
+        projectId: project.id,
+        requestId: batch1Request,
+        tickets: batch1Items,
+        changes: {
+          status: "in_progress",
+          priority: "high",
+          assigneeId: owner.id,
+          labels: ["batched"],
+          customFields: { [custom.id]: "batch-1" },
+        },
+      },
+      owner,
+    );
+    expect(replayed.map((row) => [row.id, row.version])).toEqual(
+      firstBatch.map((row) => [row.id, row.version]),
+    );
+    expect((await domain.readEvents(owner, cursor, project.id)).items).toHaveLength(100);
+
+    // Duplicate resolved ticket (UUID + key) fails cleanly without changing anything.
+    await expect(
+      domain.execute(
+        "bulk_update_tickets",
+        {
+          projectId: project.id,
+          tickets: [
+            { ticketId: created[100]!.id, expectedVersion: 1 },
+            { ticketId: created[100]!.key, expectedVersion: 1 },
+          ],
+          changes: { priority: "urgent" },
+        },
+        owner,
+      ),
+    ).rejects.toMatchObject({ code: "validation_error" });
+
+    // Batch 2 (100..199): stale version on one item and mixed claims roll back the entire batch.
+    const worker = await domain.actor(owner.id, {
+      ownerId: "batch-worker",
+      scopes: ["read", "write", "claim"],
+    });
+    const claimedTicket = created[105]!;
+    const claim = await domain.execute(
+      "claim_ticket",
+      {
+        projectId: project.id,
+        ticketId: claimedTicket.id,
+        workerId: "w-batch",
+        expectedVersion: 1,
+      },
+      worker,
+    );
+    const staleTicket = created[150]!;
+    const bumped = await domain.execute(
+      "update_ticket",
+      {
+        projectId: project.id,
+        ticketId: staleTicket.id,
+        expectedVersion: 1,
+        changes: { title: "Bumped before batch 2" },
+      },
+      owner,
+    );
+    const cursorBeforeBatch2 = (await domain.readEvents(owner, 0n, project.id)).cursor;
+    const batch2Request = crypto.randomUUID();
+    const staleBatch2 = created.slice(100, 200).map((row) => ({
+      ticketId: row.id,
+      expectedVersion: row.id === claimedTicket.id ? claim.ticket.version : row.version,
+      ...(row.id === claimedTicket.id ? { claimId: claim.id } : {}),
+    }));
+    // Stale version rolls back all 100 items and emits 0 events.
+    await expect(
+      domain.execute(
+        "bulk_update_tickets",
+        {
+          projectId: project.id,
+          requestId: batch2Request,
+          tickets: staleBatch2,
+          changes: { priority: "high" },
+        },
+        worker,
+      ),
+    ).rejects.toMatchObject({ code: "version_conflict" });
+    // Missing claim on a claimed ticket in a mixed batch rolls back all 100 items.
+    const reconciledMissingClaim = staleBatch2.map((item) =>
+      item.ticketId === staleTicket.id
+        ? { ...item, expectedVersion: bumped.version }
+        : item.ticketId === claimedTicket.id
+          ? { ticketId: item.ticketId, expectedVersion: item.expectedVersion }
+          : item,
+    );
+    await expect(
+      domain.execute(
+        "bulk_update_tickets",
+        {
+          projectId: project.id,
+          tickets: reconciledMissingClaim,
+          changes: { priority: "high" },
+        },
+        worker,
+      ),
+    ).rejects.toMatchObject({ code: "claim_conflict" });
+    expect((await domain.readEvents(owner, cursorBeforeBatch2, project.id)).items).toHaveLength(0);
+
+    // Reconciled batch 2 with the active claim succeeds in bounded SQL calls.
+    const reconciledBatch2 = staleBatch2.map((item) =>
+      item.ticketId === staleTicket.id ? { ...item, expectedVersion: bumped.version } : item,
+    );
+    statements = 0;
+    const secondBatch = await counted.execute(
+      "bulk_update_tickets",
+      {
+        projectId: project.id,
+        requestId: batch2Request,
+        tickets: reconciledBatch2,
+        changes: { priority: "high" },
+      },
+      worker,
+    );
+    expect(statements).toBeLessThanOrEqual(30);
+    expect(secondBatch).toHaveLength(100);
+    // Batch 3 (item 201) completes the 201-ticket edit.
+    const thirdBatch = await domain.execute(
+      "bulk_update_tickets",
+      {
+        projectId: project.id,
+        requestId: crypto.randomUUID(),
+        tickets: [{ ticketId: created[200]!.key, expectedVersion: 1 }],
+        changes: { priority: "high" },
+      },
+      worker,
+    );
+    expect(thirdBatch).toHaveLength(1);
+    expect(thirdBatch[0]!.id).toBe(created[200]!.id);
+    // Exact event count since batch 2 started: 100 (batch 2) + 1 (batch 3) = 101.
+    expect((await domain.readEvents(owner, cursorBeforeBatch2, project.id)).items).toHaveLength(
+      101,
+    );
   });
   it("deletes a selection atomically after validating every ticket", async () => {
     const parent = await ticket("Parent"),

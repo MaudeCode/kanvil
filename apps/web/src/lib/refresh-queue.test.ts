@@ -1,14 +1,27 @@
 import { expect, it } from "vite-plus/test";
-import { eventSchema, ticketSchema, ticketListRowSchema } from "@kanvil/contracts";
+import {
+  ApiError,
+  eventSchema,
+  operations,
+  ticketSchema,
+  ticketListRowSchema,
+  type Input,
+} from "@kanvil/contracts";
 import { createClient } from "@kanvil/client";
 import { InfiniteQueryObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import {
   affectedBy,
   cachedAction,
+  coalesceRefresh,
   createRefreshQueue,
   liveRefresh,
   refreshCache,
 } from "@kanvil/client/refresh";
+import {
+  planInitialBulkBatches,
+  planRecoveryBulkBatches,
+  runBulkTicketUpdate,
+} from "./bulk-edit.ts";
 
 const event = eventSchema.parse({
   id: "1",
@@ -524,3 +537,234 @@ it.each(["web", "native"])(
     }
   },
 );
+
+const bulkBodySchema = operations.bulk_update_tickets.input.omit({ projectId: true });
+function bulkTestClient(
+  handle: (input: Omit<Input<"bulk_update_tickets">, "projectId">) => Response | Promise<Response>,
+) {
+  return createClient({
+    baseUrl: "https://fixture.invalid",
+    fetch: async (_url, init) => {
+      const text = typeof init?.body === "string" ? init.body : "{}";
+      return handle(bulkBodySchema.parse(JSON.parse(text)));
+    },
+  });
+}
+
+it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload, including partial failure", async () => {
+  const cache = new QueryClient();
+  const controller = new AbortController();
+  const invalidate = liveRefresh(cache, controller.signal);
+  const rows = Array.from({ length: 201 }, (_, index) =>
+    ticketSchema.parse({
+      ...ticket,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      key: `KAN-${index + 1}`,
+      number: index + 1,
+      version: 1,
+    }),
+  );
+  const listKey = api.ticketRows("list_tickets", {
+    projectId: ticket.projectId,
+    sort: "priority",
+  }).queryKey;
+  let reads = 0;
+  const stop = new QueryObserver(cache, {
+    queryKey: listKey,
+    initialData: { items: rows.map((row) => ticketListRowSchema.parse(row)), total: rows.length },
+    staleTime: Infinity,
+    queryFn: async () => {
+      reads++;
+      return { items: rows.map((row) => ticketListRowSchema.parse(row)), total: rows.length };
+    },
+  }).subscribe(() => {});
+  try {
+    // 1. Non-sorting 3-batch edit with mid-flight SSE echoes: 0 collection reloads.
+    const nonSorting = await runBulkTicketUpdate({
+      api: bulkTestClient((payload) => {
+        const updated = payload.tickets.map((item) => {
+          const found = rows.find((row) => row.id === item.ticketId)!;
+          return { ...found, difficulty: "high" as const, version: item.expectedVersion + 1 };
+        });
+        for (const item of updated)
+          void invalidate({
+            ...event,
+            id: `${item.number}`,
+            ticketId: item.id,
+            data: { version: item.version, key: item.key, changedFields: ["difficulty"] },
+          });
+        return Response.json(updated);
+      }),
+      cache,
+      projectId: ticket.projectId,
+      changes: { difficulty: "high" },
+      label: "Difficulty",
+      batches: planInitialBulkBatches(rows),
+      totalCount: rows.length,
+    });
+    expect(nonSorting.status).toBe("complete");
+    expect(reads).toBe(0);
+
+    // 2. Sorting 3-batch edit: 1 coalesced reload instead of 3.
+    const rowsV2 = rows.map((row) => ({ ...row, version: 2 }));
+    const sorting = await runBulkTicketUpdate({
+      api: bulkTestClient((payload) =>
+        Response.json(
+          payload.tickets.map((item) => {
+            const found = rowsV2.find((row) => row.id === item.ticketId)!;
+            return { ...found, priority: "high" as const, version: item.expectedVersion + 1 };
+          }),
+        ),
+      ),
+      cache,
+      projectId: ticket.projectId,
+      changes: { priority: "high" },
+      label: "Priority",
+      batches: planInitialBulkBatches(rowsV2),
+      totalCount: rowsV2.length,
+    });
+    expect(sorting.status).toBe("complete");
+    expect(reads).toBe(1);
+
+    // 3. Partial failure after batch 1: 1 coalesced reload.
+    reads = 0;
+    let attempt = 0;
+    const rowsV3 = rows.map((row) => ({ ...row, version: 3 }));
+    const partial = await runBulkTicketUpdate({
+      api: bulkTestClient((payload) => {
+        attempt++;
+        if (attempt === 2)
+          return Response.json(
+            { error: { code: "version_conflict", message: "Reload changed tickets" } },
+            { status: 409 },
+          );
+        return Response.json(
+          payload.tickets.map((item) => {
+            const found = rowsV3.find((row) => row.id === item.ticketId)!;
+            return { ...found, priority: "low" as const, version: item.expectedVersion + 1 };
+          }),
+        );
+      }),
+      cache,
+      projectId: ticket.projectId,
+      changes: { priority: "low" },
+      label: "Priority",
+      batches: planInitialBulkBatches(rowsV3),
+      totalCount: rowsV3.length,
+    });
+    expect(partial.status).toBe("failed");
+    expect(reads).toBe(1);
+
+    // 4. Full reset arriving inside coalesceRefresh still flushes as a full reset.
+    reads = 0;
+    await coalesceRefresh(cache, async () => {
+      await refreshCache(cache, undefined);
+    });
+    expect(reads).toBe(1);
+  } finally {
+    controller.abort();
+    stop();
+    cache.clear();
+  }
+});
+
+it("reconciles versions with new requestIds after 409 conflicts and preserves exact requestId payloads after 5xx/network failures", async () => {
+  const cache = new QueryClient();
+  const rows = Array.from({ length: 201 }, (_, index) =>
+    ticketSchema.parse({
+      ...ticket,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      key: `KAN-${index + 1}`,
+      number: index + 1,
+      version: 1,
+    }),
+  );
+  let seq = 0;
+  const nextId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
+  const initialBatches = planInitialBulkBatches(rows, nextId);
+  expect(initialBatches.map((batch) => batch.tickets.length)).toEqual([100, 100, 1]);
+
+  // Definite 409 on batch 2 -> no uncertain batch; retry reconciles versions and allocates new requestIds.
+  let callIndex = 0;
+  const definite = await runBulkTicketUpdate({
+    api: bulkTestClient((payload) => {
+      callIndex++;
+      if (callIndex === 2)
+        return Response.json(
+          { error: { code: "version_conflict", message: "Stale" } },
+          { status: 409 },
+        );
+      return Response.json(
+        payload.tickets.map((item) => ({
+          ...rows.find((row) => row.id === item.ticketId)!,
+          version: item.expectedVersion + 1,
+        })),
+      );
+    }),
+    cache,
+    projectId: ticket.projectId,
+    changes: { priority: "high" },
+    label: "Priority",
+    batches: initialBatches,
+    totalCount: rows.length,
+  });
+  expect(definite.status).toBe("failed");
+  if (definite.status !== "failed") throw new Error("expected failure");
+  expect(definite.error).toBeInstanceOf(ApiError);
+  expect(definite.newlyCompletedIds).toHaveLength(100);
+  expect(definite.recovery.remainingIds).toHaveLength(101);
+  expect(definite.recovery.uncertain).toBeUndefined();
+  const reconciled = new Map(
+    rows.map((row, index) => [row.id, { id: row.id, version: index === 150 ? 5 : row.version }]),
+  );
+  const definiteRetry = planRecoveryBulkBatches(definite.recovery, reconciled, nextId);
+  expect(definiteRetry).toHaveLength(2);
+  expect(definiteRetry[0]!.requestId).not.toBe(initialBatches[1]!.requestId);
+  expect(definiteRetry[0]!.tickets[50]).toEqual({
+    ticketId: rows[150]!.id,
+    expectedVersion: 5,
+  });
+  expect(definiteRetry[1]!.tickets).toEqual([{ ticketId: rows[200]!.id, expectedVersion: 1 }]);
+
+  // Uncertain 503 on batch 2 -> keeps exact batch 2 requestId + expectedVersion payload, reconciles batch 3.
+  callIndex = 0;
+  const uncertain = await runBulkTicketUpdate({
+    api: bulkTestClient((payload) => {
+      callIndex++;
+      if (callIndex === 2)
+        return Response.json(
+          { error: { code: "unavailable", message: "Gateway timeout" } },
+          { status: 503 },
+        );
+      return Response.json(
+        payload.tickets.map((item) => ({
+          ...rows.find((row) => row.id === item.ticketId)!,
+          version: item.expectedVersion + 1,
+        })),
+      );
+    }),
+    cache,
+    projectId: ticket.projectId,
+    changes: { difficulty: "high" },
+    label: "Difficulty",
+    batches: initialBatches,
+    totalCount: rows.length,
+  });
+  expect(uncertain.status).toBe("failed");
+  if (uncertain.status !== "failed") throw new Error("expected failure");
+  expect(uncertain.recovery.uncertain).toEqual(initialBatches[1]);
+  const updatedAfter503 = new Map(
+    rows.map((row, index) => [
+      row.id,
+      { id: row.id, version: index === 150 ? 2 : index === 200 ? 4 : row.version },
+    ]),
+  );
+  const uncertainRetry = planRecoveryBulkBatches(uncertain.recovery, updatedAfter503, nextId);
+  expect(uncertainRetry).toHaveLength(2);
+  // Batch 2 preserves exact requestId and original expectedVersion (1) for receipt replay.
+  expect(uncertainRetry[0]).toEqual(initialBatches[1]);
+  // Unstarted batch 3 uses reconciled version (4) and a fresh requestId.
+  expect(uncertainRetry[1]!.requestId).not.toBe(initialBatches[2]!.requestId);
+  expect(uncertainRetry[1]!.tickets).toEqual([{ ticketId: rows[200]!.id, expectedVersion: 4 }]);
+  cache.clear();
+});

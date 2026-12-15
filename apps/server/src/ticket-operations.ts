@@ -45,6 +45,7 @@ import { stagedUploadCutoff } from "./blob-storage.ts";
 import {
   staleContinuation,
   assertDefinitionMigration,
+  assertTicketClaim,
   assertVersion,
   assertWorkerClaim,
   can,
@@ -53,9 +54,11 @@ import {
   complete,
   fail,
   getTicket,
+  getTickets,
   intakeOnly,
   intakeHoldReason,
   json,
+  loadTicketClaims,
   project,
   publish,
   publishMany,
@@ -63,6 +66,7 @@ import {
   severedRelationEvents,
   requireRow,
   subscribe,
+  subscribeMany,
   type Context,
   type Handlers,
   type PendingEvent,
@@ -93,6 +97,7 @@ import {
   states,
   ticketPredicates,
   ticketSummarySchema,
+  type CustomFieldValue,
   type TicketPredicate,
   type ParsedInput,
   type Output,
@@ -264,18 +269,17 @@ async function readableEpic(ctx: Context, epicId: string) {
     );
   return epic;
 }
-// `currentEpicId` is what the ticket holds now: keeping it is not a new membership.
+// `currentEpicId` is what each ticket holds now: keeping it is not a new membership.
 async function validateReferences(
   ctx: Context,
-  ticketId: string,
+  subjects: readonly { id: string; epicId?: string | null }[],
   changes: Pick<
     ParsedInput<"update_ticket">["changes"],
     "assigneeId" | "parentId" | "labels" | "epicId"
   >,
-  currentEpicId?: string | null,
 ) {
   await registerLabels(ctx, changes.labels);
-  if (changes.epicId && changes.epicId !== currentEpicId) {
+  if (changes.epicId && subjects.some((subject) => subject.epicId !== changes.epicId)) {
     const epic = await readableEpic(ctx, changes.epicId);
     if (!epic) fail(404, "not_found", "Epic was not found");
     if (epic.archived) {
@@ -286,8 +290,12 @@ async function validateReferences(
   if (changes.assigneeId && !(await projectMember(ctx, changes.assigneeId)))
     fail(400, "invalid_assignee", "Assign a project member");
   if (changes.parentId) {
-    await getTicket(ctx, changes.parentId);
-    await assertNoCycle(ctx, [ticketId], changes.parentId);
+    const parent = await getTicket(ctx, changes.parentId);
+    await assertNoCycle(
+      ctx,
+      subjects.map((subject) => subject.id),
+      parent.id,
+    );
   }
 }
 // Parents and blockers form one dependency graph across every project. The new edge closes a
@@ -377,12 +385,40 @@ export async function addRelations(
     return { row, events: relationEvents("relation.added", row, sides) };
   });
 }
+// Applies one or many ticket updates with batched reads, shared validation, and a set-based write,
+// returning rows and events in the caller's input order.
+export async function updateTicketRows(
+  ctx: Context,
+  items: readonly { ticketId: string; expectedVersion: number; claimId?: string | undefined }[],
+  changes: ParsedInput<"update_ticket">["changes"],
+) {
+  const currents = await getTickets(
+    ctx,
+    items.map((item) => item.ticketId),
+  );
+  const seen = new Set<string>();
+  for (const current of currents) {
+    // A key and its UUID, or two spellings of a key, name one ticket.
+    if (seen.has(current.id))
+      fail(400, "validation_error", "Each ticket can appear only once", { ticketId: current.id });
+    seen.add(current.id);
+  }
+  const heldClaims = await loadTicketClaims(ctx, [...seen]);
+  for (const [index, item] of items.entries()) {
+    const current = requireRow(currents[index]);
+    assertVersion(current, item.expectedVersion, "ticket");
+    assertTicketClaim(ctx, current, heldClaims.get(current.id), item.claimId);
+  }
+  return persistTicketChanges(ctx, currents, changes);
+}
 // Applies one update and returns its event so callers can publish singly or in a batch.
 export async function updateTicketRow(ctx: Context, input: ParsedInput<"update_ticket">) {
-  const current = await getTicket(ctx, input.ticketId);
-  assertVersion(current, input.expectedVersion, "ticket");
-  await assertWorkerClaim(ctx, current, input.claimId);
-  return persistTicketChanges(ctx, current, input.changes);
+  const { rows, pending } = await updateTicketRows(
+    ctx,
+    [{ ticketId: input.ticketId, expectedVersion: input.expectedVersion, claimId: input.claimId }],
+    input.changes,
+  );
+  return { row: one(rows), event: one(pending) };
 }
 // Label administration changes only labels and never takes or clears worker ownership.
 export async function updateTicketLabels(
@@ -393,7 +429,8 @@ export async function updateTicketLabels(
     fail(403, "forbidden", "Label administration permission is required");
   const current = await getTicket(ctx, input.ticketId);
   assertVersion(current, input.expectedVersion, "ticket");
-  return persistTicketChanges(ctx, current, { labels: input.labels });
+  const { rows, pending } = await persistTicketChanges(ctx, [current], { labels: input.labels });
+  return { row: one(rows), event: one(pending) };
 }
 // A definition migration moves one ticket through the shared versioned write under the
 // definition-administration ownership policy instead of the worker claim check.
@@ -404,56 +441,101 @@ export async function migrateTicketRow(
   const current = await getTicket(ctx, input.ticketId);
   assertVersion(current, input.expectedVersion, "ticket");
   await assertDefinitionMigration(ctx, [current]);
-  return persistTicketChanges(ctx, current, input.changes);
+  const { rows, pending } = await persistTicketChanges(ctx, [current], input.changes);
+  return { row: one(rows), event: one(pending) };
 }
 async function persistTicketChanges(
   ctx: Context,
-  current: typeof tickets.$inferSelect,
+  currents: readonly (typeof tickets.$inferSelect)[],
   changes: ParsedInput<"update_ticket">["changes"],
 ) {
-  await validateReferences(ctx, current.id, changes, current.epicId);
-  const state = await resolveState(ctx, changes, current);
+  if (!currents.length) return { rows: [], pending: [] as PendingEvent[] };
+  await validateReferences(ctx, currents, changes);
+  const needsFallbackState =
+    changes.stateId !== undefined ||
+    (changes.status !== undefined && currents.some((current) => current.status !== changes.status));
+  const sharedState = needsFallbackState ? await resolveState(ctx, changes) : undefined;
+  const stateChanged = changes.stateId !== undefined || changes.status !== undefined;
   const { startAt, dueAt, customFields, ...values } = changes,
     dates = dateColumns({ startAt, dueAt });
-  assertSchedule(
-    dates.startAt === undefined ? current.startAt : dates.startAt,
-    dates.dueAt === undefined ? current.dueAt : dates.dueAt,
-    current.key,
+  const projectFields = customFields ? await projectCustomFields(ctx) : undefined;
+  const nextCustomFields = customFields
+    ? currents.map((current) => ({
+        id: current.id,
+        values: applyCustomFieldValues(projectFields ?? [], current.customFields, customFields),
+      }))
+    : undefined;
+  for (const current of currents)
+    assertSchedule(
+      dates.startAt === undefined ? current.startAt : dates.startAt,
+      dates.dueAt === undefined ? current.dueAt : dates.dueAt,
+      current.key,
+    );
+  const now = new Date();
+  const stateSet =
+    changes.stateId !== undefined && sharedState
+      ? sharedState
+      : changes.status !== undefined
+        ? sharedState
+          ? {
+              status: sharedState.status,
+              stateId: sql<string>`CASE WHEN ${tickets.status} = ${sharedState.status} THEN ${tickets.stateId} ELSE ${sharedState.stateId}::uuid END`,
+            }
+          : { status: changes.status }
+        : {};
+  const customFieldsSet = nextCustomFields
+    ? nextCustomFields.length === 1
+      ? { customFields: one(nextCustomFields).values }
+      : {
+          customFields: sql<Record<string, CustomFieldValue>>`CASE ${tickets.id} ${sql.join(
+            nextCustomFields.map(
+              (item) => sql`WHEN ${item.id}::uuid THEN ${JSON.stringify(item.values)}::jsonb`,
+            ),
+            sql` `,
+          )} END`,
+        }
+    : {};
+  const ids = currents.map((current) => current.id);
+  const updated = await ctx.db
+    .update(tickets)
+    .set({
+      ...values,
+      ...stateSet,
+      ...dates,
+      ...customFieldsSet,
+      version: sql`${tickets.version} + 1`,
+      updatedAt: now,
+    })
+    .where(
+      ids.length === 1
+        ? eq(tickets.id, one(ids))
+        : and(eq(tickets.projectId, project(ctx).id), inArray(tickets.id, ids)),
+    )
+    .returning();
+  const byId = new Map(updated.map((row) => [row.id, row]));
+  const rows = currents.map((current) => requireRow(byId.get(current.id)));
+  await subscribeMany(
+    ctx,
+    rows.flatMap((row) =>
+      row.assigneeId
+        ? [{ projectId: row.projectId, ticketId: row.id, userId: row.assigneeId }]
+        : [],
+    ),
   );
-  const row = one(
-    await ctx.db
-      .update(tickets)
-      .set({
-        ...values,
-        ...state,
-        ...dates,
-        ...(customFields && {
-          customFields: applyCustomFieldValues(
-            await projectCustomFields(ctx),
-            current.customFields,
-            customFields,
-          ),
-        }),
-        version: current.version + 1,
-        updatedAt: new Date(),
-      })
-      .where(eq(tickets.id, current.id))
-      .returning(),
-  );
-  await subscribe(ctx, row.projectId, row.id, [row.assigneeId]);
-  const event: PendingEvent = {
+  // A state change is a status change, whichever of the two the caller wrote.
+  const changedFields = [
+    ...new Set([...Object.keys(changes), ...(stateChanged ? ["status", "stateId"] : [])]),
+  ];
+  const pendingEvents: PendingEvent[] = rows.map((row) => ({
     type: "ticket.updated",
     ticketId: row.id,
-    // A state change is a status change, whichever of the two the caller wrote.
     data: {
       version: row.version,
-      changedFields: [
-        ...new Set([...Object.keys(changes), ...(state ? ["status", "stateId"] : [])]),
-      ],
+      changedFields,
       ...(changes.epicId !== undefined && { epicId: row.epicId }),
     },
-  };
-  return { row, event };
+  }));
+  return { rows, pending: pendingEvents };
 }
 export async function updateTicket(ctx: Context, input: ParsedInput<"update_ticket">) {
   const { row, event } = await updateTicketRow(ctx, input);
@@ -758,7 +840,7 @@ async function allocateTicket(ctx: Context) {
 // Inserts one ticket with the next project number and returns its event for the caller to publish.
 export async function createTicketRow(ctx: Context, input: ParsedInput<"create_ticket">) {
   const id = crypto.randomUUID();
-  await validateReferences(ctx, id, input);
+  await validateReferences(ctx, [{ id, epicId: null }], input);
   const {
       projectId: _projectId,
       requestId: _requestId,
@@ -1530,21 +1612,9 @@ export const ticketHandlers: Pick<
     return { ticket, project: { id: owner.id, key: owner.key, name: owner.name } };
   },
   async bulk_update_tickets(ctx, input) {
-    const result = [],
-      pending: PendingEvent[] = [];
-    for (const item of input.tickets) {
-      const { row, event } = await updateTicketRow(ctx, {
-        projectId: input.projectId,
-        ticketId: item.ticketId,
-        expectedVersion: item.expectedVersion,
-        claimId: item.claimId,
-        changes: input.changes,
-      });
-      result.push(row);
-      pending.push(event);
-    }
+    const { rows, pending } = await updateTicketRows(ctx, input.tickets, input.changes);
     await publishMany(ctx, pending);
-    return result;
+    return rows;
   },
   async delete_ticket(ctx, input) {
     await deleteTicketRows(ctx, [input]);
