@@ -133,6 +133,10 @@ export default {
         name: "管理專案和工作區",
         description: "在角色允許的範圍內變更專案和工作區的設定及成員。",
       },
+      quarantine: {
+        name: "存取隔離專案",
+        description: "允許此金鑰存取標記為隔離的專案。",
+      },
     },
     expiry: {
       "7": "7 天",
@@ -179,6 +183,10 @@ export default {
     accessWorkspace: "工作區成員依其工作區角色取得存取權。",
     accessPrivate: "只有您新增的成員和工作區管理員可以檢視此專案。",
     accessUpdated: "專案存取權已更新",
+    quarantine: "隔離",
+    quarantineDescription: "對未持有 quarantine 權限範圍的 API 金鑰與 MCP 用戶端隱藏此專案。",
+    quarantineOn: "已開啟隔離",
+    quarantineOff: "已關閉隔離",
     visibility: { workspace: "工作區中的所有人", private: "僅限專案成員" },
     workspace: "工作區",
     workspaceSettings: "工作區設定",

@@ -284,6 +284,7 @@ export const projectHandlers: Pick<
         input.name !== current.name ||
         input.description !== current.description ||
         (!!input.visibility && input.visibility !== current.visibility) ||
+        (input.quarantined !== undefined && input.quarantined !== current.quarantined) ||
         (!!input.repositories && !isDeepStrictEqual(input.repositories, current.repositories));
     if (sharing) requirePermission(ctx.permissions, "sharing.manage", "project");
     if (details || !sharing) requirePermission(ctx.permissions, "project.manage", "project");
@@ -308,6 +309,7 @@ export const projectHandlers: Pick<
           ...(input.publicReadEnabled === undefined
             ? {}
             : { publicReadEnabled: input.publicReadEnabled }),
+          ...(input.quarantined === undefined ? {} : { quarantined: input.quarantined }),
           ...(input.repositories ? { repositories: input.repositories } : {}),
           description: input.description,
           version: current.version + 1,
@@ -321,6 +323,7 @@ export const projectHandlers: Pick<
       ...(row.publicReadEnabled === current.publicReadEnabled
         ? {}
         : { publicReadEnabled: row.publicReadEnabled }),
+      ...(row.quarantined === current.quarantined ? {} : { quarantined: row.quarantined }),
       ...(row.key === current.key ? {} : { key: row.key, previousKey: current.key }),
     });
     return row;

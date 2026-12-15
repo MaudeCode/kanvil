@@ -460,6 +460,7 @@ test("API keys support explicit global access and preserve selected-project defa
     "Edit tickets",
     "Claim work",
     "Manage projects and workspaces",
+    "Access quarantined projects",
   ])
     await expect(dialog.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
   await dialog.getByRole("checkbox", { name: "Read tickets", exact: true }).check();

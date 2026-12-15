@@ -136,6 +136,10 @@ export default {
         description:
           "역할이 허용하는 범위에서 프로젝트와 워크스페이스의 설정 및 멤버를 변경합니다.",
       },
+      quarantine: {
+        name: "격리된 프로젝트 접근",
+        description: "이 키가 격리 표시된 프로젝트에 접근할 수 있도록 허용합니다.",
+      },
     },
     expiry: {
       "7": "7일",
@@ -183,6 +187,11 @@ export default {
     accessWorkspace: "워크스페이스 멤버는 워크스페이스 역할에서 액세스 권한을 상속합니다.",
     accessPrivate: "추가한 멤버와 워크스페이스 관리자만 이 프로젝트를 볼 수 있습니다.",
     accessUpdated: "프로젝트 액세스가 업데이트되었습니다",
+    quarantine: "격리",
+    quarantineDescription:
+      "quarantine 범위가 없는 API 키와 MCP 클라이언트에서 이 프로젝트를 숨깁니다.",
+    quarantineOn: "격리 켜짐",
+    quarantineOff: "격리 꺼짐",
     visibility: { workspace: "워크스페이스의 모든 사람", private: "프로젝트 멤버만" },
     workspace: "워크스페이스",
     workspaceSettings: "워크스페이스 설정",

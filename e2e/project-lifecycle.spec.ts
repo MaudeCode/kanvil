@@ -99,3 +99,48 @@ test("links a git remote in project settings and keeps it after a reload", async
   await page.getByRole("button", { name: /^Remove .*github\.com\/acme\/widget/ }).click();
   await expect(stored).toHaveCount(0);
 });
+
+test("toggles project quarantine in project settings across desktop and phone widths", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "QUAR", name: "Quarantine fixture" },
+    })
+  ).json();
+  await page.goto(`/projects/${project.id}/settings`);
+  const toggle = page.getByRole("switch", { name: "Quarantine", exact: true });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  await expect(
+    page.getByText(
+      "Hide this project from API keys and MCP clients unless they hold the quarantine scope.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  await toggle.click();
+  await expect(page.getByText("Quarantine on", { exact: true })).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await page.reload();
+  await expect(toggle).toBeChecked();
+  expect(await (await page.request.get(`/api/v1/projects/${project.id}`)).json()).toMatchObject({
+    quarantined: true,
+  });
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(toggle).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(
+      false,
+    );
+  }
+
+  await toggle.click();
+  await expect(page.getByText("Quarantine off", { exact: true })).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  expect(await (await page.request.get(`/api/v1/projects/${project.id}`)).json()).toMatchObject({
+    quarantined: false,
+  });
+});

@@ -1,6 +1,12 @@
 import { writeLocalBlob, type BlobWriter } from "./blob-storage.ts";
 import { builtinSearch, type TicketSearchProvider } from "./search.ts";
-import { accessibleProjectRows } from "./project-access.ts";
+import {
+  accessibleProjectRows,
+  canAccessQuarantined,
+  intakeOnly,
+  projectAccess,
+  readsProject,
+} from "./project-access.ts";
 import {
   and,
   arrayContains,
@@ -76,7 +82,6 @@ import {
 } from "./schema.ts";
 import { alias } from "drizzle-orm/pg-core";
 import type { Connection, Database, Transaction } from "./database.ts";
-import { projectAccess, readsProject } from "./project-access.ts";
 import { workspaceHandlers, requireWorkspace, roleHandlers } from "./workspace-operations.ts";
 import { epicHandlers } from "./epic-operations.ts";
 import { projectHandlers } from "./project-operations.ts";
@@ -256,8 +261,7 @@ export const intakeHoldReason = "Untrusted intake: human triage required";
 // Only a trusted writer can clear the hold that intake creation forces.
 export const intakeQuarantined = (ticket: Pick<Ticket, "holdReason">) =>
   ticket.holdReason === intakeHoldReason;
-export const intakeOnly = (actor: Actor) =>
-  actor.scopes.length > 0 && actor.scopes.every((scope) => scope === "intake");
+export { intakeOnly };
 // Beyond creating tickets, an intake credential may attach files to the quarantined tickets it
 // created; `getTicket` hides every other ticket from it.
 const intakeOperations = new Set<Operation>([
@@ -265,12 +269,15 @@ const intakeOperations = new Set<Operation>([
   "upload_attachment",
   "list_attachments",
 ]);
+const operationalScopes = new Set<(typeof scopes)[number]>(["read", "write", "claim", "admin"]);
 export const hasScope = (actor: Actor, scope: (typeof scopes)[number], operation?: Operation) =>
   intakeOnly(actor)
     ? !!operation && intakeOperations.has(operation)
-    : actor.scopes.includes("admin") ||
-      actor.scopes.includes(scope) ||
-      (scope === "read" && actor.scopes.some((value) => value !== "intake"));
+    : scope === "quarantine"
+      ? actor.scopes.includes("quarantine")
+      : actor.scopes.includes("admin") ||
+        actor.scopes.includes(scope) ||
+        (scope === "read" && actor.scopes.some((value) => operationalScopes.has(value)));
 function requireScope(actor: Actor, scope: (typeof scopes)[number], operation?: Operation) {
   if (!hasScope(actor, scope, operation))
     fail(403, "insufficient_scope", `This credential requires ${scope} permission`);
@@ -1063,6 +1070,7 @@ export function createDomain(
                 actor.ownerId,
                 actor.admin,
                 actor.projectIds,
+                canAccessQuarantined(actor),
                 ctx.project?.id,
                 clock.value.toString(),
               ]),
@@ -1266,6 +1274,9 @@ export function createDomain(
       : and(
           inArray(events.type, ["project.deleted", "project.transferred"]),
           identity.projectIds ? inArray(events.projectId, [...identity.projectIds]) : undefined,
+          !canAccessQuarantined(identity)
+            ? sql`NOT EXISTS (SELECT 1 FROM ${projects} p WHERE p.id = ${events.projectId} AND p.quarantined)`
+            : undefined,
           identity.admin
             ? undefined
             : inArray(

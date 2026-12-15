@@ -149,6 +149,10 @@ export default {
         description:
           "Zmieniaj ustawienia i członkostwo projektów i obszarów roboczych w granicach uprawnień swojej roli.",
       },
+      quarantine: {
+        name: "Dostęp do projektów w kwarantannie",
+        description: "Zezwól temu kluczowi na dostęp do projektów oznaczonych kwarantanną.",
+      },
     },
     // Key lifetimes; 90 days is the default.
     expiry: {
@@ -208,6 +212,11 @@ export default {
     accessPrivate:
       "Ten projekt widzą tylko dodani członkowie i administratorzy przestrzeni roboczej.",
     accessUpdated: "Dostęp do projektu zaktualizowany",
+    quarantine: "Kwarantanna",
+    quarantineDescription:
+      "Ukryj ten projekt przed kluczami API i klientami MCP bez zakresu kwarantanny.",
+    quarantineOn: "Kwarantanna włączona",
+    quarantineOff: "Kwarantanna wyłączona",
     visibility: {
       workspace: "Wszyscy w przestrzeni roboczej",
       private: "Tylko członkowie projektu",

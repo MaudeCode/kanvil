@@ -141,6 +141,10 @@ export default {
         description:
           "Altere configurações e membros de projetos e espaços de trabalho onde sua função permitir.",
       },
+      quarantine: {
+        name: "Acessar projetos em quarentena",
+        description: "Permite que esta chave acesse projetos marcados como em quarentena.",
+      },
     },
     expiry: {
       "7": "7 dias",
@@ -194,6 +198,11 @@ export default {
     accessPrivate:
       "Somente os membros adicionados e os administradores do espaço de trabalho podem ver este projeto.",
     accessUpdated: "Acesso ao projeto atualizado",
+    quarantine: "Quarentena",
+    quarantineDescription:
+      "Oculta este projeto de chaves de API e clientes MCP que não tenham o escopo de quarentena.",
+    quarantineOn: "Quarentena ativada",
+    quarantineOff: "Quarentena desativada",
     visibility: {
       workspace: "Todos no espaço de trabalho",
       private: "Somente membros do projeto",

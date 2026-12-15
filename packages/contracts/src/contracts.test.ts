@@ -24,6 +24,8 @@ import {
   relationChoices,
   resourceHost,
   resourceProvider,
+  projectSchema,
+  scopes,
   ticketFilter,
   ticketPredicates,
   ticketFields,
@@ -761,5 +763,42 @@ describe("roles and permissions", () => {
     expect(operationPermission("create_workspace_role")).toBe("workspace.manage");
     // Checked in the handler, which sees what changed.
     expect(operationPermission("update_project")).toBeNull();
+  });
+});
+
+describe("quarantined projects and quarantine scope", () => {
+  const baseProject = {
+    workspaceId: "10000000-0000-4000-8000-000000000001",
+    visibility: "workspace" as const,
+    id: "10000000-0000-4000-8000-000000000002",
+    key: "INBOX",
+    name: "Inbox",
+    description: "",
+    version: 1,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  it("defaults projectSchema.quarantined to false and accepts quarantined on update_project", () => {
+    expect(projectSchema.parse(baseProject).quarantined).toBe(false);
+    expect(projectSchema.parse({ ...baseProject, quarantined: true }).quarantined).toBe(true);
+    expect(
+      operations.update_project.input.safeParse({
+        projectId: baseProject.id,
+        expectedVersion: 1,
+        name: baseProject.name,
+        description: baseProject.description,
+        quarantined: true,
+      }).success,
+    ).toBe(true);
+  });
+  it("includes quarantine as a credential scope combinable with ordinary scopes but not intake", () => {
+    expect(scopes).toContain("quarantine");
+    const base = { name: "Agent", projectIds: null };
+    expect(
+      credentialInput.safeParse({ ...base, scopes: ["read", "write", "quarantine"] }).success,
+    ).toBe(true);
+    expect(credentialInput.safeParse({ ...base, scopes: ["intake", "quarantine"] }).success).toBe(
+      false,
+    );
   });
 });

@@ -142,6 +142,10 @@ export default {
         description:
           "ロールで許可されているプロジェクトとワークスペースの設定やメンバーを変更します。",
       },
+      quarantine: {
+        name: "隔離プロジェクトへのアクセス",
+        description: "隔離としてマークされたプロジェクトにこのキーがアクセスすることを許可します。",
+      },
     },
     expiry: {
       "7": "7日",
@@ -190,6 +194,11 @@ export default {
       "ワークスペースのメンバーは、ワークスペースのロールからアクセス権を継承します。",
     accessPrivate: "追加したメンバーとワークスペースの管理者だけがこのプロジェクトを閲覧できます。",
     accessUpdated: "プロジェクトへのアクセスを更新しました",
+    quarantine: "隔離",
+    quarantineDescription:
+      "quarantine スコープを持たない API キーおよび MCP クライアントからこのプロジェクトを非表示にします。",
+    quarantineOn: "隔離がオンです",
+    quarantineOff: "隔離がオフです",
     visibility: { workspace: "ワークスペースの全員", private: "プロジェクトのメンバーのみ" },
     workspace: "ワークスペース",
     workspaceSettings: "ワークスペース設定",
