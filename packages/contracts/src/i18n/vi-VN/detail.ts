@@ -100,6 +100,33 @@ export default {
     staleDescription:
       "Bản nháp của bạn vẫn dùng phiên bản {{version}}; khi lưu sẽ cần phiên bản hiện tại.",
     discardAndReload: "Hủy bản nháp và tải lại",
+    conflictRegion: "Chỉnh sửa xung đột",
+    conflictSummary_one:
+      "Đã cập nhật từ v{{from}} lên v{{to}}. Hãy xem lại {{count, number}} trường xung đột trước khi lưu.",
+    conflictSummary_other:
+      "Đã cập nhật từ v{{from}} lên v{{to}}. Hãy xem lại {{count, number}} trường xung đột trước khi lưu.",
+    conflictMissingBase_one:
+      "Bản nháp đã lưu này không có bản gốc ban đầu. Hãy xem lại {{count, number}} trường khác biệt so với v{{version}}.",
+    conflictMissingBase_other:
+      "Bản nháp đã lưu này không có bản gốc ban đầu. Hãy xem lại {{count, number}} trường khác biệt so với v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} trường khác đã được gộp tự động.",
+    conflictAutoMerged_other: "{{count, number}} trường khác đã được gộp tự động.",
+    autoMerged: "Đã gộp cập nhật từ v{{version}} ({{fields}}). Chỉnh sửa của bạn vẫn được giữ lại.",
+    yourDraft: "Bản nháp của bạn",
+    serverVersion: "Hiện tại (v{{version}})",
+    keepMine: "Giữ của tôi",
+    useCurrent: "Dùng bản hiện tại",
+    applyChoices: "Áp dụng lựa chọn",
+    discardConfirm: "Xóa các thay đổi chưa lưu và tải lại phiếu hiện tại?",
+    discardNewConfirm: "Xóa bản nháp chưa lưu của bạn?",
+    scheduleField: "Lịch trình",
+    scheduleConstraint: "Ngày bắt đầu phải trước hoặc bằng ngày đến hạn.",
+    requiredConstraint: "Cần ít nhất một giá trị.",
+    limitConstraint: "Các mục sau khi gộp vượt quá giới hạn.",
+    validationRequired: "{{field}} là bắt buộc.",
+    validationInvalidField: "{{field}} có giá trị không hợp lệ.",
+    validationWorkflowState: "Chọn trạng thái quy trình phù hợp với trạng thái phiếu.",
+    validationResolveConflicts: "Hãy giải quyết tất cả các trường xung đột trước khi lưu.",
     titlePlaceholder: "Tiêu đề phiếu",
     descriptionPlaceholder: "Thêm bối cảnh, yêu cầu hoặc cách tái hiện…",
     criteriaPlaceholder: "- [ ] Điều gì cho thấy việc này đã hoàn thành?",

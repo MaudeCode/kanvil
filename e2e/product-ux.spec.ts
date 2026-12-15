@@ -1224,3 +1224,178 @@ test("ticket references anywhere open one preview sheet over the page they were 
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(home).toBeVisible();
 });
+
+test("editor drafts auto-merge disjoint updates, resolve field conflicts, and survive reload", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "MERGE", name: "Concurrent drafts" },
+    })
+  ).json();
+  const ticket = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: {
+        title: "Original concurrent title",
+        description: "Original description text",
+        priority: "medium",
+        labels: ["web"],
+      },
+    })
+  ).json();
+  const ticketPath = `/api/v1/projects/${project.id}/tickets/${ticket.id}`;
+  const readTicket = async () => (await (await page.request.get(ticketPath)).json()).ticket;
+  const patchTicket = async (expectedVersion: number, changes: Record<string, unknown>) => {
+    const response = await page.request.patch(ticketPath, {
+      data: { expectedVersion, changes },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+
+  await page.goto(`/projects/${project.id}/tickets/${ticket.id}`);
+  await expect(page.getByRole("heading", { name: ticket.title, exact: true })).toBeVisible();
+
+  // 1. Disjoint concurrent edit: collaborator changes priority while user rewrites description.
+  await page.getByRole("button", { name: "Edit ticket", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Description", { exact: true }).fill("Rewritten description in draft");
+  await patchTicket(1, { priority: "urgent" });
+  await expect(dialog.getByText(/Merged updates from v2 \(Priority\)/)).toBeVisible();
+  await expect(dialog.getByRole("combobox", { name: "Priority", exact: true })).toContainText(
+    "Urgent",
+  );
+  await expect(dialog.getByRole("button", { name: "Save ticket", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Save ticket", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const afterDisjoint = await readTicket();
+  expect(afterDisjoint.version).toBe(3);
+  expect(afterDisjoint.priority).toBe("urgent");
+  expect(afterDisjoint.description).toBe("Rewritten description in draft");
+
+  // 2. Conflicting edit on title + disjoint label edit survives Cancel and page reload.
+  await page.getByRole("button", { name: "Edit ticket", exact: true }).click();
+  await dialog.getByLabel("Title", { exact: true }).fill("Local title proposal");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await patchTicket(3, { title: "Server v4 title", labels: ["web", "api"] });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Server v4 title", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit ticket", exact: true }).click();
+
+  const conflicts = dialog.getByRole("region", { name: "Conflicting edits", exact: true });
+  await expect(conflicts).toBeVisible();
+  const titleGroup = conflicts.getByRole("group", { name: "Title", exact: true });
+  await expect(titleGroup).toContainText("Local title proposal");
+  await expect(titleGroup).toContainText("Server v4 title");
+  await expect(dialog.getByRole("button", { name: "Save ticket", exact: true })).toBeDisabled();
+
+  // 3. Choose local title, then race a newer server edit (v5) on submit -> reopens resolution.
+  await titleGroup.getByRole("button", { name: "Keep mine", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Save ticket", exact: true })).toBeEnabled();
+  let raced = false;
+  await page.route(`**${ticketPath}`, async (route) => {
+    if (route.request().method() === "PATCH" && !raced) {
+      raced = true;
+      await patchTicket(4, { title: "Server v5 title" });
+    }
+    await route.continue();
+  });
+  const conflictResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname === ticketPath &&
+      response.status() === 409,
+  );
+  await dialog.getByRole("button", { name: "Save ticket", exact: true }).click();
+  await conflictResponse;
+  await page.unroute(`**${ticketPath}`);
+
+  await expect(titleGroup).toContainText("Server v5 title");
+  await expect(titleGroup).toContainText("Local title proposal");
+  await expect(dialog.getByRole("button", { name: "Save ticket", exact: true })).toBeDisabled();
+  await titleGroup.getByRole("button", { name: "Keep mine", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Save ticket", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Save ticket", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const afterResolve = await readTicket();
+  expect(afterResolve.version).toBe(6);
+  expect(afterResolve.title).toBe("Local title proposal");
+  expect(afterResolve.labels).toEqual(["web", "api"]);
+  expect(
+    await page.evaluate(
+      (id) => Object.keys(localStorage).some((key) => key.includes(`:draft:`) && key.includes(id)),
+      ticket.id,
+    ),
+  ).toBe(false);
+
+  // 4. Cancelling discard preserves the draft; confirming discard clears storage and resets.
+  await page.getByRole("button", { name: "Edit ticket", exact: true }).click();
+  await dialog.getByLabel("Title", { exact: true }).fill("Temporary unsaved title");
+  await dialog.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard draft", exact: true })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(dialog.getByLabel("Title", { exact: true })).toHaveValue("Temporary unsaved title");
+  await dialog.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page
+    .getByRole("alertdialog", { name: "Discard draft", exact: true })
+    .getByRole("button", { name: "Discard draft", exact: true })
+    .click();
+  await expect(dialog.getByLabel("Title", { exact: true })).toHaveValue("Local title proposal");
+  expect(
+    await page.evaluate(
+      (id) => Object.keys(localStorage).some((key) => key.includes(`:draft:`) && key.includes(id)),
+      ticket.id,
+    ),
+  ).toBe(false);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // 5. Legacy draft without a base preserves input and requires review for differing fields.
+  const session = await (await page.request.get("/api/auth/get-session")).json();
+  await page.evaluate(
+    ({ userId, projId, t }) => {
+      const key = `kanvil:${userId}:draft:${projId}:${t.id}`;
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          version: 1,
+          fields: {
+            title: "Legacy draft title",
+            description: t.description,
+            acceptanceCriteria: t.acceptanceCriteria,
+            status: t.status,
+            priority: t.priority,
+            kind: t.kind,
+            difficulty: t.difficulty,
+            labels: t.labels,
+            scopes: t.scopes,
+            assigneeId: t.assigneeId,
+            parentId: t.parentId,
+            automationReady: t.automationReady,
+            holdReason: t.holdReason,
+            archived: t.archived,
+          },
+          uploads: [],
+        }),
+      );
+    },
+    { userId: session.user.id, projId: project.id, t: afterResolve },
+  );
+  await page.getByRole("button", { name: "Edit ticket", exact: true }).click();
+  await expect(conflicts).toContainText("no original baseline");
+  await expect(titleGroup).toContainText("Legacy draft title");
+  await titleGroup.getByRole("button", { name: "Use current", exact: true }).click();
+  await conflicts.getByRole("button", { name: "Apply choices", exact: true }).click();
+  await expect(conflicts).toHaveCount(0);
+  await expect(dialog.getByLabel("Title", { exact: true })).toHaveValue("Local title proposal");
+  await dialog.getByRole("button", { name: "Save ticket", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

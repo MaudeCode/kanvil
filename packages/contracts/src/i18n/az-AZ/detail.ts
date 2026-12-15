@@ -100,6 +100,33 @@ export default {
     staleDescription:
       "Qaralamanız hələ {{version}} versiyasından istifadə edir; yadda saxlamaq üçün cari versiya tələb olunacaq.",
     discardAndReload: "Qaralamanı at və yenidən yüklə",
+    conflictRegion: "Ziddiyyətli düzəlişlər",
+    conflictSummary_one:
+      "v{{from}} versiyasından v{{to}} versiyasına yeniləndi. Saxlamazdan əvvəl {{count, number}} ziddiyyətli sahəni yoxlayın.",
+    conflictSummary_other:
+      "v{{from}} versiyasından v{{to}} versiyasına yeniləndi. Saxlamazdan əvvəl {{count, number}} ziddiyyətli sahəni yoxlayın.",
+    conflictMissingBase_one:
+      "Bu saxlanmış qaralamanın ilkin əsası yoxdur. v{{version}} ilə fərqlənən {{count, number}} sahəni yoxlayın.",
+    conflictMissingBase_other:
+      "Bu saxlanmış qaralamanın ilkin əsası yoxdur. v{{version}} ilə fərqlənən {{count, number}} sahəni yoxlayın.",
+    conflictAutoMerged_one: "Digər {{count, number}} sahə avtomatik birləşdirildi.",
+    conflictAutoMerged_other: "Digər {{count, number}} sahə avtomatik birləşdirildi.",
+    autoMerged: "v{{version}} yeniləmələri birləşdirildi ({{fields}}). Düzəlişləriniz saxlanıldı.",
+    yourDraft: "Sizin qaralamanız",
+    serverVersion: "Cari (v{{version}})",
+    keepMine: "Mənimkini saxla",
+    useCurrent: "Carini istifadə et",
+    applyChoices: "Seçimləri tətbiq et",
+    discardConfirm: "Saxlanmamış dəyişikliklərinizi silib cari tiketi yenidən yükləyəsiniz?",
+    discardNewConfirm: "Saxlanmamış qaralamanızı siləsiniz?",
+    scheduleField: "Cədvəl",
+    scheduleConstraint: "Başlama tarixi son tarixdən əvvəl və ya bərabər olmalıdır.",
+    requiredConstraint: "Ən azı bir dəyər tələb olunur.",
+    limitConstraint: "Birləşdirilmiş elementlər limiti aşır.",
+    validationRequired: "{{field}} tələb olunur.",
+    validationInvalidField: "{{field}} etibarsız dəyərə malikdir.",
+    validationWorkflowState: "Tiket statusuna uyğun iş axını vəziyyəti seçin.",
+    validationResolveConflicts: "Saxlamazdan əvvəl bütün ziddiyyətli sahələri həll edin.",
     titlePlaceholder: "Tiket başlığı",
     descriptionPlaceholder: "Kontekst, tələblər və ya təkrarlama addımları əlavə edin…",
     criteriaPlaceholder: "- [ ] Bunun tamamlandığını nə göstərəcək?",

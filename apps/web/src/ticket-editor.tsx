@@ -1,34 +1,46 @@
 import {
+  claimedDraftUploads,
   createTicketDraft,
-  draftFields,
-  ticketDraftSchema,
+  draftConflictKeysForChange,
+  draftFieldLabel,
+  mergeTicketDraft,
+  pruneDraftUploads,
+  pruneResolutions,
+  resolveTicketDraft,
   ticketDefaults,
+  ticketDraftChanges,
+  ticketDraftSchema,
+  validateTicketDraft,
+  type DraftChoice,
+  type DraftConflict,
+  type DraftConflictKey,
+  type DraftResolutions,
+  type TicketDraft,
 } from "@kanvil/contracts/drafts";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ApiError, type Ticket } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { z } from "zod";
-import { api, useAllProjects, useIdentity, useOperation } from "./data.tsx";
-import { Button, ErrorNotice, Input, Textarea, reportError, useModalBusy } from "./ui.tsx";
+import { api, useAllProjects, useIdentity, useOperation, useProjectAccess } from "./data.tsx";
+import { Button, Confirm, ErrorNotice, Input, Textarea, reportError, useModalBusy } from "./ui.tsx";
 import {
   Maximize2,
   Minimize2,
   RotateCcw,
-  AlertTriangle,
   Bot,
   ListChecks,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import { DialogClose } from "@/components/ui/dialog";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Toggle } from "@/components/ui/toggle";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { DraftConflicts } from "./components/draft-conflicts.tsx";
 import { MarkdownField } from "./components/markdown-field.tsx";
 import { TicketPicker } from "./components/ticket-picker.tsx";
 import { ScheduleDates } from "./components/date-picker.tsx";
@@ -42,6 +54,8 @@ import {
   TicketProperty,
   parseStatus,
   statusValue,
+  useCustomFields,
+  useWorkflow,
 } from "./components/ticket-property.tsx";
 import { submitOnModEnter } from "./forms.ts";
 import { useInlineUpload } from "./ticket-resources.tsx";
@@ -50,6 +64,7 @@ import { cn } from "@/lib/utils";
 type Fields = typeof ticketDefaults;
 const pill =
   "h-7 max-w-64 min-w-0 border border-transparent px-2 font-normal hover:border-border aria-pressed:border-border aria-pressed:bg-muted";
+
 export function TicketEditor({
   projectId,
   ticket,
@@ -68,20 +83,30 @@ export function TicketEditor({
     const draft = createTicketDraft(ticket);
     return initial ? { ...draft, fields: { ...draft.fields, ...initial } } : draft;
   });
-  const [draft, setDraftState] = useState(() => {
+  const [initialLoaded] = useState(() => {
     try {
       const saved = ticketDraftSchema.safeParse(
         JSON.parse(localStorage.getItem(draftKey) ?? "null"),
       );
-      if (saved.success) return saved.data;
+      if (saved.success) return { draft: saved.data, stored: true };
     } catch {
       /* An unreadable local draft must not prevent editing. */
     }
-    return base;
+    return { draft: base, stored: false };
   });
+  const [draft, setDraftState] = useState<TicketDraft>(initialLoaded.draft);
+  const [hasStoredDraft, setHasStoredDraft] = useState(initialLoaded.stored);
+  const [resolutions, setResolutions] = useState<DraftResolutions>({});
+  const prevConflicts = useRef<DraftConflict[]>([]);
+  const [mergedNotice, setMergedNotice] = useState<{
+    version: number;
+    fields: DraftConflictKey[];
+  }>();
+  const [discardMode, setDiscardMode] = useState<"draft" | "reload">();
+
   // The latest draft for handlers that finish after an await, such as a project change.
   const latest = useRef(draft);
-  function setDraft(next: typeof draft) {
+  function setDraft(next: TicketDraft) {
     latest.current = next;
     setDraftState(next);
   }
@@ -106,7 +131,7 @@ export function TicketEditor({
   const [criteriaOpen, setCriteriaOpen] = useState(() => !!draft.fields.acceptanceCriteria);
   const [validationError, setValidationError] = useState<unknown>(),
     [storageError, setStorageError] = useState<unknown>(),
-    [savedLocally, setSavedLocally] = useState(false),
+    [savedLocally, setSavedLocally] = useState(initialLoaded.stored),
     [createMore, setCreateMore] = useState(false),
     [created, setCreated] = useState<string>();
   const create = useOperation("create_ticket"),
@@ -116,13 +141,21 @@ export function TicketEditor({
     projects = useAllProjects().data,
     titleField = useRef<HTMLTextAreaElement>(null),
     submitting = useRef(false),
+    [busy, setBusy] = useState(false),
     switches = useRef(0),
     [switching, setSwitching] = useState(false);
-  function changeDraft(next: typeof draft) {
+
+  const target = draft.projectId ?? projectId;
+  const access = useProjectAccess(target);
+  const customFields = useCustomFields(target);
+  const workflow = useWorkflow(target);
+
+  function persistDraft(next: TicketDraft) {
     setDraft(next);
     setCreated(undefined);
     try {
       localStorage.setItem(draftKey, JSON.stringify(next));
+      setHasStoredDraft(true);
       setStorageError(undefined);
       setSavedLocally(true);
     } catch {
@@ -130,15 +163,29 @@ export function TicketEditor({
       setSavedLocally(false);
     }
   }
-  function discardDraft() {
+  function removeStoredDraft() {
     try {
       localStorage.removeItem(draftKey);
     } catch {
       /* Nothing to clear when storage is unavailable. */
     }
-    discardUploads(latest.current.uploads);
-    setDraft(base);
+  }
+  function changeDraft(next: TicketDraft) {
+    persistDraft(next);
+  }
+  function discardDraft() {
+    removeStoredDraft();
+    if (!ticket) discardUploads(latest.current.uploads);
+    const fresh = ticket ? createTicketDraft(ticket) : base;
+    setBase(fresh);
+    setDraft(fresh);
+    setHasStoredDraft(false);
     setSavedLocally(false);
+    setResolutions({});
+    setMergedNotice(undefined);
+    setValidationError(undefined);
+    update.reset();
+    create.reset();
   }
   // Staged files the ticket will not claim. Unclaimed uploads also expire on the server, so a
   // failed discard needs no retry.
@@ -146,11 +193,91 @@ export function TicketEditor({
     for (const uploadId of ids)
       discard.mutateAsync({ projectId: target, uploadId }).catch(() => {});
   }
-  const setFields = (change: Partial<Fields>) =>
+
+  const merge = ticket
+    ? mergeTicketDraft(draft, ticket, { customFields: customFields.data })
+    : undefined;
+  const resolved = merge ? resolveTicketDraft(merge, resolutions) : undefined;
+
+  useEffect(() => {
+    if (!ticket || !merge) return;
+    if (merge.conflicts.length > 0) {
+      const nextResolutions = pruneResolutions(prevConflicts.current, merge.conflicts, resolutions);
+      prevConflicts.current = merge.conflicts;
+      if (JSON.stringify(nextResolutions) !== JSON.stringify(resolutions))
+        setResolutions(nextResolutions);
+      setMergedNotice(undefined);
+      return;
+    }
+    prevConflicts.current = [];
+    if (Object.keys(resolutions).length) setResolutions({});
+    if (!merge.diverged && !merge.needsBaseUpgrade) return;
+    const nextDraft: TicketDraft = {
+      fields: merge.merged,
+      base: merge.server,
+      version: merge.serverVersion,
+      uploads: [],
+    };
+    setBase(createTicketDraft(ticket));
+    latest.current = nextDraft;
+    setDraftState(nextDraft);
+    if (merge.autoMergedLocal.length > 0) {
+      setCreated(undefined);
+      try {
+        localStorage.setItem(draftKey, JSON.stringify(nextDraft));
+        setHasStoredDraft(true);
+        setStorageError(undefined);
+        setSavedLocally(true);
+      } catch {
+        setStorageError(new Error(t("detail.editor.storageUnavailable")));
+        setSavedLocally(false);
+      }
+    } else if (hasStoredDraft) {
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        /* Nothing to clear when storage is unavailable. */
+      }
+      setHasStoredDraft(false);
+      setSavedLocally(false);
+    }
+    if (merge.merged.acceptanceCriteria) setCriteriaOpen(true);
+    if (merge.diverged && merge.autoMergedServer.length > 0 && merge.autoMergedLocal.length > 0)
+      setMergedNotice({ version: merge.serverVersion, fields: merge.autoMergedServer });
+  }, [ticket, merge, resolutions, hasStoredDraft, draftKey]);
+
+  const setFields = (change: Partial<Fields>, customFieldId?: string) => {
+    if (Object.keys(resolutions).length) {
+      const touched = draftConflictKeysForChange(change, customFieldId);
+      if (touched.some((key) => resolutions[key] === "server")) {
+        const nextResolutions = { ...resolutions };
+        for (const key of touched)
+          if (nextResolutions[key] === "server") delete nextResolutions[key];
+        setResolutions(nextResolutions);
+      }
+    }
     changeDraft({ ...latest.current, fields: { ...latest.current.fields, ...change } });
+  };
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setFields({ [key]: value });
-  const setCustomField = (fieldId: string, value: Fields["customFields"][string]) =>
-    set("customFields", { ...latest.current.fields.customFields, [fieldId]: value });
+  const setCustomField = (fieldId: string, value: Fields["customFields"][string]) => {
+    setFields(
+      { customFields: { ...latest.current.fields.customFields, [fieldId]: value } },
+      fieldId,
+    );
+  };
+  const chooseConflict = (key: DraftConflictKey, choice: DraftChoice) => {
+    setValidationError(undefined);
+    setResolutions((current) => ({ ...current, [key]: choice }));
+  };
+  const applyChoices = () => {
+    if (!resolved || !resolved.ready || !ticket) return;
+    setBase(createTicketDraft(ticket));
+    persistDraft(resolved.draft);
+    setResolutions({});
+    setValidationError(undefined);
+    update.reset();
+  };
+
   const workspaceOf = (id: string) => projects?.find((row) => row.id === id)?.workspaceId;
   // A new ticket may target another writable project; its parent and assignee must belong there.
   // The target applies at once, and submitting waits until the assignee is checked against the
@@ -184,15 +311,18 @@ export function TicketEditor({
       }
     }
   }
-  const fields = draft.fields,
-    target = draft.projectId ?? projectId,
-    stale = !!ticket && draft.version !== ticket.version,
-    dirty =
-      JSON.stringify(draft.fields) !== JSON.stringify(base.fields) ||
-      draft.projectId !== base.projectId,
-    pending = create.isPending || update.isPending,
-    blocked = pending || stale || switching,
+  const fields = resolved ? resolved.fields : draft.fields,
+    hasConflicts = (merge?.conflicts.length ?? 0) > 0,
+    unresolvedConflicts = (resolved?.unresolved.length ?? 0) > 0,
+    dirty = ticket
+      ? hasStoredDraft || hasConflicts || (merge?.autoMergedLocal.length ?? 0) > 0
+      : JSON.stringify(draft.fields) !== JSON.stringify(base.fields) ||
+        draft.projectId !== base.projectId ||
+        draft.uploads.length > 0,
+    pending = busy || create.isPending || update.isPending,
+    blocked = pending || unresolvedConflicts || switching || !access.canWrite,
     automation = fields.automationReady || fields.scopes.length > 0 || !!fields.holdReason;
+
   // Files embedded in a new ticket's text are staged in its project until it is created.
   const inlineUpload = useInlineUpload(
     target,
@@ -207,33 +337,64 @@ export function TicketEditor({
     event.preventDefault();
     // The ref also stops a second ⌘↵ that lands before the pending state renders.
     if (blocked || submitting.current) return;
-    const values = draftFields(fields);
+    const validated = validateTicketDraft(fields, {
+      serverTicket: ticket,
+      customFields: customFields.data,
+      workflowStates: workflow.data,
+    });
+    if (!validated.ok) {
+      throw new Error(validated.issues[0]?.message ?? t("common.error.fallback"));
+    }
+    const values = validated.values;
     // Only the staged files the text still embeds become attachments; removed ones are discarded.
-    const claimed = draft.uploads.filter(
-      (id) => fields.description.includes(id) || fields.acceptanceCriteria.includes(id),
-    );
+    const claimed = claimedDraftUploads(draft);
     submitting.current = true;
+    setBusy(true);
     setModalBusy?.(true);
     try {
-      const result = ticket
-        ? await update.mutateAsync({
+      let result: Ticket;
+      if (ticket) {
+        const expectedVersion = merge?.serverVersion ?? ticket.version;
+        const changes = ticketDraftChanges(ticket, values, customFields.data);
+        if (Object.keys(changes).length === 0) {
+          removeStoredDraft();
+          setHasStoredDraft(false);
+          setSavedLocally(false);
+          toast.success(t("detail.editor.saved", { key: ticket.key }));
+          return onSaved(ticket);
+        }
+        try {
+          result = await update.mutateAsync({
             projectId,
             ticketId: ticket.id,
-            expectedVersion: draft.version ?? ticket.version,
-            changes: values,
-          })
-        : await create
-            .mutateAsync({ projectId: target, ...values, uploads: claimed })
-            .catch((error: unknown) => {
-              forgetExpired(error);
-              throw error;
+            expectedVersion,
+            changes,
+          });
+        } catch (error: unknown) {
+          if (error instanceof ApiError && error.code === "version_conflict") {
+            const refreshed = await cache.fetchQuery({
+              ...api.query("get_ticket", { projectId, ticketId: ticket.id }),
+              staleTime: 0,
             });
-      if (!ticket) discardUploads(draft.uploads.filter((id) => !claimed.includes(id)));
-      try {
-        localStorage.removeItem(draftKey);
-      } catch {
-        /* A completed write must not be repeated because local storage is unavailable. */
+            if (refreshed.ticket.version > expectedVersion) {
+              update.reset();
+              setValidationError(undefined);
+              return;
+            }
+          }
+          throw error;
+        }
+      } else {
+        result = await create
+          .mutateAsync({ projectId: target, ...values, uploads: claimed })
+          .catch((error: unknown) => {
+            forgetExpired(error);
+            throw error;
+          });
       }
+      if (!ticket) discardUploads(draft.uploads.filter((id) => !claimed.includes(id)));
+      removeStoredDraft();
+      setHasStoredDraft(false);
       if (ticket || !createMore) {
         toast.success(
           ticket
@@ -273,6 +434,7 @@ export function TicketEditor({
       titleField.current?.focus();
     } finally {
       submitting.current = false;
+      setBusy(false);
       setModalBusy?.(false);
     }
   }
@@ -282,11 +444,7 @@ export function TicketEditor({
     const missing =
       error instanceof ApiError &&
       z.object({ uploads: z.array(z.string()) }).safeParse(error.details).data?.uploads;
-    if (missing)
-      changeDraft({
-        ...latest.current,
-        uploads: latest.current.uploads.filter((id) => !missing.includes(id)),
-      });
+    if (missing) changeDraft(pruneDraftUploads(latest.current, missing));
   }
   // Staged files belong to the target project, so it stays while the draft has any.
   const projectLocked = pending || draft.uploads.length > 0;
@@ -412,6 +570,7 @@ export function TicketEditor({
       data-expanded={expanded}
     >
       <Button
+        type="button"
         variant="ghost"
         size="icon-sm"
         className="absolute top-2 right-11 hidden sm:inline-flex"
@@ -429,21 +588,43 @@ export function TicketEditor({
         )}
       >
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-5 py-5 sm:px-8">
-          {stale && (
-            <Alert className="w-auto">
-              <AlertTriangle />
-              <AlertTitle>{t("detail.editor.staleTitle")}</AlertTitle>
-              <AlertDescription>
-                {t("detail.editor.staleDescription", { version: draft.version })}
-                <Button
-                  size="sm"
-                  className="mt-2"
-                  onClick={() => changeDraft(createTicketDraft(ticket))}
-                >
-                  {t("detail.editor.discardAndReload")}
-                </Button>
-              </AlertDescription>
-            </Alert>
+          {ticket && merge && hasConflicts && (
+            <DraftConflicts
+              projectId={target}
+              draftVersion={draft.version}
+              merge={merge}
+              resolutions={resolutions}
+              ready={resolved?.ready ?? false}
+              disabled={pending}
+              customFields={customFields.data}
+              onChoose={chooseConflict}
+              onApply={applyChoices}
+              onRequestDiscard={() => setDiscardMode("reload")}
+            />
+          )}
+          {mergedNotice && !hasConflicts && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 border-y border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span>
+                {t("detail.editor.autoMerged", {
+                  version: mergedNotice.version,
+                  fields: mergedNotice.fields
+                    .map((key) => draftFieldLabel(key, customFields.data))
+                    .join(", "),
+                })}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("common.action.close")}
+                onClick={() => setMergedNotice(undefined)}
+              >
+                <X />
+              </Button>
+            </div>
           )}
           <ErrorNotice error={validationError ?? create.error ?? update.error ?? storageError} />
           <div className="[&_[data-slot=field-label]]:sr-only">
@@ -484,6 +665,7 @@ export function TicketEditor({
               />
               {!fields.acceptanceCriteria && (
                 <Button
+                  type="button"
                   variant="ghost"
                   size="icon-xs"
                   className="absolute top-5 right-24 text-muted-foreground"
@@ -496,6 +678,7 @@ export function TicketEditor({
             </div>
           ) : (
             <Button
+              type="button"
               variant="ghost"
               size="sm"
               className="w-fit text-muted-foreground"
@@ -624,8 +807,14 @@ export function TicketEditor({
               : storageError
                 ? t("detail.editor.notSavedLocally")
                 : ""}
-          {dirty && !stale && (
-            <Button variant="ghost" size="xs" disabled={pending} onClick={discardDraft}>
+          {dirty && !hasConflicts && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={pending}
+              onClick={() => setDiscardMode("draft")}
+            >
               <RotateCcw />
               {t("detail.editor.discardDraft")}
             </Button>
@@ -643,7 +832,7 @@ export function TicketEditor({
               {t("detail.editor.createMore")}
             </label>
           )}
-          <DialogClose render={<Button disabled={pending} />}>
+          <DialogClose render={<Button type="button" disabled={pending} />}>
             {t("common.action.cancel")}
           </DialogClose>
           <Button type="submit" variant="default" disabled={blocked}>
@@ -664,6 +853,26 @@ export function TicketEditor({
           </Button>
         </div>
       </footer>
+      <Confirm
+        open={!!discardMode}
+        onOpenChange={(open) => {
+          if (!open) setDiscardMode(undefined);
+        }}
+        trigger={false}
+        danger
+        label={
+          discardMode === "reload"
+            ? t("detail.editor.discardAndReload")
+            : t("detail.editor.discardDraft")
+        }
+        description={
+          ticket ? t("detail.editor.discardConfirm") : t("detail.editor.discardNewConfirm")
+        }
+        onConfirm={async () => {
+          discardDraft();
+          setDiscardMode(undefined);
+        }}
+      />
     </form>
   );
   return <ProjectLabelProvider projectId={target}>{form}</ProjectLabelProvider>;

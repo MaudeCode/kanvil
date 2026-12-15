@@ -318,8 +318,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "product-ux.spec.ts",
-    17,
-    "Ticket writing, Inbox, mentions, notifications, composer, and preview interactions with real focus and keyboard.",
+    18,
+    "Ticket writing, Inbox, mentions, notifications, composer, concurrent draft conflict resolution, and preview interactions with real focus and keyboard.",
   ),
   spec(
     "project-lifecycle.spec.ts",

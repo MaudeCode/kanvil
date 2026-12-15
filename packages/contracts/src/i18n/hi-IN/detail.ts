@@ -98,6 +98,33 @@ export default {
     staleDescription:
       "आपका ड्राफ़्ट अब भी संस्करण {{version}} का उपयोग करता है; सहेजने के लिए मौजूदा संस्करण आवश्यक होगा।",
     discardAndReload: "ड्राफ़्ट हटाएं और फिर से लोड करें",
+    conflictRegion: "परस्पर विरोधी बदलाव",
+    conflictSummary_one:
+      "v{{from}} से v{{to}} पर अपडेट किया गया। सहेजने से पहले {{count, number}} विरोधी फ़ील्ड की समीक्षा करें।",
+    conflictSummary_other:
+      "v{{from}} से v{{to}} पर अपडेट किया गया। सहेजने से पहले {{count, number}} विरोधी फ़ील्ड की समीक्षा करें।",
+    conflictMissingBase_one:
+      "इस सहेजे गए ड्राफ़्ट में मूल आधार नहीं है। v{{version}} से भिन्न {{count, number}} फ़ील्ड की समीक्षा करें।",
+    conflictMissingBase_other:
+      "इस सहेजे गए ड्राफ़्ट में मूल आधार नहीं है। v{{version}} से भिन्न {{count, number}} फ़ील्ड की समीक्षा करें।",
+    conflictAutoMerged_one: "{{count, number}} अन्य फ़ील्ड स्वचालित रूप से मर्ज हो गया।",
+    conflictAutoMerged_other: "{{count, number}} अन्य फ़ील्ड स्वचालित रूप से मर्ज हो गए।",
+    autoMerged: "v{{version}} के अपडेट मर्ज किए गए ({{fields}})। आपके बदलाव सुरक्षित रखे गए।",
+    yourDraft: "आपका ड्राफ़्ट",
+    serverVersion: "वर्तमान (v{{version}})",
+    keepMine: "मेरा रखें",
+    useCurrent: "वर्तमान उपयोग करें",
+    applyChoices: "विकल्प लागू करें",
+    discardConfirm: "अपने असहेजे बदलाव हटाएं और वर्तमान टिकट फिर से लोड करें?",
+    discardNewConfirm: "अपना असहेजा ड्राफ़्ट हटाएं?",
+    scheduleField: "शेड्यूल",
+    scheduleConstraint: "आरंभ तिथि नियत तिथि पर या उससे पहले होनी चाहिए।",
+    requiredConstraint: "कम से कम एक मान आवश्यक है।",
+    limitConstraint: "संयुक्त आइटम सीमा से अधिक हैं।",
+    validationRequired: "{{field}} आवश्यक है।",
+    validationInvalidField: "{{field}} का मान अमान्य है।",
+    validationWorkflowState: "ऐसी वर्कफ़्लो स्थिति चुनें जो टिकट की स्थिति से मेल खाती हो।",
+    validationResolveConflicts: "सहेजने से पहले सभी विरोधी फ़ील्ड हल करें।",
     titlePlaceholder: "टिकट शीर्षक",
     descriptionPlaceholder: "संदर्भ, आवश्यकताएं या पुनरुत्पादन के चरण जोड़ें…",
     criteriaPlaceholder: "- [ ] किससे पता चलेगा कि यह पूरा हो गया है?",

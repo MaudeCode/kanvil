@@ -102,6 +102,39 @@ export default {
     staleDescription:
       "Votre brouillon utilise encore la version {{version}} ; l’enregistrement exigera la version actuelle.",
     discardAndReload: "Abandonner le brouillon et recharger",
+    conflictRegion: "Modifications en conflit",
+    conflictSummary_one:
+      "Mis à jour de v{{from}} vers v{{to}}. Vérifiez {{count, number}} champ en conflit avant d’enregistrer.",
+    conflictSummary_many:
+      "Mis à jour de v{{from}} vers v{{to}}. Vérifiez {{count, number}} champs en conflit avant d’enregistrer.",
+    conflictSummary_other:
+      "Mis à jour de v{{from}} vers v{{to}}. Vérifiez {{count, number}} champs en conflit avant d’enregistrer.",
+    conflictMissingBase_one:
+      "Ce brouillon enregistré n’a pas de base d’origine. Vérifiez {{count, number}} champ différent par rapport à v{{version}}.",
+    conflictMissingBase_many:
+      "Ce brouillon enregistré n’a pas de base d’origine. Vérifiez {{count, number}} champs différents par rapport à v{{version}}.",
+    conflictMissingBase_other:
+      "Ce brouillon enregistré n’a pas de base d’origine. Vérifiez {{count, number}} champs différents par rapport à v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} autre champ a été fusionné automatiquement.",
+    conflictAutoMerged_many: "{{count, number}} autres champs ont été fusionnés automatiquement.",
+    conflictAutoMerged_other: "{{count, number}} autres champs ont été fusionnés automatiquement.",
+    autoMerged:
+      "Mises à jour de v{{version}} fusionnées ({{fields}}). Vos modifications ont été conservées.",
+    yourDraft: "Votre brouillon",
+    serverVersion: "Actuel (v{{version}})",
+    keepMine: "Garder le mien",
+    useCurrent: "Utiliser l’actuel",
+    applyChoices: "Appliquer les choix",
+    discardConfirm: "Supprimer vos modifications non enregistrées et recharger le ticket actuel ?",
+    discardNewConfirm: "Supprimer votre brouillon non enregistré ?",
+    scheduleField: "Calendrier",
+    scheduleConstraint: "La date de début doit être antérieure ou égale à l’échéance.",
+    requiredConstraint: "Au moins une valeur est requise.",
+    limitConstraint: "Les éléments combinés dépassent la limite.",
+    validationRequired: "{{field}} est obligatoire.",
+    validationInvalidField: "{{field}} a une valeur invalide.",
+    validationWorkflowState: "Choisissez un état de workflow correspondant au statut du ticket.",
+    validationResolveConflicts: "Résolvez tous les champs en conflit avant d’enregistrer.",
     titlePlaceholder: "Titre du ticket",
     descriptionPlaceholder: "Ajoutez du contexte, des exigences ou une reproduction…",
     criteriaPlaceholder: "- [ ] Qu’est-ce qui montrera que c’est terminé ?",

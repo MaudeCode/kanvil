@@ -108,6 +108,33 @@ export default {
     staleDescription:
       "Your draft still uses version {{version}}; saving will require the current version.",
     discardAndReload: "Discard draft and reload",
+    conflictRegion: "Conflicting edits",
+    conflictSummary_one:
+      "Updated from v{{from}} to v{{to}}. Review {{count, number}} conflicting field before saving.",
+    conflictSummary_other:
+      "Updated from v{{from}} to v{{to}}. Review {{count, number}} conflicting fields before saving.",
+    conflictMissingBase_one:
+      "This saved draft has no original baseline. Review {{count, number}} differing field against v{{version}}.",
+    conflictMissingBase_other:
+      "This saved draft has no original baseline. Review {{count, number}} differing fields against v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} other field merged automatically.",
+    conflictAutoMerged_other: "{{count, number}} other fields merged automatically.",
+    autoMerged: "Merged updates from v{{version}} ({{fields}}). Your edits were kept.",
+    yourDraft: "Your draft",
+    serverVersion: "Current (v{{version}})",
+    keepMine: "Keep mine",
+    useCurrent: "Use current",
+    applyChoices: "Apply choices",
+    discardConfirm: "Remove your unsaved changes and reload the current ticket?",
+    discardNewConfirm: "Remove your unsaved draft?",
+    scheduleField: "Schedule",
+    scheduleConstraint: "Start date must be on or before the due date.",
+    requiredConstraint: "At least one value is required.",
+    limitConstraint: "Combined items exceed the limit.",
+    validationRequired: "{{field}} is required.",
+    validationInvalidField: "{{field}} has an invalid value.",
+    validationWorkflowState: "Choose a workflow state that matches the ticket status.",
+    validationResolveConflicts: "Resolve all conflicting fields before saving.",
     titlePlaceholder: "Ticket title",
     descriptionPlaceholder: "Add context, requirements, or a reproduction…",
     // A Markdown checklist item; keep the leading "- [ ] ".

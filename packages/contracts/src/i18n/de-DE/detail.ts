@@ -101,6 +101,35 @@ export default {
     staleDescription:
       "Ihr Entwurf verwendet noch Version {{version}}; zum Speichern ist die aktuelle Version erforderlich.",
     discardAndReload: "Entwurf verwerfen und neu laden",
+    conflictRegion: "Widersprüchliche Änderungen",
+    conflictSummary_one:
+      "Von v{{from}} auf v{{to}} aktualisiert. Prüfen Sie {{count, number}} widersprüchliches Feld vor dem Speichern.",
+    conflictSummary_other:
+      "Von v{{from}} auf v{{to}} aktualisiert. Prüfen Sie {{count, number}} widersprüchliche Felder vor dem Speichern.",
+    conflictMissingBase_one:
+      "Dieser gespeicherte Entwurf hat keine Ausgangsbasis. Prüfen Sie {{count, number}} abweichendes Feld gegenüber v{{version}}.",
+    conflictMissingBase_other:
+      "Dieser gespeicherte Entwurf hat keine Ausgangsbasis. Prüfen Sie {{count, number}} abweichende Felder gegenüber v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} weiteres Feld wurde automatisch zusammengeführt.",
+    conflictAutoMerged_other:
+      "{{count, number}} weitere Felder wurden automatisch zusammengeführt.",
+    autoMerged:
+      "Änderungen aus v{{version}} zusammengeführt ({{fields}}). Ihre Änderungen blieben erhalten.",
+    yourDraft: "Ihr Entwurf",
+    serverVersion: "Aktuell (v{{version}})",
+    keepMine: "Meinen behalten",
+    useCurrent: "Aktuellen verwenden",
+    applyChoices: "Auswahl anwenden",
+    discardConfirm: "Ungespeicherte Änderungen verwerfen und das aktuelle Ticket neu laden?",
+    discardNewConfirm: "Ungespeicherten Entwurf verwerfen?",
+    scheduleField: "Zeitplan",
+    scheduleConstraint: "Das Startdatum muss am oder vor dem Fälligkeitsdatum liegen.",
+    requiredConstraint: "Mindestens ein Wert ist erforderlich.",
+    limitConstraint: "Die kombinierten Einträge überschreiten das Limit.",
+    validationRequired: "{{field}} ist erforderlich.",
+    validationInvalidField: "{{field}} hat einen ungültigen Wert.",
+    validationWorkflowState: "Wählen Sie einen Workflow-Status, der zum Ticketstatus passt.",
+    validationResolveConflicts: "Lösen Sie vor dem Speichern alle widersprüchlichen Felder.",
     titlePlaceholder: "Tickettitel",
     descriptionPlaceholder: "Kontext, Anforderungen oder Schritte zur Reproduktion hinzufügen…",
     criteriaPlaceholder: "- [ ] Woran zeigt sich, dass dies abgeschlossen ist?",

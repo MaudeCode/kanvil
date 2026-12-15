@@ -1,19 +1,51 @@
-import type { ScrollView } from "react-native";
+import { View, type ScrollView } from "react-native";
 import { ProjectIcon } from "./project-icon.tsx";
 import { labelOptions } from "./ticket-values.tsx";
 import { TicketProperties } from "./ticket-properties.tsx";
 import { useEffect, useState, useRef, type ComponentRef } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useQuery } from "@tanstack/react-query";
-import { type Ticket, capabilitiesOf } from "@kanvil/contracts";
-import { t } from "@kanvil/contracts/i18n";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  capabilitiesOf,
+  difficulties,
+  difficultyLabels,
+  formatCustomFieldValue,
+  kinds,
+  kindLabels,
+  priorities,
+  priorityLabels,
+  stateLabels,
+  states,
+  type CustomField,
+  type Ticket,
+  type WorkflowState,
+} from "@kanvil/contracts";
+import { formatDate, t } from "@kanvil/contracts/i18n";
 import {
   createTicketDraft,
-  draftFields,
+  draftConflictKeysForChange,
+  draftConstraintMessage,
+  draftFieldLabel,
+  isDraftCustomFieldValue,
+  isDraftScheduleValue,
+  isDraftStatusValue,
+  mergeTicketDraft,
+  resolveTicketDraft,
   splitTags,
-  ticketDraftSchema,
-  parseCustomFieldDraft,
+  type DraftChoice,
+  type DraftConflict,
+  type DraftConflictKey,
+  type DraftResolutions,
+  type TicketDraft,
 } from "@kanvil/contracts/drafts";
+import {
+  discardNativeDraft,
+  draftStorageKey,
+  loadNativeDraft,
+  reconcileNativeDraft,
+  saveNativeDraft,
+  submitNativeDraft,
+} from "./editor-draft.ts";
 import {
   useConnection,
   useIdentity,
@@ -37,8 +69,84 @@ import {
   MarkdownField,
   TicketPicker,
   TicketTags,
+  usePalette,
 } from "./ui.tsx";
 import type { ScreenProps } from "./navigation.ts";
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function formatConflictValue(
+  conflict: DraftConflict,
+  value: unknown,
+  context: {
+    customFields?: readonly CustomField[] | undefined;
+    workflow?: readonly WorkflowState[] | undefined;
+    members?: readonly { userId: string; name: string }[] | undefined;
+  },
+): string {
+  if (conflict.customFieldId) {
+    const def = context.customFields?.find((field) => field.id === conflict.customFieldId);
+    if (def && isDraftCustomFieldValue(value))
+      return formatCustomFieldValue(def, value) || t("ticket.field.noValue");
+    if (!isDraftCustomFieldValue(value) || value === null) return t("ticket.field.noValue");
+    return Array.isArray(value) ? value.join(", ") : String(value);
+  }
+  switch (conflict.key) {
+    case "status": {
+      if (!isDraftStatusValue(value)) return t("common.state.none");
+      const matched = value.stateId
+        ? context.workflow?.find((state) => state.id === value.stateId)
+        : undefined;
+      if (matched) return matched.name;
+      const status = states.find((item) => item === value.status);
+      return status ? stateLabels[status] : value.status;
+    }
+    case "priority": {
+      const priority = priorities.find((item) => item === value);
+      return priority ? priorityLabels[priority] : t("common.state.none");
+    }
+    case "kind": {
+      const kind = kinds.find((item) => item === value);
+      return kind ? kindLabels[kind] : t("common.state.none");
+    }
+    case "difficulty": {
+      const difficulty = difficulties.find((item) => item === value);
+      return difficulty ? difficultyLabels[difficulty] : t("common.difficulty.none");
+    }
+    case "assigneeId": {
+      if (typeof value !== "string" || !value) return t("common.state.unassigned");
+      return context.members?.find((member) => member.userId === value)?.name ?? value;
+    }
+    case "parentId":
+      return typeof value === "string" && value ? value : t("ticket.picker.noParent");
+    case "epicId":
+      return typeof value === "string" && value ? value : t("ticket.property.noEpic");
+    case "labels":
+    case "scopes": {
+      const tags = isStringList(value) ? value : [];
+      return tags.length ? tags.join(", ") : t("common.state.none");
+    }
+    case "automationReady":
+      return value ? t("detail.editor.readyForAgents") : t("detail.editor.notReady");
+    case "archived":
+      return value ? t("detail.page.archived") : t("ticket.field.unchecked");
+    case "schedule": {
+      if (!isDraftScheduleValue(value)) return t("common.state.none");
+      const start = value.startAt ? formatDate(value.startAt) : t("common.state.none");
+      const due = value.dueAt ? formatDate(value.dueAt) : t("common.state.none");
+      return `${t("ticket.date.start")}: ${start} · ${t("ticket.date.due")}: ${due}`;
+    }
+    case "title":
+    case "description":
+    case "acceptanceCriteria":
+    case "holdReason":
+      return typeof value === "string" && value ? value : t("common.state.none");
+    default:
+      return t("common.state.none");
+  }
+}
 
 export function EditTicket({ route, navigation }: ScreenProps<"Edit">) {
   const { api } = useConnection(),
@@ -82,34 +190,49 @@ function Editor({
   onSaved: (ticket: Ticket) => void;
 }) {
   const { api, prefix } = useConnection(),
-    identity = useIdentity();
-  const key = `${prefix}:${identity.id}:draft:${ticket?.projectId ?? initialProjectId}:${ticket?.id ?? "new"}`;
+    identity = useIdentity(),
+    cache = useQueryClient(),
+    color = usePalette();
+  const key = draftStorageKey(
+    prefix,
+    identity.id,
+    ticket?.projectId ?? initialProjectId,
+    ticket?.id,
+  );
   const [initialTicket] = useState(ticket);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const [draft, setDraft] = useState(() => createTicketDraft(ticket)),
+  const [draft, setDraft] = useState<TicketDraft>(() => createTicketDraft(ticket)),
+    [storedDraft, setStoredDraft] = useState(false),
     [ready, setReady] = useState(false),
     [error, setError] = useState<unknown>(),
-    [discarding, setDiscarding] = useState(false);
+    [saving, setSaving] = useState(false),
+    [discardMode, setDiscardMode] = useState<"draft" | "reload">(),
+    [resolutions, setResolutions] = useState<DraftResolutions>({}),
+    [mergedNotice, setMergedNotice] = useState<{
+      version: number;
+      fields: DraftConflictKey[];
+    }>();
+  const prevConflicts = useRef<DraftConflict[]>([]);
   const [createMore, setCreateMore] = useState(false);
-  const [labels, setLabels] = useState(draft.fields.labels.join(", ")),
-    [scopesText, setScopesText] = useState(draft.fields.scopes.join(", "));
+  const [scopesText, setScopesText] = useState(draft.fields.scopes.join(", "));
   const create = useOperation("create_ticket"),
     update = useOperation("update_ticket");
   const projectId = ticket?.projectId ?? draft.projectId ?? initialProjectId;
   const projects = useAllProjects(),
     access = useProjectAccess(projectId);
   const customFields = useQuery(api.query("list_custom_fields", { projectId }));
+  const workflow = useQuery(api.query("list_workflow_states", { projectId }));
+  const members = useQuery(api.query("list_members", { projectId }));
   const catalog = useQuery(api.query("list_project_labels", { projectId }));
+
   useEffect(() => {
     let mounted = true;
-    void AsyncStorage.getItem(key)
-      .then((stored) => {
-        const parsed = stored ? ticketDraftSchema.safeParse(JSON.parse(stored)) : null;
-        const restored = parsed?.success ? parsed.data : createTicketDraft(initialTicket);
+    void loadNativeDraft(AsyncStorage, key, initialTicket)
+      .then((loaded) => {
         if (mounted) {
-          setDraft(restored);
-          setLabels(restored.fields.labels.join(", "));
-          setScopesText(restored.fields.scopes.join(", "));
+          setDraft(loaded.draft);
+          setStoredDraft(loaded.stored);
+          setScopesText(loaded.draft.fields.scopes.join(", "));
           setReady(true);
         }
       })
@@ -122,52 +245,171 @@ function Editor({
     return () => {
       mounted = false;
     };
-    // The draft belongs to this editor instance; incoming versions must not replace it.
+    // The draft belongs to this editor instance; incoming versions must not replace it directly.
   }, [key, initialTicket]);
-  function change(next: typeof draft) {
-    setDraft(next);
-    setError(undefined);
-    void AsyncStorage.setItem(key, JSON.stringify(next)).catch(setError);
-  }
-  const set = <K extends keyof typeof draft.fields>(field: K, value: (typeof draft.fields)[K]) =>
-    change({ ...draft, fields: { ...draft.fields, [field]: value } });
-  async function save() {
-    try {
-      const fields = draftFields({
-        ...draft.fields,
-        labels: splitTags(labels),
-        scopes: splitTags(scopesText),
-        customFields: Object.fromEntries(
-          Object.entries(draft.fields.customFields).map(([id, value]) => {
-            const field = customFields.data?.find((item) => item.id === id);
-            return [id, field ? parseCustomFieldDraft(field, value) : value];
-          }),
-        ),
+
+  const merge =
+    ready && ticket
+      ? mergeTicketDraft(draft, ticket, { customFields: customFields.data })
+      : undefined;
+  const resolved = merge ? resolveTicketDraft(merge, resolutions) : undefined;
+
+  useEffect(() => {
+    if (!ready || !ticket || !merge) return undefined;
+    let active = true;
+    void reconcileNativeDraft(AsyncStorage, key, {
+      draft,
+      stored: storedDraft,
+      ticket,
+      previousConflicts: prevConflicts.current,
+      resolutions,
+      customFields: customFields.data,
+    })
+      .then((result) => {
+        if (!active) return;
+        if (result.merge.conflicts.length > 0) {
+          prevConflicts.current = result.merge.conflicts;
+          if (JSON.stringify(result.resolutions) !== JSON.stringify(resolutions))
+            setResolutions(result.resolutions);
+          setMergedNotice(undefined);
+          return;
+        }
+        prevConflicts.current = [];
+        if (Object.keys(resolutions).length) setResolutions({});
+        if (!result.changed) return;
+        setDraft(result.draft);
+        setStoredDraft(result.stored);
+        setScopesText(result.draft.fields.scopes.join(", "));
+        if (result.mergedServerFields.length)
+          setMergedNotice({
+            version: result.merge.serverVersion,
+            fields: result.mergedServerFields,
+          });
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause);
       });
-      const result = ticket
-        ? await update.mutateAsync({
-            projectId,
-            ticketId: ticket.id,
-            expectedVersion: draft.version ?? ticket.version,
-            changes: fields,
-          })
-        : await create.mutateAsync({ projectId, ...fields });
-      await AsyncStorage.removeItem(key);
+    return () => {
+      active = false;
+    };
+  }, [ready, ticket, draft, storedDraft, merge, resolutions, customFields.data, key]);
+
+  function change(next: TicketDraft) {
+    setDraft(next);
+    setStoredDraft(true);
+    setError(undefined);
+    void saveNativeDraft(AsyncStorage, key, next).catch(setError);
+  }
+  function updateFields(changes: Partial<TicketDraft["fields"]>, customFieldId?: string) {
+    if (Object.keys(resolutions).length) {
+      const touched = draftConflictKeysForChange(changes, customFieldId);
+      if (touched.some((item) => resolutions[item] === "server")) {
+        const nextResolutions = { ...resolutions };
+        for (const item of touched)
+          if (nextResolutions[item] === "server") delete nextResolutions[item];
+        setResolutions(nextResolutions);
+      }
+    }
+    change({ ...draft, fields: { ...draft.fields, ...changes } });
+  }
+  const set = <K extends keyof TicketDraft["fields"]>(field: K, value: TicketDraft["fields"][K]) =>
+    updateFields({ [field]: value });
+
+  const chooseConflict = (conflictKey: DraftConflictKey, choice: DraftChoice) => {
+    setError(undefined);
+    setResolutions((current) => ({ ...current, [conflictKey]: choice }));
+  };
+  const applyChoices = () => {
+    if (!resolved || !resolved.ready) return;
+    change(resolved.draft);
+    setScopesText(resolved.draft.fields.scopes.join(", "));
+    setResolutions({});
+    setError(undefined);
+    update.reset();
+  };
+
+  async function confirmDiscard() {
+    try {
+      const fresh = await discardNativeDraft(AsyncStorage, key, ticket);
+      setDraft(fresh);
+      setStoredDraft(false);
+      setScopesText(fresh.fields.scopes.join(", "));
+      setResolutions({});
+      setMergedNotice(undefined);
+      setError(undefined);
+      update.reset();
+      create.reset();
+      setDiscardMode(undefined);
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function save() {
+    if (saving) return;
+    setError(undefined);
+    setSaving(true);
+    try {
+      const outcome = await submitNativeDraft({
+        storage: AsyncStorage,
+        key,
+        projectId,
+        draft: {
+          ...draft,
+          fields: {
+            ...draft.fields,
+            scopes: splitTags(scopesText),
+          },
+        },
+        resolutions,
+        ticket,
+        customFields: customFields.data,
+        workflowStates: workflow.data,
+        create: (input) => create.mutateAsync(input),
+        update: (input) => update.mutateAsync(input),
+        ...(ticket
+          ? {
+              refetchTicket: async () => {
+                const refreshed = await cache.fetchQuery({
+                  ...api.query("get_ticket", { projectId, ticketId: ticket.id }),
+                  staleTime: 0,
+                });
+                return refreshed.ticket;
+              },
+            }
+          : {}),
+      });
+      if (outcome.kind === "conflict") {
+        update.reset();
+        return;
+      }
+      setStoredDraft(false);
       if (!ticket && createMore) {
-        change({
+        const next: TicketDraft = {
           fields: { ...draft.fields, title: "", description: "", acceptanceCriteria: "" },
           projectId,
           uploads: [],
-        });
+        };
+        setDraft(next);
+        setScopesText(next.fields.scopes.join(", "));
         scroll.current?.scrollTo({ y: 0, animated: true });
-      } else onSaved(result);
+      } else onSaved(outcome.ticket);
     } catch (cause) {
       setError(cause);
+    } finally {
+      setSaving(false);
     }
   }
+
   if (!ready) return <Loading />;
-  const fields = draft.fields,
-    stale = !!ticket && ticket.version !== draft.version;
+  const fields = resolved ? resolved.fields : draft.fields,
+    hasConflicts = (merge?.conflicts.length ?? 0) > 0,
+    unresolvedConflicts = (resolved?.unresolved.length ?? 0) > 0,
+    dirty = ticket
+      ? storedDraft || hasConflicts || (merge?.autoMergedLocal.length ?? 0) > 0
+      : storedDraft;
   const propertySummary = [
     fields.parentId ? t("detail.field.parentTicket") : "",
     fields.startAt ? t("ticket.date.start") : "",
@@ -176,21 +418,141 @@ function Editor({
   ]
     .filter(Boolean)
     .join(" · ");
+
+  const conflictSummary = merge
+    ? merge.missingBase
+      ? t("detail.editor.conflictMissingBase", {
+          version: merge.serverVersion,
+          count: merge.conflicts.length,
+        })
+      : t("detail.editor.conflictSummary", {
+          from: draft.version ?? 1,
+          to: merge.serverVersion,
+          count: merge.conflicts.length,
+        })
+    : "";
+
   return (
     <Screen form scrollRef={scroll}>
-      {stale && (
-        <>
-          <Body>{t("native.editor.stale", { version: draft.version ?? "" })}</Body>
-          <Button
-            title={t("native.editor.discardDraft")}
-            onPress={() => {
-              const next = createTicketDraft(ticket);
-              change(next);
-              setLabels(next.fields.labels.join(", "));
-              setScopesText(next.fields.scopes.join(", "));
-            }}
-          />
-        </>
+      {ticket && merge && hasConflicts && (
+        <View
+          accessibilityLabel={t("detail.editor.conflictRegion")}
+          style={{
+            borderTopWidth: 1,
+            borderBottomWidth: 1,
+            borderColor: color.line,
+            paddingVertical: 12,
+            gap: 12,
+          }}
+        >
+          <View style={{ gap: 4 }}>
+            <Body strong>{t("detail.editor.staleTitle")}</Body>
+            <Body muted small>
+              {conflictSummary}
+              {merge.autoMergedServer.length
+                ? ` ${t("detail.editor.conflictAutoMerged", { count: merge.autoMergedServer.length })}`
+                : ""}
+            </Body>
+          </View>
+          {merge.conflicts.map((conflict) => {
+            const label = draftFieldLabel(conflict.key, customFields.data);
+            const choice = resolutions[conflict.key];
+            const constraint = draftConstraintMessage(conflict.constraint);
+            const formatContext = {
+              customFields: customFields.data,
+              workflow: workflow.data,
+              members: members.data,
+            };
+            const localText = formatConflictValue(conflict, conflict.local, formatContext);
+            const serverText = formatConflictValue(conflict, conflict.server, formatContext);
+            return (
+              <View
+                key={conflict.key}
+                accessibilityLabel={label}
+                style={{
+                  borderTopWidth: 1,
+                  borderTopColor: color.line,
+                  paddingTop: 10,
+                  gap: 8,
+                }}
+              >
+                <Body strong small>
+                  {label}
+                </Body>
+                {constraint ? (
+                  <Body muted small>
+                    {constraint}
+                  </Body>
+                ) : null}
+                <View
+                  style={{
+                    borderLeftWidth: 2,
+                    borderLeftColor: choice === "local" ? color.accent : color.line,
+                    paddingLeft: 10,
+                    gap: 4,
+                  }}
+                >
+                  <Body muted small>
+                    {t("detail.editor.yourDraft")}
+                  </Body>
+                  <Body small>{localText}</Body>
+                  <Button
+                    compact
+                    selected={choice === "local"}
+                    title={t("detail.editor.keepMine")}
+                    accessibilityLabel={`${label}: ${t("detail.editor.keepMine")}`}
+                    onPress={() => chooseConflict(conflict.key, "local")}
+                  />
+                </View>
+                <View
+                  style={{
+                    borderLeftWidth: 2,
+                    borderLeftColor: choice === "server" ? color.accent : color.line,
+                    paddingLeft: 10,
+                    gap: 4,
+                  }}
+                >
+                  <Body muted small>
+                    {t("detail.editor.serverVersion", { version: merge.serverVersion })}
+                  </Body>
+                  <Body small>{serverText}</Body>
+                  <Button
+                    compact
+                    selected={choice === "server"}
+                    title={t("detail.editor.useCurrent")}
+                    accessibilityLabel={`${label}: ${t("detail.editor.useCurrent")}`}
+                    onPress={() => chooseConflict(conflict.key, "server")}
+                  />
+                </View>
+              </View>
+            );
+          })}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            <Button
+              compact
+              disabled={!resolved?.ready || update.isPending}
+              title={t("detail.editor.applyChoices")}
+              onPress={applyChoices}
+            />
+            <Button
+              compact
+              danger
+              disabled={update.isPending}
+              title={t("detail.editor.discardAndReload")}
+              onPress={() => setDiscardMode("reload")}
+            />
+          </View>
+        </View>
+      )}
+      {mergedNotice && !hasConflicts && (
+        <Body muted small>
+          {t("detail.editor.autoMerged", {
+            version: mergedNotice.version,
+            fields: mergedNotice.fields
+              .map((item) => draftFieldLabel(item, customFields.data))
+              .join(", "),
+          })}
+        </Body>
       )}
       <ErrorNotice error={error ?? create.error ?? update.error} />
       <Field
@@ -207,7 +569,7 @@ function Editor({
         compact
         projectId={projectId}
         value={fields}
-        onChange={(changes) => change({ ...draft, fields: { ...draft.fields, ...changes } })}
+        onChange={(changes) => updateFields(changes)}
         disabled={!access.canWrite}
         leading={
           !ticket && (
@@ -239,7 +601,6 @@ function Editor({
                     customFields: {},
                   },
                 });
-                setLabels("");
               }}
             />
           )
@@ -249,29 +610,30 @@ function Editor({
           label={t("ticket.tags.labels")}
           compact
           value=""
-          selected={draft.fields.labels}
+          selected={fields.labels}
           summary={
-            draft.fields.labels.length ? (
-              <TicketTags projectId={projectId} tags={draft.fields.labels} />
+            fields.labels.length ? (
+              <TicketTags projectId={projectId} tags={fields.labels} />
             ) : undefined
           }
           options={labelOptions(catalog.data ?? [])}
           onChange={() => {}}
           onToggle={(label) => {
-            const next = draft.fields.labels.includes(label)
-              ? draft.fields.labels.filter((value) => value !== label)
-              : [...draft.fields.labels, label];
+            const next = fields.labels.includes(label)
+              ? fields.labels.filter((value) => value !== label)
+              : [...fields.labels, label];
             set("labels", next);
-            setLabels(next.join(", "));
           }}
         />
       </TicketProperties>
       <MarkdownField
         label={t("native.detail.description")}
         status={
-          <Body muted small>
-            {t("detail.editor.savedLocally")}
-          </Body>
+          storedDraft ? (
+            <Body muted small>
+              {t("detail.editor.savedLocally")}
+            </Body>
+          ) : undefined
         }
         value={fields.description}
         onChangeText={(value) => set("description", value)}
@@ -335,7 +697,12 @@ function Editor({
             key={field.id}
             field={field}
             value={fields.customFields[field.id]}
-            onChange={(value) => set("customFields", { ...fields.customFields, [field.id]: value })}
+            onChange={(value) => {
+              updateFields(
+                { customFields: { ...draft.fields.customFields, [field.id]: value } },
+                field.id,
+              );
+            }}
           />
         ))}
         <Check
@@ -350,21 +717,34 @@ function Editor({
           maxLength={2000}
         />
       </Section>
-      <Button title={t("detail.editor.discardDraft")} danger onPress={() => setDiscarding(true)} />
-      <Sheet
-        title={t("detail.editor.discardDraft")}
-        open={discarding}
-        onClose={() => setDiscarding(false)}
-      >
+      {dirty && !hasConflicts && (
         <Button
           title={t("detail.editor.discardDraft")}
           danger
+          onPress={() => setDiscardMode("draft")}
+        />
+      )}
+      <Sheet
+        title={
+          discardMode === "reload"
+            ? t("detail.editor.discardAndReload")
+            : t("detail.editor.discardDraft")
+        }
+        open={!!discardMode}
+        onClose={() => setDiscardMode(undefined)}
+      >
+        <Body muted>
+          {ticket ? t("detail.editor.discardConfirm") : t("detail.editor.discardNewConfirm")}
+        </Body>
+        <Button
+          title={
+            discardMode === "reload"
+              ? t("detail.editor.discardAndReload")
+              : t("detail.editor.discardDraft")
+          }
+          danger
           onPress={() => {
-            const next = createTicketDraft(ticket);
-            change(next);
-            setLabels(next.fields.labels.join(", "));
-            setScopesText(next.fields.scopes.join(", "));
-            setDiscarding(false);
+            void confirmDiscard();
           }}
         />
       </Sheet>
@@ -373,7 +753,12 @@ function Editor({
         title={t("native.editor.save")}
         primary
         disabled={
-          stale || create.isPending || update.isPending || !access.canWrite || !fields.title.trim()
+          unresolvedConflicts ||
+          saving ||
+          create.isPending ||
+          update.isPending ||
+          !access.canWrite ||
+          !fields.title.trim()
         }
         onPress={() => {
           void save();

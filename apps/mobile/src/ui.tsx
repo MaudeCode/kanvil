@@ -547,6 +547,7 @@ export function Button({
   onPress,
   disabled = false,
   primary = false,
+  selected = false,
   danger = false,
   accessibilityLabel,
   compact = false,
@@ -561,6 +562,7 @@ export function Button({
   onPress: () => void;
   disabled?: boolean;
   primary?: boolean;
+  selected?: boolean;
   danger?: boolean;
   accessibilityLabel?: string;
   compact?: boolean;
@@ -584,7 +586,7 @@ export function Button({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? title}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, ...(selected ? { selected: true } : {}) }}
       onPress={() => {
         if (dismissKeyboard) Keyboard.dismiss();
         onPress();
@@ -597,7 +599,9 @@ export function Button({
           ? { alignSelf: "stretch", minHeight: 50, borderRadius: 14, backgroundColor: color.accent }
           : plain
             ? { alignSelf: "flex-start", paddingHorizontal: 0 }
-            : { alignSelf: "flex-start", backgroundColor: color.background },
+            : selected
+              ? { alignSelf: "flex-start", backgroundColor: color.accent }
+              : { alignSelf: "flex-start", backgroundColor: color.background },
         compact && {
           minHeight: 34,
           minWidth: 34,
@@ -627,12 +631,12 @@ export function Button({
             style={{
               color: danger
                 ? color.danger
-                : primary
+                : primary || (selected && !plain)
                   ? color.accentForeground
                   : plain
                     ? color.accent
                     : color.foreground,
-              fontWeight: primary ? "600" : listed ? "400" : "500",
+              fontWeight: primary || selected ? "600" : listed ? "400" : "500",
               fontSize: primary || listed ? 17 : compact ? 14 : 15,
               flexShrink: 1,
             }}
@@ -1616,11 +1620,13 @@ export function Body({
   children,
   muted = false,
   small = false,
+  strong = false,
   accessibilityLabel,
 }: {
   children: ReactNode;
   muted?: boolean;
   small?: boolean;
+  strong?: boolean;
   accessibilityLabel?: string;
 }) {
   const color = usePalette();
@@ -1631,6 +1637,7 @@ export function Body({
         color: muted ? color.muted : color.foreground,
         lineHeight: small ? 18 : 24,
         fontSize: small ? 13 : 16,
+        ...(strong ? { fontWeight: "600" } : {}),
       }}
     >
       {children}

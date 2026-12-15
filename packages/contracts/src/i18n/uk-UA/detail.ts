@@ -100,6 +100,43 @@ export default {
     staleDescription:
       "Чернетка базується на версії {{version}}; для збереження знадобиться поточна версія.",
     discardAndReload: "Скасувати чернетку й перезавантажити",
+    conflictRegion: "Конфліктні зміни",
+    conflictSummary_one:
+      "Оновлено з v{{from}} до v{{to}}. Перед збереженням перевірте {{count, number}} конфліктне поле.",
+    conflictSummary_few:
+      "Оновлено з v{{from}} до v{{to}}. Перед збереженням перевірте {{count, number}} конфліктні поля.",
+    conflictSummary_many:
+      "Оновлено з v{{from}} до v{{to}}. Перед збереженням перевірте {{count, number}} конфліктних полів.",
+    conflictSummary_other:
+      "Оновлено з v{{from}} до v{{to}}. Перед збереженням перевірте {{count, number}} конфліктних полів.",
+    conflictMissingBase_one:
+      "Ця збережена чернетка не має початкової основи. Перевірте {{count, number}} відмінне поле порівняно з v{{version}}.",
+    conflictMissingBase_few:
+      "Ця збережена чернетка не має початкової основи. Перевірте {{count, number}} відмінні поля порівняно з v{{version}}.",
+    conflictMissingBase_many:
+      "Ця збережена чернетка не має початкової основи. Перевірте {{count, number}} відмінних полів порівняно з v{{version}}.",
+    conflictMissingBase_other:
+      "Ця збережена чернетка не має початкової основи. Перевірте {{count, number}} відмінних полів порівняно з v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} інше поле об’єднано автоматично.",
+    conflictAutoMerged_few: "{{count, number}} інші поля об’єднано автоматично.",
+    conflictAutoMerged_many: "{{count, number}} інших полів об’єднано автоматично.",
+    conflictAutoMerged_other: "{{count, number}} інших полів об’єднано автоматично.",
+    autoMerged: "Оновлення з v{{version}} об’єднано ({{fields}}). Ваші зміни збережено.",
+    yourDraft: "Ваша чернетка",
+    serverVersion: "Поточна (v{{version}})",
+    keepMine: "Залишити моє",
+    useCurrent: "Використати поточне",
+    applyChoices: "Застосувати вибір",
+    discardConfirm: "Видалити незбережені зміни й перезавантажити поточний тікет?",
+    discardNewConfirm: "Видалити незбережену чернетку?",
+    scheduleField: "Розклад",
+    scheduleConstraint: "Дата початку має бути не пізніше кінцевого терміну.",
+    requiredConstraint: "Потрібне щонайменше одне значення.",
+    limitConstraint: "Об’єднані елементи перевищують обмеження.",
+    validationRequired: "Поле «{{field}}» обов’язкове.",
+    validationInvalidField: "Поле «{{field}}» має неприпустиме значення.",
+    validationWorkflowState: "Виберіть стан процесу, що відповідає статусу тікета.",
+    validationResolveConflicts: "Розв’яжіть усі конфліктні поля перед збереженням.",
     titlePlaceholder: "Назва тікета",
     descriptionPlaceholder: "Додайте контекст, вимоги або кроки відтворення…",
     criteriaPlaceholder: "- [ ] Що покаже, що роботу завершено?",

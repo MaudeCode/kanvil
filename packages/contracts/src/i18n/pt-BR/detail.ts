@@ -100,6 +100,40 @@ export default {
     staleDescription:
       "O rascunho ainda usa a versão {{version}}; para salvar, será necessária a versão atual.",
     discardAndReload: "Descartar rascunho e recarregar",
+    conflictRegion: "Alterações conflitantes",
+    conflictSummary_one:
+      "Atualizado de v{{from}} para v{{to}}. Revise {{count, number}} campo conflitante antes de salvar.",
+    conflictSummary_many:
+      "Atualizado de v{{from}} para v{{to}}. Revise {{count, number}} campos conflitantes antes de salvar.",
+    conflictSummary_other:
+      "Atualizado de v{{from}} para v{{to}}. Revise {{count, number}} campos conflitantes antes de salvar.",
+    conflictMissingBase_one:
+      "Este rascunho salvo não tem base original. Revise {{count, number}} campo diferente em relação à v{{version}}.",
+    conflictMissingBase_many:
+      "Este rascunho salvo não tem base original. Revise {{count, number}} campos diferentes em relação à v{{version}}.",
+    conflictMissingBase_other:
+      "Este rascunho salvo não tem base original. Revise {{count, number}} campos diferentes em relação à v{{version}}.",
+    conflictAutoMerged_one: "{{count, number}} outro campo foi mesclado automaticamente.",
+    conflictAutoMerged_many: "{{count, number}} outros campos foram mesclados automaticamente.",
+    conflictAutoMerged_other: "{{count, number}} outros campos foram mesclados automaticamente.",
+    autoMerged:
+      "Atualizações da v{{version}} mescladas ({{fields}}). Suas alterações foram mantidas.",
+    yourDraft: "Seu rascunho",
+    serverVersion: "Atual (v{{version}})",
+    keepMine: "Manter o meu",
+    useCurrent: "Usar o atual",
+    applyChoices: "Aplicar escolhas",
+    discardConfirm: "Remover suas alterações não salvas e recarregar o ticket atual?",
+    discardNewConfirm: "Remover seu rascunho não salvo?",
+    scheduleField: "Cronograma",
+    scheduleConstraint: "A data de início deve ser anterior ou igual à data de entrega.",
+    requiredConstraint: "Pelo menos um valor é obrigatório.",
+    limitConstraint: "Os itens combinados excedem o limite.",
+    validationRequired: "{{field}} é obrigatório.",
+    validationInvalidField: "{{field}} tem um valor inválido.",
+    validationWorkflowState:
+      "Escolha um estado de fluxo de trabalho que corresponda ao status do ticket.",
+    validationResolveConflicts: "Resolva todos os campos conflitantes antes de salvar.",
     titlePlaceholder: "Título do ticket",
     descriptionPlaceholder: "Adicionar contexto, requisitos ou uma reprodução…",
     criteriaPlaceholder: "- [ ] O que mostrará que isto está concluído?",
