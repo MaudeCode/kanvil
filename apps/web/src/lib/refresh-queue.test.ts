@@ -385,7 +385,7 @@ it.each(["web", "native"])(
   async (platform) => {
     const cache = new QueryClient();
     const controller = new AbortController();
-    const invalidate = liveRefresh(cache, controller.signal);
+    const invalidate = liveRefresh(cache, controller.signal, "actor");
     const input = { projectId: ticket.projectId, ticketId: ticket.id, body: "Reply" };
     const comment = {
       ...input,
@@ -399,6 +399,7 @@ it.each(["web", "native"])(
       ...event,
       type: "comment.created",
       ticketId: ticket.id,
+      viewerId: comment.actorId,
       data: { key: ticket.key, commentId: comment.id },
     };
     const mutation = cachedAction(api, cache, "add_comment");
@@ -960,6 +961,12 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
   }
 });
 
+function nextTick() {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
 it("patches unreadCommentCount in place on mark_discussion_read without reloading lists or comments and preserves it on ticket edits", async () => {
   const cache = new QueryClient();
   const listKey = api.ticketRows("list_tickets", { projectId: ticket.projectId }).queryKey;
@@ -1061,6 +1068,124 @@ it("patches unreadCommentCount in place on mark_discussion_read without reloadin
     expect(listReads).toBe(0);
     expect(commentReads).toBe(0);
     expect(inboxReads).toBe(1);
+
+    // Local human add_comment and its SSE echo do not reload list rows.
+    const ownComment = {
+      id: "00000000-0000-4000-8000-000000000070",
+      projectId: ticket.projectId,
+      ticketId: ticket.id,
+      actorId: "viewer-1",
+      body: "Self reply",
+      createdAt: event.createdAt,
+      updatedAt: event.createdAt,
+      version: 1,
+    };
+    await refreshCache(
+      cache,
+      mutationChanges(
+        "add_comment",
+        { projectId: ticket.projectId, ticketId: ticket.id, body: ownComment.body },
+        ownComment,
+      ),
+    );
+    expect(listReads).toBe(0);
+
+    const controller = new AbortController();
+    const live = liveRefresh(cache, controller.signal, "viewer-1");
+    void live({
+      ...event,
+      id: "701",
+      ticketId: ticket.id,
+      actorId: "viewer-1",
+      type: "comment.created",
+      data: { commentId: "00000000-0000-4000-8000-000000000071" },
+    });
+    await nextTick();
+    expect(listReads).toBe(0);
+
+    // Another actor's comment, an agent comment (machine: true), or a deletion refreshes the list page containing the ticket.
+    const otherPageKey = api.ticketRows("list_tickets", {
+      projectId: ticket.projectId,
+      offset: 100,
+    }).queryKey;
+    const myWorkKey = api.ticketRows("list_my_work", {}).queryKey;
+    const epicTicketsKey = api.ticketRows("list_epic_tickets", {
+      workspaceId: "ws-1",
+      epicId: "epic-1",
+    }).queryKey;
+    let otherPageReads = 0,
+      myWorkReads = 0,
+      epicListReads = 0;
+    const extraStops = [
+      new QueryObserver(cache, {
+        queryKey: otherPageKey,
+        initialData: { items: [{ ...row, id: "other-ticket" }], total: 1 },
+        staleTime: Infinity,
+        queryFn: () => {
+          otherPageReads += 1;
+          return { items: [{ ...row, id: "other-ticket" }], total: 1 };
+        },
+      }).subscribe(() => {}),
+      new QueryObserver(cache, {
+        queryKey: myWorkKey,
+        initialData: { items: [row], total: 1 },
+        staleTime: Infinity,
+        queryFn: () => {
+          myWorkReads += 1;
+          return { items: [row], total: 1 };
+        },
+      }).subscribe(() => {}),
+      new QueryObserver(cache, {
+        queryKey: epicTicketsKey,
+        initialData: { items: [row], total: 1 },
+        staleTime: Infinity,
+        queryFn: () => {
+          epicListReads += 1;
+          return { items: [row], total: 1 };
+        },
+      }).subscribe(() => {}),
+    ];
+    try {
+      void live({
+        ...event,
+        id: "702",
+        ticketId: ticket.id,
+        actorId: "other-user",
+        type: "comment.created",
+        data: { commentId: "00000000-0000-4000-8000-000000000072" },
+      });
+      await nextTick();
+      expect(listReads).toBe(1);
+      expect(myWorkReads).toBe(1);
+      expect(epicListReads).toBe(1);
+      expect(otherPageReads).toBe(0);
+
+      void live({
+        ...event,
+        id: "703",
+        ticketId: ticket.id,
+        actorId: "viewer-1",
+        type: "comment.created",
+        data: { commentId: "00000000-0000-4000-8000-000000000073", machine: true },
+      });
+      await nextTick();
+      expect(listReads).toBe(2);
+
+      void live({
+        ...event,
+        id: "704",
+        ticketId: ticket.id,
+        actorId: "viewer-1",
+        type: "comment.deleted",
+        data: { commentId: "00000000-0000-4000-8000-000000000072" },
+      });
+      await nextTick();
+      expect(listReads).toBe(3);
+      expect(otherPageReads).toBe(0);
+    } finally {
+      controller.abort();
+      extraStops.forEach((unsubscribe) => unsubscribe());
+    }
   } finally {
     stops.forEach((unsubscribe) => unsubscribe());
     cache.clear();

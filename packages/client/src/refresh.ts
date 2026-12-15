@@ -16,7 +16,12 @@ import {
 import type { InfiniteData, Query, QueryClient } from "@tanstack/query-core";
 import type { ApiClient } from "./index.ts";
 
-type Change = Pick<ChangeEvent, "type" | "data" | "projectId" | "ticketId"> & { saved?: Ticket };
+type Change = Pick<ChangeEvent, "type" | "data" | "projectId" | "ticketId"> & {
+  actorId?: string | null | undefined;
+  saved?: Ticket | undefined;
+  viewerId?: string | undefined;
+  local?: boolean | undefined;
+};
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const collections = new Set(["list_tickets", "list_my_work", "list_epic_tickets"]);
@@ -340,9 +345,27 @@ export function affectedBy(event: Change) {
     if (event.type === "subscription.changed") return name === "get_ticket";
     if (event.type === "discussion.read") return name === "notifications";
     if (event.type.startsWith("comment.")) {
-      if (name === "list_my_work") return !!input.activity;
-      // Adding a comment also subscribes its author.
-      if (name === "get_ticket") return event.type === "comment.created";
+      const mayChangeUnread =
+        event.type === "comment.deleted" ||
+        (!event.local &&
+          (!event.viewerId || event.actorId !== event.viewerId || event.data.machine === true));
+      if (name === "list_my_work") {
+        if (input.activity) return true;
+        return (
+          mayChangeUnread &&
+          input.view === "list" &&
+          (!event.ticketId || containsTicket(data, event.ticketId))
+        );
+      }
+      if (name === "list_tickets" || name === "list_epic_tickets") {
+        return (
+          mayChangeUnread &&
+          input.view === "list" &&
+          (!event.ticketId || containsTicket(data, event.ticketId))
+        );
+      }
+      // Adding a comment also subscribes its author; remote edits/deletes can change unread counts.
+      if (name === "get_ticket") return event.type === "comment.created" || mayChangeUnread;
       return comments.has(name);
     }
     const families = settledBy[name];
@@ -723,6 +746,8 @@ export function mutationChanges(
         type: name === "add_comment" ? "comment.created" : "comment.updated",
         projectId: comment.projectId,
         ticketId: comment.ticketId,
+        actorId: comment.actorId,
+        local: true,
         data: { commentId: comment.id, version: comment.version },
       },
     ];
@@ -802,7 +827,14 @@ export function cachedAction<K extends Operation>(
   };
 }
 
-export function liveRefresh(cache: QueryClient, signal: AbortSignal) {
-  const queue = createRefreshQueue((events) => refreshCache(cache, events), signal);
+export function liveRefresh(cache: QueryClient, signal: AbortSignal, viewerId?: string) {
+  const queue = createRefreshQueue(
+    (events) =>
+      refreshCache(
+        cache,
+        events?.map((event) => (viewerId ? { ...event, viewerId } : event)),
+      ),
+    signal,
+  );
   return (event?: ChangeEvent) => (event ? queue.push(event) : queue.flush());
 }

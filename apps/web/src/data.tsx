@@ -94,6 +94,7 @@ export function useProject(projectId: string) {
 }
 export function useLive(projectId?: string) {
   const cache = useQueryClient();
+  const identity = useIdentity();
   const restoring = useIsRestoring();
   const [state, setState] = useState("connecting");
   useEffect(() => {
@@ -103,12 +104,12 @@ export function useLive(projectId?: string) {
       .watch({
         ...(projectId ? { projectId } : {}),
         signal: controller.signal,
-        invalidate: liveRefresh(cache, controller.signal),
+        invalidate: liveRefresh(cache, controller.signal, identity.id || undefined),
         onState: setState,
       })
       .catch(() => setState(t("shell.connection.signIn")));
     return () => controller.abort();
-  }, [cache, projectId, restoring]);
+  }, [cache, identity.id, projectId, restoring]);
   return state;
 }
 export function clearPrivateStorage(userId: string) {

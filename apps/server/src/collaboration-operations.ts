@@ -123,6 +123,7 @@ export async function addComment(ctx: Context, input: ParsedInput<"add_comment">
   await publish(ctx, "comment.created", ticket.id, {
     commentId: row.id,
     mentions: mentionedUserIds(row.body),
+    ...(ctx.actor.machine ? { machine: true } : {}),
   });
   return row;
 }
@@ -486,6 +487,7 @@ export const collaborationHandlers: Pick<
       commentId: row.id,
       version: row.version,
       mentions: mentionedUserIds(row.body).filter((id) => !before.has(id)),
+      ...(ctx.actor.machine ? { machine: true } : {}),
     });
     return row;
   },
