@@ -4941,6 +4941,20 @@ describe("ticket operations on PostgreSQL", () => {
     );
     expect(filtered.total).toBe(2);
     expect(filtered.items.map((item) => item.id)).toEqual([aUrgent.id, aLow.id]);
+    // Equivalent uppercase UUID representations match the same accessible project.
+    const upperFiltered = await domain.execute(
+      "list_my_work",
+      {
+        workspaceId: project.workspaceId,
+        projectId: accessibleA.id.toUpperCase(),
+        q: "triage",
+        sort: "priority",
+        order: "asc",
+      },
+      member,
+    );
+    expect(upperFiltered.total).toBe(2);
+    expect(upperFiltered.items.map((item) => item.id)).toEqual([aUrgent.id, aLow.id]);
 
     // Inaccessible private project, cross-workspace project, archived project, and unknown UUID
     // all return empty results without leaking existence.

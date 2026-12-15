@@ -159,10 +159,16 @@ export function IconButton({
 export function Input({
   label,
   labelHidden = false,
+  onClear,
   ...props
-}: ComponentProps<typeof TextInput> & { label: string; labelHidden?: boolean }) {
+}: ComponentProps<typeof TextInput> & {
+  label: string;
+  labelHidden?: boolean;
+  onClear?: () => void;
+}) {
   const id = useId(),
-    [visible, setVisible] = useState(false);
+    [visible, setVisible] = useState(false),
+    hasValue = typeof props.value === "string" && props.value.length > 0;
   return (
     <Field className={cn(fieldClass, labelHidden && "mb-0")}>
       <FieldLabel htmlFor={id} className={cn(labelHidden && "sr-only")}>
@@ -182,6 +188,30 @@ export function Input({
               {visible ? <EyeOff /> : <Eye />}
             </InputGroupButton>
           </InputGroupAddon>
+        </InputGroup>
+      ) : props.type === "search" ? (
+        <InputGroup>
+          <InputGroupAddon align="inline-start">
+            <Search aria-hidden="true" className="size-3.5" />
+          </InputGroupAddon>
+          <InputGroupInput
+            {...props}
+            id={id}
+            className={cn("[&::-webkit-search-cancel-button]:hidden", props.className)}
+          />
+          {onClear && hasValue && (
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton
+                size="icon-xs"
+                aria-label={t("shell.ui.clearValue", { label })}
+                title={t("shell.ui.clearValue", { label })}
+                disabled={props.disabled}
+                onClick={onClear}
+              >
+                <X />
+              </InputGroupButton>
+            </InputGroupAddon>
+          )}
         </InputGroup>
       ) : (
         <TextInput {...props} id={id} />

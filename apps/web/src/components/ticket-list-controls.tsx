@@ -1,7 +1,7 @@
 import type { createSearchDelay } from "@kanvil/client";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronsUpDown, Columns3, Search, SlidersHorizontal, X } from "lucide-react";
+import { ChevronsUpDown, Columns3, SlidersHorizontal, X } from "lucide-react";
 import {
   automationFilterLabels,
   eligibilityFilterLabels,
@@ -30,7 +30,16 @@ import {
 } from "@kanvil/contracts";
 import { labelTable, t, formatList } from "@kanvil/contracts/i18n";
 import { api, ActorName, useIdentity } from "../data.tsx";
-import { Button, Check, ErrorNotice, Select, SelectItem, fieldClass, IconButton } from "../ui.tsx";
+import {
+  Button,
+  Check,
+  ErrorNotice,
+  Input,
+  Select,
+  SelectItem,
+  fieldClass,
+  IconButton,
+} from "../ui.tsx";
 import {
   searchSchema,
   ticketColumnLabels,
@@ -88,7 +97,6 @@ export function TicketListControls({
   actions: ReactNode;
 }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const searchInputId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   // Keep a local draft so typing spaces mid-query is preserved while URL trimming stays canonical.
   const [queryDraft, setQueryDraft] = useState(search.q ?? "");
@@ -268,54 +276,32 @@ export function TicketListControls({
           >
             <PopoverTitle>{t("ticket.filter.filters")}</PopoverTitle>
             <div className="grid grid-cols-1">
-              <Field className={fieldClass}>
-                <FieldLabel htmlFor={searchInputId}>{t("ticket.filter.searchTickets")}</FieldLabel>
-                <div className="relative flex items-center">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
-                  />
-                  <input
-                    id={searchInputId}
-                    ref={searchInputRef}
-                    type="search"
-                    aria-label={t("ticket.filter.searchTickets")}
-                    placeholder={t("ticket.filter.searchTicketsPlaceholder")}
-                    value={queryDraft}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setQueryDraft(next);
-                      applyQuery(next);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        delay.flush();
-                      } else if (event.key === "Escape") {
-                        event.preventDefault();
-                        setFiltersOpen(false);
-                      }
-                    }}
-                    className="h-8 w-full rounded-md border border-input bg-transparent pr-8 pl-8 text-sm transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
-                  />
-                  {queryDraft && (
-                    <IconButton
-                      label={t("shell.ui.clearValue", {
-                        label: t("ticket.filter.searchTickets"),
-                      })}
-                      size="icon-xs"
-                      className="absolute right-1"
-                      onClick={() => {
-                        setQueryDraft("");
-                        applyQuery("");
-                        searchInputRef.current?.focus();
-                      }}
-                    >
-                      <X />
-                    </IconButton>
-                  )}
-                </div>
-              </Field>
+              <Input
+                ref={searchInputRef}
+                type="search"
+                label={t("ticket.filter.searchTickets")}
+                placeholder={t("ticket.filter.searchTicketsPlaceholder")}
+                value={queryDraft}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setQueryDraft(next);
+                  applyQuery(next);
+                }}
+                onClear={() => {
+                  setQueryDraft("");
+                  applyQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    delay.flush();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setFiltersOpen(false);
+                  }
+                }}
+              />
               {projectId ? (
                 <>
                   {(["status", "priority", "kind", "difficulty", "label"] as const).map((field) => (
