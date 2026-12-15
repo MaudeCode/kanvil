@@ -54,6 +54,8 @@ export default {
     count_other: "{{count, number}} tickets",
     scheduledCount_one: "{{count, number}} scheduled ticket",
     scheduledCount_other: "{{count, number}} scheduled tickets",
+    unreadComments_one: "{{count, number}} unread comment",
+    unreadComments_other: "{{count, number}} unread comments",
   },
   // Moving a ticket to another project.
   move: {

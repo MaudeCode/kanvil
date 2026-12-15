@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { Extension, type ChainedCommands, type Range } from "@tiptap/core";
 import { PluginKey } from "@tiptap/pm/state";
@@ -55,6 +55,8 @@ type Props = {
   footer: ReactNode;
   members?: Member[];
   onUpload?: InlineUpload;
+  focusRef?: RefObject<(() => void) | null>;
+  onFocusReady?: () => void;
   // Called when the text uses Markdown this editor cannot keep; the field returns to Write.
   onUnsupported: () => void;
 };
@@ -171,6 +173,8 @@ function VisualEditorBody({
   footer,
   members,
   onUpload,
+  focusRef,
+  onFocusReady,
   onUnsupported,
 }: Props) {
   // Distinct from the Write textarea's ID, which may still be mounted while the tabs switch.
@@ -245,6 +249,22 @@ function VisualEditorBody({
     if (!canEditVisually(value)) onUnsupported();
     else editor.commands.setContent(value, { contentType: "markdown", emitUpdate: false });
   }, [editor, value, onUnsupported]);
+  useEffect(() => {
+    if (!focusRef) return undefined;
+    focusRef.current = () => {
+      const end = editor.state.doc.content.size;
+      if (editor.state.doc.lastChild?.type.name === "blockquote") {
+        editor.chain().insertContentAt(end, { type: "paragraph" }).focus("end").run();
+      } else {
+        editor.commands.focus("end");
+      }
+      editor.view.dom.scrollIntoView({ block: "nearest" });
+    };
+    onFocusReady?.();
+    return () => {
+      focusRef.current = null;
+    };
+  }, [editor, focusRef, onFocusReady]);
   const state = useEditorState({
     editor,
     selector: ({ editor: current }) => ({

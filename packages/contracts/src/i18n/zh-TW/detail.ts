@@ -213,6 +213,7 @@ export default {
     delete: "刪除留言",
     deleteConfirm: "要永久刪除此留言嗎？",
     commentRemoved: "該留言已被刪除。",
+    quoteReply: "引用並回覆",
   },
   markdown: {
     format: {

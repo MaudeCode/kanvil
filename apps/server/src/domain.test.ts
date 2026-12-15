@@ -2620,7 +2620,11 @@ describe("ticket operations on PostgreSQL", () => {
     );
     const compact = await work({ q: "complete checklist", view: "list", activity: 50 });
     const { description: _body, acceptanceCriteria: _criteria, ...expected } = later;
-    expect(compact).toEqual({ items: [expected], total: 1, activity: all.activity });
+    expect(compact).toEqual({
+      items: [{ ...expected, unreadCommentCount: 0 }],
+      total: 1,
+      activity: all.activity,
+    });
     expect(all.activity.some((event) => event.projectId === hidden.id)).toBe(true);
     // Batches report the full total so clients can fetch every page.
     const batch = await work({ sort: "due", limit: 2, offset: 2 });
@@ -4431,5 +4435,366 @@ describe("ticket operations on PostgreSQL", () => {
       ["resource.updated", current.id, added.id],
       ["resource.removed", current.id, added.id],
     ]);
+  });
+
+  it("opens bounded comment windows around targets or latest unread, reports row unread counts, and isolates read state across actors", async () => {
+    const member = writer;
+    const viewer = outsider;
+    const discussionProject = await domain.execute(
+      "create_project",
+      { key: "DISC", name: "Discussion" },
+      owner,
+    );
+    const foreignProject = await domain.execute(
+      "create_project",
+      { key: "OTHER", name: "Other" },
+      owner,
+    );
+    await domain.execute(
+      "set_member",
+      { projectId: discussionProject.id, email: "writer@example.test", role: "writer" },
+      owner,
+    );
+    await domain.execute(
+      "set_member",
+      { projectId: discussionProject.id, email: "outsider@example.test", role: "reader" },
+      owner,
+    );
+    const discussionTicket = await domain.execute(
+      "create_ticket",
+      { projectId: discussionProject.id, title: "Long discussion", assigneeId: member.id },
+      owner,
+    );
+    const sibling = await domain.execute(
+      "create_ticket",
+      { projectId: discussionProject.id, title: "Quiet ticket", assigneeId: member.id },
+      owner,
+    );
+    const foreignTicket = await domain.execute(
+      "create_ticket",
+      { projectId: foreignProject.id, title: "Secret ticket" },
+      owner,
+    );
+    const foreignComment = await domain.execute(
+      "add_comment",
+      { projectId: foreignProject.id, ticketId: foreignTicket.id, body: "Private note" },
+      owner,
+    );
+
+    // Populate 160 comments by owner (member is subscribed via assignment; viewer is unsubscribed).
+    const posted: { id: string }[] = [];
+    for (let index = 0; index < 160; index += 1) {
+      posted.push(
+        await domain.execute(
+          "add_comment",
+          {
+            projectId: discussionProject.id,
+            ticketId: discussionTicket.id,
+            body: `Comment ${index + 1}`,
+          },
+          owner,
+        ),
+      );
+    }
+    const first = posted[0]!;
+    const early = posted[4]!;
+    const middle = posted[79]!;
+    const distant = posted[154]!;
+    const latest = posted[159]!;
+
+    // Row unread counts arrive in list_tickets, list_my_work, and get_ticket without per-ticket reads.
+    const ownerRows = await domain.execute(
+      "list_tickets",
+      { projectId: discussionProject.id, view: "list" as const },
+      owner,
+    );
+    const memberRows = await domain.execute(
+      "list_tickets",
+      { projectId: discussionProject.id, view: "list" as const },
+      member,
+    );
+    const viewerRows = await domain.execute(
+      "list_tickets",
+      { projectId: discussionProject.id, view: "list" as const },
+      viewer,
+    );
+    expect(ownerRows.items.find((row) => row.id === discussionTicket.id)?.unreadCommentCount).toBe(
+      0,
+    );
+    expect(memberRows.items.find((row) => row.id === discussionTicket.id)?.unreadCommentCount).toBe(
+      160,
+    );
+    expect(memberRows.items.find((row) => row.id === sibling.id)?.unreadCommentCount).toBe(0);
+    expect(viewerRows.items.find((row) => row.id === discussionTicket.id)?.unreadCommentCount).toBe(
+      160,
+    );
+    const myWork = await domain.execute("list_my_work", { view: "list" as const }, member);
+    expect(myWork.items.find((row) => row.id === discussionTicket.id)?.unreadCommentCount).toBe(
+      160,
+    );
+
+    // Bounded window around a distant target and stable previous/next navigation.
+    const aroundDistant = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        aroundCommentId: distant.id,
+        limit: 50,
+      },
+      member,
+    );
+    expect(aroundDistant.targetFound).toBe(true);
+    expect(aroundDistant.total).toBe(160);
+    expect(aroundDistant.items).toHaveLength(50);
+    expect(aroundDistant.offset).toBe(110);
+    expect(aroundDistant.hasPrevious).toBe(true);
+    expect(aroundDistant.hasNext).toBe(false);
+    expect(aroundDistant.items.some((item) => item.id === distant.id)).toBe(true);
+
+    const prevPage = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        beforeCommentId: aroundDistant.items[0]!.id,
+        limit: 50,
+      },
+      member,
+    );
+    expect(prevPage.offset).toBe(60);
+    expect(prevPage.items).toHaveLength(50);
+    expect(prevPage.hasPrevious).toBe(true);
+    expect(prevPage.hasNext).toBe(true);
+    expect(prevPage.items.at(-1)?.id).toBe(posted[109]?.id);
+
+    const nextPage = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        afterCommentId: prevPage.items.at(-1)!.id,
+        limit: 50,
+      },
+      member,
+    );
+    expect(nextPage.offset).toBe(110);
+    expect(nextPage.items.map((item) => item.id)).toEqual(
+      aroundDistant.items.map((item) => item.id),
+    );
+
+    // Explicit aroundCommentId wins over aroundUnread.
+    const explicitWins = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        aroundCommentId: early.id,
+        aroundUnread: true,
+        limit: 50,
+      },
+      member,
+    );
+    expect(explicitWins.targetFound).toBe(true);
+    expect(explicitWins.offset).toBe(0);
+    expect(explicitWins.items.some((item) => item.id === early.id)).toBe(true);
+
+    // Missing or inaccessible (foreign project) comment falls back cleanly with targetFound: false.
+    const foreignAttempt = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        aroundCommentId: foreignComment.id,
+        limit: 50,
+      },
+      member,
+    );
+    expect(foreignAttempt.targetFound).toBe(false);
+    expect(foreignAttempt.offset).toBe(0);
+    expect(foreignAttempt.items.some((item) => item.id === foreignComment.id)).toBe(false);
+
+    // Without explicit anchor, aroundUnread opens centered around the latest unread comment.
+    const openUnread = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        aroundUnread: true,
+        limit: 50,
+      },
+      viewer,
+    );
+    expect(openUnread.unreadCount).toBe(160);
+    expect(openUnread.unreadCommentId).toBe(latest.id);
+    expect(openUnread.items.some((item) => item.id === latest.id)).toBe(true);
+
+    // Viewer (read role) marks read through middle comment: reduces viewer's count only (actor isolation).
+    const viewerPartial = await domain.execute(
+      "mark_discussion_read",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        throughCommentId: middle.id,
+      },
+      viewer,
+    );
+    expect(viewerPartial.unreadCommentCount).toBe(80);
+    // Marking an earlier comment never regresses the read position backward.
+    const viewerEarlier = await domain.execute(
+      "mark_discussion_read",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        throughCommentId: first.id,
+      },
+      viewer,
+    );
+    expect(viewerEarlier.unreadCommentCount).toBe(80);
+    // Passing a foreign or deleted throughCommentId does not advance the read position to latest.
+    const viewerForeign = await domain.execute(
+      "mark_discussion_read",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        throughCommentId: foreignComment.id,
+      },
+      viewer,
+    );
+    expect(viewerForeign.unreadCommentCount).toBe(80);
+    // Member's unread count is untouched by viewer's read position.
+    expect(
+      (
+        await domain.execute(
+          "get_ticket",
+          { projectId: discussionProject.id, ticketId: discussionTicket.id },
+          member,
+        )
+      ).unreadCommentCount,
+    ).toBe(160);
+
+    // Member marks read through latest: advances read position AND reconciles Inbox comment notifications.
+    const memberAllRead = await domain.execute(
+      "mark_discussion_read",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        throughCommentId: latest.id,
+      },
+      member,
+    );
+    expect(memberAllRead.unreadCommentCount).toBe(0);
+    const memberCommentInboxAfterRead = (
+      await fixture.database.db.execute<{ read_at: Date | string | null }>(sql`
+        SELECT n.read_at
+        FROM notifications n
+        JOIN events e ON e.id = n.event_id
+        WHERE n.user_id = ${member.id}
+          AND e.ticket_id = ${discussionTicket.id}::uuid
+          AND e.type IN ('comment.created', 'comment.updated')
+      `)
+    ).rows;
+    expect(memberCommentInboxAfterRead).toHaveLength(160);
+    expect(memberCommentInboxAfterRead.every((row) => row.read_at !== null)).toBe(true);
+
+    // With 0 unread, aroundUnread retains ordinary navigation (offset 0).
+    const memberOrdinary = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        aroundUnread: true,
+        limit: 50,
+      },
+      member,
+    );
+    expect(memberOrdinary.unreadCount).toBe(0);
+    expect(memberOrdinary.unreadCommentId).toBeNull();
+    expect(memberOrdinary.offset).toBe(0);
+
+    // Marking one notified comment back to unread in Inbox makes it unread again and aroundUnread jumps to it.
+    const earlyNotification = (
+      await fixture.database.db.execute<{ id: string }>(sql`
+        SELECT n.id
+        FROM notifications n
+        JOIN events e ON e.id = n.event_id
+        WHERE n.user_id = ${member.id}
+          AND e.ticket_id = ${discussionTicket.id}::uuid
+          AND e.type = 'comment.created'
+          AND e.data->>'commentId' = ${middle.id}
+        LIMIT 1
+      `)
+    ).rows[0]!;
+    await fixture.database.db
+      .update(notifications)
+      .set({ readAt: null })
+      .where(eq(notifications.id, earlyNotification.id));
+
+    const afterInboxUnread = await domain.execute(
+      "list_comments",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        aroundUnread: true,
+        limit: 50,
+      },
+      member,
+    );
+    expect(afterInboxUnread.unreadCount).toBe(1);
+    expect(afterInboxUnread.unreadCommentId).toBe(middle.id);
+    expect(afterInboxUnread.items.some((item) => item.id === middle.id)).toBe(true);
+
+    // Marking that Inbox notification read again reconciles unreadCount back to 0 without opening the ticket.
+    await fixture.database.db
+      .update(notifications)
+      .set({ readAt: new Date() })
+      .where(eq(notifications.id, earlyNotification.id));
+    expect(
+      (
+        await domain.execute(
+          "get_ticket",
+          { projectId: discussionProject.id, ticketId: discussionTicket.id },
+          member,
+        )
+      ).unreadCommentCount,
+    ).toBe(0);
+
+    // Deleting an unread comment removes it from viewer's unread count.
+    const latestComment = await domain.execute(
+      "add_comment",
+      {
+        projectId: discussionProject.id,
+        ticketId: discussionTicket.id,
+        body: "Transient comment",
+      },
+      owner,
+    );
+    expect(
+      (
+        await domain.execute(
+          "get_ticket",
+          { projectId: discussionProject.id, ticketId: discussionTicket.id },
+          viewer,
+        )
+      ).unreadCommentCount,
+    ).toBe(81);
+    await domain.execute(
+      "delete_comment",
+      {
+        projectId: discussionProject.id,
+        commentId: latestComment.id,
+        expectedVersion: latestComment.version,
+      },
+      owner,
+    );
+    expect(
+      (
+        await domain.execute(
+          "get_ticket",
+          { projectId: discussionProject.id, ticketId: discussionTicket.id },
+          viewer,
+        )
+      ).unreadCommentCount,
+    ).toBe(80);
   });
 });

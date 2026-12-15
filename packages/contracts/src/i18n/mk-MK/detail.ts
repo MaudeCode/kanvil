@@ -224,6 +224,7 @@ export default {
     delete: "Избриши коментар",
     deleteConfirm: "Трајно да се избрише овој коментар?",
     commentRemoved: "Тој коментар е отстранет.",
+    quoteReply: "Цитирај и одговори",
   },
   markdown: {
     format: {

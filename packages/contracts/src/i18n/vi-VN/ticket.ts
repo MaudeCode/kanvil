@@ -46,6 +46,8 @@ export default {
     count_other: "{{count, number}} phiếu",
     scheduledCount_one: "{{count, number}} phiếu đã lên lịch",
     scheduledCount_other: "{{count, number}} phiếu đã lên lịch",
+    unreadComments_one: "{{count, number}} bình luận chưa đọc",
+    unreadComments_other: "{{count, number}} bình luận chưa đọc",
   },
   move: {
     destination: "Đích đến",

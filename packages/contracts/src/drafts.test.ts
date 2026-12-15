@@ -2,12 +2,15 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { applyLocale } from "./i18n/index.ts";
 import type { CustomField, Ticket, WorkflowState } from "./index.ts";
 import {
+  appendQuotedReply,
   claimedDraftUploads,
   createTicketDraft,
   mergeTicketDraft,
   parseCustomFieldDraft,
   pruneDraftUploads,
   pruneResolutions,
+  replyDraftKey,
+  resolveReplyAfterSubmit,
   resolveTicketDraft,
   ticketDraftChanges,
   ticketDraftSchema,
@@ -697,4 +700,44 @@ describe("three-way draft merge matrix", () => {
         "Wählen Sie einen Workflow-Status, der zum Ticketstatus passt.",
       );
   });
+});
+
+it("scopes reply draft keys by account, instance, and target, preserves concurrent edits, and quotes replies", () => {
+  const ticketA = replyDraftKey({
+    accountId: "user-1",
+    instance: "https://kanvil.example:8443",
+    kind: "ticket",
+    targetId: "ticket-1",
+  });
+  const epicA = replyDraftKey({
+    accountId: "user-1",
+    instance: "https://kanvil.example:8443",
+    kind: "epic",
+    targetId: "ticket-1",
+  });
+  const otherInstance = replyDraftKey({
+    accountId: "user-1",
+    instance: "https://other.example",
+    kind: "ticket",
+    targetId: "ticket-1",
+  });
+  const otherAccount = replyDraftKey({
+    accountId: "user-2",
+    instance: "https://kanvil.example:8443",
+    kind: "ticket",
+    targetId: "ticket-1",
+  });
+  expect(ticketA.startsWith("kanvil:user-1:")).toBe(true);
+  expect(new Set([ticketA, epicA, otherInstance, otherAccount]).size).toBe(4);
+
+  expect(resolveReplyAfterSubmit("Posted reply", "Posted reply")).toBe("");
+  expect(resolveReplyAfterSubmit("Posted reply\nFollow-up edit", "Posted reply")).toBe(
+    "Posted reply\nFollow-up edit",
+  );
+
+  expect(appendQuotedReply("", "Line one\n\nLine two")).toBe("> Line one\n>\n> Line two\n\n");
+  expect(appendQuotedReply("Existing draft", "Quoted note")).toBe(
+    "Existing draft\n\n> Quoted note\n\n",
+  );
+  expect(appendQuotedReply("Keep", "1234567890", 14).length).toBeLessThanOrEqual(14);
 });

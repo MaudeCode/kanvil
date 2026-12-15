@@ -4,11 +4,12 @@ import {
   relationChoices,
   parseRelationChoice,
 } from "@kanvil/contracts";
+import { appendQuotedReply, resolveReplyAfterSubmit } from "@kanvil/contracts/drafts";
 import { t, formatRelativeTime } from "@kanvil/contracts/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memberName, type Ticket, type Output } from "@kanvil/contracts";
 import { useConnection, useIdentity, useOperation, useProjectAccess } from "./data.tsx";
 import {
@@ -23,7 +24,6 @@ import {
   Row,
   TicketRow,
   styles,
-  Pager,
   MarkdownField,
   Menu,
   TicketGlyph,
@@ -208,19 +208,99 @@ export function Relations({
     </Section>
   );
 }
-export function Discussion({ ticket }: { ticket: Ticket }) {
+type MobileWindowMode =
+  | { kind: "around"; commentId: string }
+  | { kind: "unread" }
+  | { kind: "before"; commentId: string; offset: number }
+  | { kind: "after"; commentId: string; offset: number }
+  | { kind: "offset"; offset: number };
+
+export function Discussion({
+  ticket,
+  commentId,
+}: {
+  ticket: Ticket;
+  commentId?: string | undefined;
+}) {
   const { api, prefix } = useConnection(),
+    cache = useQueryClient(),
     identity = useIdentity(),
-    [offset, setOffset] = useState(0),
+    [windowMode, setWindowMode] = useState<MobileWindowMode>(() =>
+      commentId ? { kind: "around", commentId } : { kind: "unread" },
+    ),
+    [lastTarget, setLastTarget] = useState(`${ticket.id}:${commentId ?? ""}`),
     [body, setBody] = useState(""),
     [error, setError] = useState<unknown>(),
     [replying, setReplying] = useState(false);
+  const bodyRef = useRef(body);
+  useEffect(() => {
+    bodyRef.current = body;
+  }, [body]);
+  const targetKey = `${ticket.id}:${commentId ?? ""}`;
+  if (targetKey !== lastTarget) {
+    setLastTarget(targetKey);
+    setWindowMode(commentId ? { kind: "around", commentId } : { kind: "unread" });
+  }
   const access = useProjectAccess(ticket.projectId);
   const key = `${prefix}:${identity.id}:comment:${ticket.id}`;
-  const comments = useQuery(
-      api.query("list_comments", { projectId: ticket.projectId, ticketId: ticket.id, offset }),
-    ),
-    add = useOperation("add_comment");
+  const queryInput =
+    windowMode.kind === "around"
+      ? { projectId: ticket.projectId, ticketId: ticket.id, aroundCommentId: windowMode.commentId }
+      : windowMode.kind === "unread"
+        ? { projectId: ticket.projectId, ticketId: ticket.id, aroundUnread: true }
+        : windowMode.kind === "before"
+          ? {
+              projectId: ticket.projectId,
+              ticketId: ticket.id,
+              beforeCommentId: windowMode.commentId,
+              offset: windowMode.offset,
+            }
+          : windowMode.kind === "after"
+            ? {
+                projectId: ticket.projectId,
+                ticketId: ticket.id,
+                afterCommentId: windowMode.commentId,
+                offset: windowMode.offset,
+              }
+            : { projectId: ticket.projectId, ticketId: ticket.id, offset: windowMode.offset };
+  const baseQuery = api.query("list_comments", queryInput);
+  const comments = useQuery({
+      ...baseQuery,
+      queryFn: async (context) => {
+        const data = await baseQuery.queryFn(context);
+        if (windowMode.kind === "unread") {
+          cache.setQueryData(
+            api.query("list_comments", {
+              projectId: ticket.projectId,
+              ticketId: ticket.id,
+              offset: data.offset,
+            }).queryKey,
+            data,
+            { updatedAt: Date.now() },
+          );
+        }
+        return data;
+      },
+    }),
+    add = useOperation("add_comment"),
+    markRead = useOperation("mark_discussion_read");
+  const markedReadKey = useRef<string | null>(null);
+  if (windowMode.kind === "unread" && comments.data && !comments.isFetching)
+    setWindowMode({ kind: "offset", offset: comments.data.offset });
+  useEffect(() => {
+    if (!comments.data || comments.isFetching) return;
+    const lastVisible = comments.data.items.at(-1);
+    const unreadCount = comments.data.unreadCount ?? 0;
+    if (!lastVisible || !unreadCount) return;
+    const markKey = `${ticket.id}:${lastVisible.id}:${unreadCount}`;
+    if (markedReadKey.current === markKey) return;
+    markedReadKey.current = markKey;
+    markRead.mutate({
+      projectId: ticket.projectId,
+      ticketId: ticket.id,
+      throughCommentId: lastVisible.id,
+    });
+  }, [comments.data, comments.isFetching, markRead, ticket.id, ticket.projectId]);
   useEffect(() => {
     let active = true;
     void AsyncStorage.getItem(key)
@@ -232,6 +312,22 @@ export function Discussion({ ticket }: { ticket: Ticket }) {
       active = false;
     };
   }, [key]);
+  const updateBody = (next: string) => {
+    bodyRef.current = next;
+    setBody(next);
+    void (next.length ? AsyncStorage.setItem(key, next) : AsyncStorage.removeItem(key)).catch(
+      setError,
+    );
+  };
+  const items = comments.data?.items ?? [];
+  const currentOffset = comments.data?.offset ?? 0;
+  const hasPrevious = comments.data?.hasPrevious ?? currentOffset > 0;
+  const hasNext =
+    comments.data?.hasNext ?? currentOffset + items.length < (comments.data?.total ?? 0);
+  const missingTarget =
+    windowMode.kind === "around" &&
+    commentId === windowMode.commentId &&
+    comments.data?.targetFound === false;
   return (
     <Section
       title={t("native.discussion.title")}
@@ -254,16 +350,52 @@ export function Discussion({ ticket }: { ticket: Ticket }) {
           void comments.refetch();
         }}
       />
-      {comments.data?.items.map((comment) => (
-        <Comment key={comment.id} comment={comment} />
+      {missingTarget && (
+        <Body muted small>
+          {t("detail.discussion.commentRemoved")}
+        </Body>
+      )}
+      {items.map((comment) => (
+        <Comment
+          key={comment.id}
+          comment={comment}
+          canQuote={access.canWrite}
+          onQuote={(quotedBody) => {
+            updateBody(appendQuotedReply(bodyRef.current, quotedBody));
+            setReplying(true);
+          }}
+        />
       ))}
-      <Pager
-        offset={offset}
-        total={comments.data?.total}
-        limit={50}
-        noun={t("native.discussion.title")}
-        onChange={setOffset}
-      />
+      {(hasPrevious || hasNext) && (
+        <View style={styles.actions}>
+          <Button
+            title={t("detail.discussion.previous")}
+            disabled={!hasPrevious || comments.isFetching}
+            onPress={() => {
+              const first = items[0];
+              const fallback = Math.max(0, currentOffset - 50);
+              setWindowMode(
+                first
+                  ? { kind: "before", commentId: first.id, offset: fallback }
+                  : { kind: "offset", offset: fallback },
+              );
+            }}
+          />
+          <Button
+            title={t("detail.discussion.next")}
+            disabled={!hasNext || comments.isFetching}
+            onPress={() => {
+              const last = items.at(-1);
+              const fallback = currentOffset + items.length;
+              setWindowMode(
+                last
+                  ? { kind: "after", commentId: last.id, offset: fallback }
+                  : { kind: "offset", offset: fallback },
+              );
+            }}
+          />
+        </View>
+      )}
       {body.trim() && (
         <Body muted small>
           {t("detail.editor.savedLocally")}
@@ -278,10 +410,7 @@ export function Discussion({ ticket }: { ticket: Ticket }) {
           label={t("detail.discussion.comment")}
           autoFocus
           value={body}
-          onChangeText={(value) => {
-            setBody(value);
-            void AsyncStorage.setItem(key, value).catch(setError);
-          }}
+          onChangeText={updateBody}
           maxLength={50000}
         />
         <ErrorNotice error={error ?? comments.error ?? add.error} />
@@ -290,12 +419,16 @@ export function Discussion({ ticket }: { ticket: Ticket }) {
           primary
           disabled={!body.trim() || add.isPending}
           onPress={() => {
+            const submitted = bodyRef.current;
             void add
-              .mutateAsync({ projectId: ticket.projectId, ticketId: ticket.id, body })
-              .then(async () => {
-                setBody("");
-                await AsyncStorage.removeItem(key);
-                setReplying(false);
+              .mutateAsync({ projectId: ticket.projectId, ticketId: ticket.id, body: submitted })
+              .then(async (created) => {
+                const remaining = resolveReplyAfterSubmit(bodyRef.current, submitted);
+                bodyRef.current = remaining;
+                setBody(remaining);
+                if (!remaining) await AsyncStorage.removeItem(key);
+                setWindowMode({ kind: "around", commentId: created.id });
+                if (!remaining) setReplying(false);
               })
               .catch(setError);
           }}
@@ -304,7 +437,15 @@ export function Discussion({ ticket }: { ticket: Ticket }) {
     </Section>
   );
 }
-function Comment({ comment }: { comment: Output<"list_comments">["items"][number] }) {
+function Comment({
+  comment,
+  canQuote,
+  onQuote,
+}: {
+  comment: Output<"list_comments">["items"][number];
+  canQuote: boolean;
+  onQuote: (body: string) => void;
+}) {
   const color = usePalette();
   const identity = useIdentity(),
     { api } = useConnection(),
@@ -336,42 +477,55 @@ function Comment({ comment }: { comment: Output<"list_comments">["items"][number
             {formatRelativeTime(comment.createdAt)}
           </Body>
         </View>
-        {(comment.actorId === identity.id || identity.admin) && (
+        {(canQuote || comment.actorId === identity.id || identity.admin) && (
           <Menu
             title={t("ticket.selection.more")}
             items={[
-              {
-                type: "action",
-                label: t("native.discussion.edit"),
-                onPress: () => {
-                  setBody(comment.body);
-                  setEditingVersion(comment.version);
-                  setOpen(true);
-                },
-              },
-              {
-                type: "action",
-                label: t("native.discussion.delete"),
-                destructive: true,
-                onPress: () =>
-                  Alert.alert(
-                    t("native.discussion.deleteTitle"),
-                    t("native.discussion.deleteMessage"),
-                    [
-                      { text: t("common.action.cancel"), style: "cancel" },
-                      {
-                        text: t("common.action.delete"),
-                        style: "destructive",
-                        onPress: () =>
-                          remove.mutate({
-                            projectId: comment.projectId,
-                            commentId: comment.id,
-                            expectedVersion: comment.version,
-                          }),
+              ...(canQuote
+                ? [
+                    {
+                      type: "action" as const,
+                      label: t("detail.discussion.quoteReply"),
+                      onPress: () => onQuote(comment.body),
+                    },
+                  ]
+                : []),
+              ...(comment.actorId === identity.id || identity.admin
+                ? [
+                    {
+                      type: "action" as const,
+                      label: t("native.discussion.edit"),
+                      onPress: () => {
+                        setBody(comment.body);
+                        setEditingVersion(comment.version);
+                        setOpen(true);
                       },
-                    ],
-                  ),
-              },
+                    },
+                    {
+                      type: "action" as const,
+                      label: t("native.discussion.delete"),
+                      destructive: true,
+                      onPress: () =>
+                        Alert.alert(
+                          t("native.discussion.deleteTitle"),
+                          t("native.discussion.deleteMessage"),
+                          [
+                            { text: t("common.action.cancel"), style: "cancel" },
+                            {
+                              text: t("common.action.delete"),
+                              style: "destructive",
+                              onPress: () =>
+                                remove.mutate({
+                                  projectId: comment.projectId,
+                                  commentId: comment.id,
+                                  expectedVersion: comment.version,
+                                }),
+                            },
+                          ],
+                        ),
+                    },
+                  ]
+                : []),
             ]}
           >
             <Button

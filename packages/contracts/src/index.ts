@@ -973,6 +973,8 @@ export const ticketListRowSchema = ticketSchema
   .extend({
     // Authoritative server eligibility on project list rows (`list_tickets` with `view: "list"`).
     readiness: readinessSchema.optional(),
+    // Unread discussion count for the signed-in actor on `view: "list"` rows.
+    unreadCommentCount: count.optional(),
   });
 export type TicketListRow = z.output<typeof ticketListRowSchema>;
 // The compact row `view: "summary"` returns from ticket lists and searches: enough to triage a
@@ -1413,6 +1415,26 @@ const notificationCutoffSchema = z.string().regex(/^\d{1,19}$/);
 const booleanQueryParam = z
   .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
   .optional();
+export const commentWindow = {
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+  aroundCommentId: z.uuid().optional(),
+  beforeCommentId: z.uuid().optional(),
+  afterCommentId: z.uuid().optional(),
+};
+export const ticketCommentWindow = {
+  ...commentWindow,
+  aroundUnread: booleanQueryParam,
+};
+const commentPage = <T extends z.ZodType>(item: T) =>
+  page(item).extend({
+    offset: z.number().int().nonnegative().default(0),
+    hasPrevious: z.boolean().default(false),
+    hasNext: z.boolean().default(false),
+    targetFound: z.boolean().optional(),
+    unreadCommentId: z.uuid().nullable().optional(),
+    unreadCount: count.optional(),
+  });
 export const notificationQuerySchema = z
   .object({
     paged: booleanQueryParam,
@@ -2601,12 +2623,12 @@ export const operations = {
     'List an Epic\'s tickets across projects, oldest first, including projects in other workspaces when the Epic allows them. Only tickets of projects you can read appear; `restrictedCount` counts the rest without naming them. Use `view: "list"` for editable rows without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
   ),
   list_epic_comments: op(
-    z.object({ workspaceId: z.uuid(), epicId: z.uuid(), ...pagination }),
-    page(epicCommentSchema),
+    z.object({ workspaceId: z.uuid(), epicId: z.uuid(), ...commentWindow }),
+    commentPage(epicCommentSchema),
     "GET",
     "/workspaces/{workspaceId}/epics/{epicId}/comments",
     "read",
-    "Read an Epic's workspace discussion, oldest first.",
+    "Read an Epic's workspace discussion, oldest first, or as a bounded window around, before, or after a comment ID.",
   ),
   add_epic_comment: op(
     z
@@ -3296,6 +3318,7 @@ export const operations = {
       claim: claimSchema.nullable(),
       subscribed: z.boolean(),
       canReleaseClaim: z.boolean(),
+      unreadCommentCount: count.optional(),
     }),
     "GET",
     "/projects/{projectId}/tickets/{ticketId}",
@@ -3590,12 +3613,30 @@ export const operations = {
     "Remove a ticket relationship that names a ticket of this project.",
   ),
   list_comments: op(
-    ticketInput.extend(pagination),
-    page(commentSchema),
+    ticketInput.extend(ticketCommentWindow),
+    commentPage(commentSchema),
     "GET",
     "/projects/{projectId}/tickets/{ticketId}/comments",
     "read",
-    "Read ticket discussion.",
+    "Read ticket discussion as an ordinary page or a bounded window around a target ID, latest unread comment, or boundary comment.",
+  ),
+  mark_discussion_read: op(
+    ticketInput
+      .extend({
+        ...mutation,
+        throughCommentId: z.uuid().optional(),
+      })
+      .strict(),
+    z.object({
+      ok: z.literal(true),
+      unreadCommentCount: count,
+      lastReadAt: timestamp.nullable(),
+      lastReadCommentId: z.uuid().nullable(),
+    }),
+    "POST",
+    "/projects/{projectId}/tickets/{ticketId}/discussion/read",
+    "read",
+    "Advance the caller's discussion read position for a ticket and reconcile matching Inbox comment notifications.",
   ),
   add_comment: op(
     ticketInput.extend({ ...mutation, body: text.max(50_000) }).strict(),

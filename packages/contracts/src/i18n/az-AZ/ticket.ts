@@ -47,6 +47,8 @@ export default {
     count_other: "{{count, number}} tiket",
     scheduledCount_one: "{{count, number}} planlaşdırılmış tiket",
     scheduledCount_other: "{{count, number}} planlaşdırılmış tiket",
+    unreadComments_one: "{{count, number}} oxunmamış şərh",
+    unreadComments_other: "{{count, number}} oxunmamış şərh",
   },
   move: {
     destination: "Təyinat",

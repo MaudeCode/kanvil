@@ -44,6 +44,7 @@ export default {
     resizeColumn: "{{column}}列のサイズを変更",
     count_other: "{{count, number}}件のチケット",
     scheduledCount_other: "予定済みのチケット {{count, number}}件",
+    unreadComments_other: "{{count, number}}件の未読コメント",
   },
   move: {
     destination: "移動先",

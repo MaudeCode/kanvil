@@ -47,6 +47,8 @@ export default {
     count_other: "{{count, number}} δελτία",
     scheduledCount_one: "{{count, number}} προγραμματισμένο δελτίο",
     scheduledCount_other: "{{count, number}} προγραμματισμένα δελτία",
+    unreadComments_one: "{{count, number}} μη αναγνωσμένο σχόλιο",
+    unreadComments_other: "{{count, number}} μη αναγνωσμένα σχόλια",
   },
   move: {
     destination: "Προορισμός",

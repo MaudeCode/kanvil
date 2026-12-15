@@ -973,7 +973,8 @@ function projectLocal(name: Operation, input: ParsedInput<Operation>) {
     name === "update_ticket_labels" ||
     name === "add_comment" ||
     name === "update_comment" ||
-    name === "delete_comment"
+    name === "delete_comment" ||
+    name === "mark_discussion_read"
   );
 }
 
@@ -1050,6 +1051,7 @@ export function createDomain(
     "update_project_board",
     "delete_project_destination",
     "delete_repository_connection",
+    "mark_discussion_read",
   ]);
   // Operations that act for the person signed in, never for a credential. An import run writes as
   // the person who started it, long after the request.

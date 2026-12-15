@@ -213,6 +213,7 @@ export default {
     delete: "删除评论",
     deleteConfirm: "要永久删除此评论吗？",
     commentRemoved: "该评论已被删除。",
+    quoteReply: "引用并回复",
   },
   markdown: {
     format: {

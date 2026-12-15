@@ -46,6 +46,8 @@ export default {
     count_other: "{{count, number}} टिकट",
     scheduledCount_one: "{{count, number}} निर्धारित टिकट",
     scheduledCount_other: "{{count, number}} निर्धारित टिकट",
+    unreadComments_one: "{{count, number}} अपठित टिप्पणी",
+    unreadComments_other: "{{count, number}} अपठित टिप्पणियाँ",
   },
   move: {
     destination: "गंतव्य",

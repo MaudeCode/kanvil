@@ -234,6 +234,7 @@ export default {
     delete: "Видалити коментар",
     deleteConfirm: "Остаточно видалити цей коментар?",
     commentRemoved: "Цей коментар видалено.",
+    quoteReply: "Цитувати й відповісти",
   },
   markdown: {
     format: {

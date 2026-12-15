@@ -15,6 +15,7 @@ import {
   coalesceRefresh,
   createRefreshQueue,
   liveRefresh,
+  mutationChanges,
   nextClaimExpiry,
   refreshCache,
 } from "@kanvil/client/refresh";
@@ -955,6 +956,113 @@ it("refreshes list readiness on hold, status, dependency, difficulty-presence an
     ).toBe(Date.parse("2026-12-15T12:02:00.000Z"));
   } finally {
     stop.forEach((unsubscribe) => unsubscribe());
+    cache.clear();
+  }
+});
+
+it("patches unreadCommentCount in place on mark_discussion_read without reloading lists or comments and preserves it on ticket edits", async () => {
+  const cache = new QueryClient();
+  const listKey = api.ticketRows("list_tickets", { projectId: ticket.projectId }).queryKey;
+  const detailKey = api.query("get_ticket", {
+    projectId: ticket.projectId,
+    ticketId: ticket.id,
+  }).queryKey;
+  const commentsKey = api.query("list_comments", {
+    projectId: ticket.projectId,
+    ticketId: ticket.id,
+    offset: 0,
+  }).queryKey;
+  const inboxKey = api.notifications().queryKey;
+  const row = { ...ticketListRowSchema.parse(ticket), unreadCommentCount: 4 };
+  let listReads = 0,
+    commentReads = 0,
+    inboxReads = 0;
+  const stops = [
+    new QueryObserver(cache, {
+      queryKey: listKey,
+      initialData: { items: [row], total: 1 },
+      staleTime: Infinity,
+      queryFn: () => {
+        listReads += 1;
+        return { items: [row], total: 1 };
+      },
+    }).subscribe(() => {}),
+    new QueryObserver(cache, {
+      queryKey: detailKey,
+      initialData: {
+        ticket,
+        readiness: { ready: true, reasons: [] },
+        claim: null,
+        subscribed: true,
+        canReleaseClaim: false,
+        unreadCommentCount: 4,
+      },
+      staleTime: Infinity,
+      queryFn: () => ({
+        ticket,
+        readiness: { ready: true, reasons: [] },
+        claim: null,
+        subscribed: true,
+        canReleaseClaim: false,
+        unreadCommentCount: 4,
+      }),
+    }).subscribe(() => {}),
+    new QueryObserver(cache, {
+      queryKey: commentsKey,
+      initialData: { items: [], total: 4, offset: 0, hasPrevious: false, hasNext: false },
+      staleTime: Infinity,
+      queryFn: () => {
+        commentReads += 1;
+        return { items: [], total: 4, offset: 0, hasPrevious: false, hasNext: false };
+      },
+    }).subscribe(() => {}),
+    new QueryObserver(cache, {
+      queryKey: inboxKey,
+      initialData: [],
+      staleTime: Infinity,
+      queryFn: () => {
+        inboxReads += 1;
+        return [];
+      },
+    }).subscribe(() => {}),
+  ];
+  try {
+    // Title edit preserves unreadCommentCount on list rows without reloading default priority sort.
+    const edited = { ...ticket, title: "Renamed", version: ticket.version + 1 };
+    await refreshCache(
+      cache,
+      mutationChanges(
+        "update_ticket",
+        { projectId: ticket.projectId, ticketId: ticket.id, changes: { title: "Renamed" } },
+        edited,
+      ),
+    );
+    expect(
+      cache.getQueryData<{ items: (typeof row)[] }>(listKey)?.items[0]?.unreadCommentCount,
+    ).toBe(4);
+    expect(listReads).toBe(0);
+    inboxReads = 0;
+
+    // mark_discussion_read patches unreadCommentCount in place and refreshes notifications only.
+    await refreshCache(
+      cache,
+      mutationChanges(
+        "mark_discussion_read",
+        { projectId: ticket.projectId, ticketId: ticket.id },
+        { ok: true, unreadCommentCount: 1, lastReadAt: null, lastReadCommentId: null },
+      ),
+    );
+    expect(
+      cache.getQueryData<{ items: (typeof row)[] }>(listKey)?.items[0]?.unreadCommentCount,
+    ).toBe(1);
+    expect(cache.getQueryData<{ unreadCommentCount?: number }>(detailKey)?.unreadCommentCount).toBe(
+      1,
+    );
+    expect(listReads).toBe(0);
+    expect(commentReads).toBe(0);
+    expect(inboxReads).toBe(1);
+  } finally {
+    stops.forEach((unsubscribe) => unsubscribe());
     cache.clear();
   }
 });

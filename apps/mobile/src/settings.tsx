@@ -1,4 +1,5 @@
 import {
+  commentAnchorOf,
   formatEvent,
   formatTimestamp,
   groupInboxEntries,
@@ -291,6 +292,53 @@ export function Inbox() {
       ),
     [groups, expanded],
   );
+  const openWithUnread = (
+    targetProjectId: string,
+    targetTicketId: string,
+    anchor: string | undefined,
+    markRead: () => void,
+    hasUnread: boolean,
+  ) => {
+    const commentId = anchor?.startsWith("comment-") ? anchor.slice("comment-".length) : undefined;
+    if (hasUnread) {
+      const resolve = commentId
+        ? cache.fetchQuery({
+            ...api.query("list_comments", {
+              projectId: targetProjectId,
+              ticketId: targetTicketId,
+              aroundCommentId: commentId,
+            }),
+            staleTime: 0,
+          })
+        : cache
+            .fetchQuery({
+              ...api.query("list_comments", {
+                projectId: targetProjectId,
+                ticketId: targetTicketId,
+                aroundUnread: true,
+              }),
+              staleTime: 0,
+            })
+            .then((data) => {
+              cache.setQueryData(
+                api.query("list_comments", {
+                  projectId: targetProjectId,
+                  ticketId: targetTicketId,
+                  offset: data.offset,
+                }).queryKey,
+                data,
+                { updatedAt: Date.now() },
+              );
+              return data;
+            });
+      void resolve.catch(() => undefined).finally(markRead);
+    }
+    navigation.navigate("Ticket", {
+      projectId: targetProjectId,
+      ticketId: targetTicketId,
+      ...(commentId ? { commentId } : {}),
+    });
+  };
   return (
     <Screen
       scroll={false}
@@ -387,29 +435,39 @@ export function Inbox() {
               }}
               onPress={() => {
                 if (isGroup) {
-                  if (row.group.unreadIds.length)
-                    mutate({ kind: "batch", ids: row.group.unreadIds, read: true });
                   if (row.group.ticketId)
-                    navigation.navigate("Ticket", {
-                      projectId: row.group.projectId,
-                      ticketId: row.group.ticketId,
-                    });
-                  else
+                    openWithUnread(
+                      row.group.projectId,
+                      row.group.ticketId,
+                      commentAnchorOf(row.group.primary.event),
+                      () => mutate({ kind: "batch", ids: row.group.unreadIds, read: true }),
+                      row.group.unreadIds.length > 0,
+                    );
+                  else {
+                    if (row.group.unreadIds.length)
+                      mutate({ kind: "batch", ids: row.group.unreadIds, read: true });
                     setExpanded((current) => {
                       const next = new Set(current);
                       if (next.has(row.group.key)) next.delete(row.group.key);
                       else next.add(row.group.key);
                       return next;
                     });
+                  }
                   return;
                 }
-                if (!entry.readAt) mutate({ kind: "read", input: { ids: [entry.id], read: true } });
                 if (!row.group.deleted && entry.event.ticketId)
-                  navigation.navigate("Ticket", {
-                    projectId: entry.event.projectId,
-                    ticketId: entry.event.ticketId,
-                  });
-                else setFocused(entry.id);
+                  openWithUnread(
+                    entry.event.projectId,
+                    entry.event.ticketId,
+                    commentAnchorOf(entry.event),
+                    () => mutate({ kind: "read", input: { ids: [entry.id], read: true } }),
+                    !entry.readAt,
+                  );
+                else {
+                  if (!entry.readAt)
+                    mutate({ kind: "read", input: { ids: [entry.id], read: true } });
+                  setFocused(entry.id);
+                }
               }}
             />
           );

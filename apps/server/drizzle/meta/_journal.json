@@ -365,6 +365,13 @@
       "when": 1797354069139,
       "tag": "0051_inbox_query_index",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797358551622,
+      "tag": "0052_discussion_reads",
+      "breakpoints": true
     }
   ]
 }

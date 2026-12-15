@@ -224,6 +224,7 @@ export default {
     delete: "Yorumu sil",
     deleteConfirm: "Bu yorum kalıcı olarak silinsin mi?",
     commentRemoved: "Bu yorum kaldırıldı.",
+    quoteReply: "Alıntıla ve yanıtla",
   },
   markdown: {
     format: {

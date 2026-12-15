@@ -220,6 +220,7 @@ export default {
     delete: "टिप्पणी हटाएं",
     deleteConfirm: "यह टिप्पणी स्थायी रूप से हटाएं?",
     commentRemoved: "वह टिप्पणी हटा दी गई है।",
+    quoteReply: "उद्धृत करें और उत्तर दें",
   },
   markdown: {
     format: {

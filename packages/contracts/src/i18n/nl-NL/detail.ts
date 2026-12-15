@@ -224,6 +224,7 @@ export default {
     delete: "Opmerking verwijderen",
     deleteConfirm: "Deze opmerking permanent verwijderen?",
     commentRemoved: "Die opmerking is verwijderd.",
+    quoteReply: "Citeren en antwoorden",
   },
   markdown: {
     format: {

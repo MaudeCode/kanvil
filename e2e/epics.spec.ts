@@ -203,7 +203,9 @@ test("opens and edits a workspace Epic with discussion while member tickets use 
     .getByRole("textbox", { name: "Comment", exact: true })
     .fill("An Epic discussion note.");
   await page.getByRole("button", { name: "Comment", exact: true }).click();
-  await expect(page.getByText("An Epic discussion note.", { exact: true })).toBeVisible();
+  await expect(
+    page.locator("article").getByText("An Epic discussion note.", { exact: true }),
+  ).toBeVisible();
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Status", exact: true })).toContainText(
     "In progress",

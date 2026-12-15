@@ -115,3 +115,81 @@ test("workspace search finds tickets and comments and opens their context", asyn
   await page.goto(`/search?q=missing${token}`);
   await expect(page.getByText(`No results for “missing${token}”`, { exact: true })).toBeVisible();
 });
+
+test("jumps directly to distant linked comments in both directions without scanning pages", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "JUMPUI", name: "Discussion window" },
+    })
+  ).json();
+  const ticket = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: { title: "Long discussion thread" },
+    })
+  ).json();
+  const other = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: { title: "Other thread" },
+    })
+  ).json();
+  const foreignComment = await (
+    await page.request.post(`/api/v1/projects/${project.id}/tickets/${other.id}/comments`, {
+      data: { body: "Secret comment on another ticket" },
+    })
+  ).json();
+  const created: { id: string }[] = [];
+  for (let start = 0; start < 160; start += 20) {
+    const batch = await Promise.all(
+      Array.from({ length: 20 }, (_, offset) =>
+        page.request
+          .post(`/api/v1/projects/${project.id}/tickets/${ticket.id}/comments`, {
+            data: { body: `Thread note ${start + offset + 1}` },
+          })
+          .then((response) => response.json()),
+      ),
+    );
+    created.push(...batch);
+  }
+  const early = created[4]!;
+  const distant = created[154]!;
+  const commentReads: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "GET" &&
+      new URL(request.url()).pathname ===
+        `/api/v1/projects/${project.id}/tickets/${ticket.id}/comments`
+    )
+      commentReads.push(request.url());
+  });
+
+  await page.goto(`/projects/${project.id}/tickets/${ticket.id}#comment-${distant.id}`);
+  await expect(page.locator(`#comment-${distant.id}`)).toHaveAttribute("data-linked", "true");
+  expect(commentReads.length).toBeLessThanOrEqual(1);
+
+  // Previous and Next navigation step cleanly from the bounded window without duplicating boundaries.
+  const distantWindowIds = await page
+    .locator("article[id^=comment-]")
+    .evaluateAll((nodes) => nodes.map((node) => node.id));
+  await page.getByRole("button", { name: "Previous comments", exact: true }).click();
+  await expect(page.locator(`#comment-${created[85]!.id}`)).toBeVisible();
+  const previousWindowIds = await page
+    .locator("article[id^=comment-]")
+    .evaluateAll((nodes) => nodes.map((node) => node.id));
+  expect(previousWindowIds.some((id) => distantWindowIds.includes(id))).toBe(false);
+  await page.getByRole("button", { name: "Next comments", exact: true }).click();
+  await expect(page.locator(`#comment-${distant.id}`)).toBeVisible();
+
+  commentReads.length = 0;
+  await page.goto(`/projects/${project.id}/tickets/${ticket.id}#comment-${early.id}`);
+  await expect(page.locator(`#comment-${early.id}`)).toHaveAttribute("data-linked", "true");
+  expect(commentReads.length).toBeLessThanOrEqual(1);
+
+  commentReads.length = 0;
+  await page.goto(`/projects/${project.id}/tickets/${ticket.id}#comment-${foreignComment.id}`);
+  await expect(page.getByRole("status")).toHaveText("That comment was removed.");
+  await expect(page.getByText("Secret comment on another ticket")).toHaveCount(0);
+  expect(commentReads.length).toBeLessThanOrEqual(1);
+});

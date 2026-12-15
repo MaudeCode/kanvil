@@ -223,6 +223,7 @@ export default {
     delete: "Şərhi sil",
     deleteConfirm: "Bu şərh həmişəlik silinsin?",
     commentRemoved: "Həmin şərh silinib.",
+    quoteReply: "Sitat gətir və cavabla",
   },
   markdown: {
     format: {

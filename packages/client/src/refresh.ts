@@ -338,6 +338,7 @@ export function affectedBy(event: Change) {
     )
       return false;
     if (event.type === "subscription.changed") return name === "get_ticket";
+    if (event.type === "discussion.read") return name === "notifications";
     if (event.type.startsWith("comment.")) {
       if (name === "list_my_work") return !!input.activity;
       // Adding a comment also subscribes its author.
@@ -469,7 +470,73 @@ function firstDelivery(cache: QueryClient, change: Change) {
   return true;
 }
 
-type Page = { items: (TicketSummary & { readiness?: Readiness | undefined })[] };
+type Page = {
+  items: (TicketSummary & {
+    readiness?: Readiness | undefined;
+    unreadCommentCount?: number | undefined;
+  })[];
+};
+function applyUnreadCommentCount(
+  cache: QueryClient,
+  updates: Map<string, { projectId: string; unreadCommentCount: number }>,
+) {
+  for (const query of cache.getQueryCache().findAll({ queryKey: ["kanvil"] })) {
+    const [, , name, input] = query.queryKey;
+    const error = query.state.error;
+    if (error instanceof ApiError && error.status < 500) continue;
+    const invalidated = query.state.isInvalidated;
+    const options = { updatedAt: query.state.dataUpdatedAt };
+    if (name === "get_ticket") {
+      cache.setQueryData<Output<"get_ticket">>(
+        query.queryKey,
+        (detail) => {
+          const update =
+            detail && (updates.get(detail.ticket.id) ?? updates.get(detail.ticket.key));
+          if (
+            !detail ||
+            !update ||
+            update.projectId !== detail.ticket.projectId ||
+            detail.unreadCommentCount === update.unreadCommentCount
+          )
+            return undefined;
+          return { ...detail, unreadCommentCount: update.unreadCommentCount };
+        },
+        options,
+      );
+    } else if (typeof name === "string" && collections.has(name) && record(input)) {
+      if (input.view !== "list") continue;
+      const patch = (page: Page) => {
+        let changed = false;
+        const items = page.items.map((row) => {
+          const update = updates.get(row.id) ?? updates.get(row.key);
+          if (
+            !update ||
+            update.projectId !== row.projectId ||
+            row.unreadCommentCount === update.unreadCommentCount
+          )
+            return row;
+          changed = true;
+          return { ...row, unreadCommentCount: update.unreadCommentCount };
+        });
+        return changed ? { ...page, items } : page;
+      };
+      cache.setQueryData<Page | InfiniteData<Page>>(
+        query.queryKey,
+        (data) => {
+          if (!data) return undefined;
+          if ("pages" in data) {
+            const pages = data.pages.map(patch);
+            return pages.some((page, i) => page !== data.pages[i]) ? { ...data, pages } : undefined;
+          }
+          const next = patch(data);
+          return next === data ? undefined : next;
+        },
+        options,
+      );
+    }
+    if (invalidated) query.invalidate();
+  }
+}
 function applySaved(cache: QueryClient, saved: Map<string, Ticket>) {
   for (const query of cache.getQueryCache().findAll({ queryKey: ["kanvil"] })) {
     const [, , name, input] = query.queryKey;
@@ -504,9 +571,15 @@ function applySaved(cache: QueryClient, saved: Map<string, Ticket>) {
           if (input.view === "summary") return ticketSummarySchema.parse(ticket);
           if (input.view === "list") {
             const patched = ticketListRowSchema.parse(ticket);
-            return row.readiness !== undefined
-              ? { ...patched, readiness: patchReadiness(row.readiness, ticket) }
-              : patched;
+            return {
+              ...patched,
+              ...(row.readiness !== undefined
+                ? { readiness: patchReadiness(row.readiness, ticket) }
+                : {}),
+              ...(row.unreadCommentCount !== undefined
+                ? { unreadCommentCount: row.unreadCommentCount }
+                : {}),
+            };
           }
           return ticket;
         });
@@ -551,9 +624,13 @@ export function refreshCache(cache: QueryClient, changes?: Change[]) {
     return cache.invalidateQueries({ queryKey: ["kanvil"] });
   }
   const updates = new Map<string, Ticket>();
-  for (const { saved } of changes)
+  const unreadUpdates = new Map<string, { projectId: string; unreadCommentCount: number }>();
+  for (const { saved, type, projectId, ticketId, data } of changes) {
     if (saved && (updates.get(saved.id)?.version ?? 0) < saved.version)
       updates.set(saved.id, saved);
+    if (type === "discussion.read" && ticketId && typeof data.unreadCommentCount === "number")
+      unreadUpdates.set(ticketId, { projectId, unreadCommentCount: data.unreadCommentCount });
+  }
   const fresh = changes.filter((change) => firstDelivery(cache, change));
   const matches = fresh.map(affectedBy);
   // TanStack normally reuses a first fetch which has no data yet. Cancel an older read
@@ -567,6 +644,7 @@ export function refreshCache(cache: QueryClient, changes?: Change[]) {
   const predicate = (query: Query) => affected.has(query);
   if (affected.size) void cache.cancelQueries({ predicate, fetchStatus: "fetching" });
   if (updates.size) applySaved(cache, updates);
+  if (unreadUpdates.size) applyUnreadCommentCount(cache, unreadUpdates);
   return affected.size ? cache.invalidateQueries({ predicate }) : Promise.resolve();
 }
 
@@ -610,6 +688,21 @@ export function mutationChanges(
   result: unknown,
 ): Change[] | undefined {
   if (!record(input)) return undefined;
+  if (
+    name === "mark_discussion_read" &&
+    typeof input.projectId === "string" &&
+    typeof input.ticketId === "string" &&
+    record(result) &&
+    typeof result.unreadCommentCount === "number"
+  )
+    return [
+      {
+        type: "discussion.read",
+        projectId: input.projectId,
+        ticketId: input.ticketId,
+        data: { unreadCommentCount: result.unreadCommentCount },
+      },
+    ];
   if (
     name === "set_subscription" &&
     typeof input.projectId === "string" &&
