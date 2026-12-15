@@ -386,7 +386,7 @@ export function mergeTicketDraft(
     const localVal = local[key],
       serverVal = server[key];
     if (sameScalar(key, localVal, serverVal)) {
-      Reflect.set(merged, key, serverVal);
+      Reflect.set(merged, key, localVal);
       return;
     }
     if (!base) {
@@ -612,7 +612,9 @@ export function mergeTicketDraft(
       continue;
     }
     if (sameCustomValue(localVal, serverVal, definition)) {
-      if (serverVal !== null) merged.customFields[fieldId] = serverVal;
+      if (rawLocal !== undefined && rawLocal !== null && localVal !== null)
+        merged.customFields[fieldId] = rawLocal;
+      else if (serverVal !== null) merged.customFields[fieldId] = serverVal;
       continue;
     }
     if (!base) {
@@ -722,10 +724,11 @@ export function pruneResolutions(
 }
 
 // Revalidates a merged or edited draft before submission, enforcing linked schedule dates,
-// project workflow states, and custom field definitions.
+// project workflow states, and custom field definitions while matching server create/update rules.
 export function validateTicketDraft(
   fields: TicketDraftFields,
   options?: {
+    serverTicket?: Ticket | undefined;
     customFields?: readonly CustomField[] | undefined;
     workflowStates?: readonly WorkflowState[] | undefined;
   },
@@ -734,40 +737,61 @@ export function validateTicketDraft(
   const nextCustomFields: Record<string, CustomFieldValue | null> = {};
   if (options?.customFields) {
     const known = new Map(options.customFields.map((field) => [field.id, field]));
+    const serverCustomFields = options.serverTicket?.customFields;
     for (const [id, raw] of Object.entries(fields.customFields)) {
       const definition = known.get(id);
       if (!definition) continue;
       try {
         const parsed = parseCustomFieldDraft(definition, raw ?? null);
-        if (parsed !== null) nextCustomFields[id] = parsed;
-        else if (definition.required)
-          issues.push({
-            field: `customField:${id}`,
-            code: "required",
-            message: `${definition.name} is required`,
-          });
-      } catch (error) {
+        if (parsed !== null) {
+          nextCustomFields[id] = parsed;
+        } else if (definition.required) {
+          const hadServerValue =
+            serverCustomFields !== undefined &&
+            normalizeCustomValue(serverCustomFields[id], definition) !== null;
+          if (!options.serverTicket || hadServerValue)
+            issues.push({
+              field: `customField:${id}`,
+              code: "required",
+              message: t("detail.editor.validationRequired", { field: definition.name }),
+            });
+        }
+      } catch {
         issues.push({
           field: `customField:${id}`,
           code: "invalid",
-          message:
-            error instanceof z.ZodError
-              ? `${definition.name}: ${error.issues[0]?.message ?? "Invalid value"}`
-              : `${definition.name}: Invalid value`,
+          message: t("detail.editor.validationInvalidField", { field: definition.name }),
         });
       }
     }
     for (const definition of options.customFields) {
-      if (definition.required && !Object.hasOwn(nextCustomFields, definition.id)) {
-        const alreadyReported = issues.some(
-          (issue) => issue.field === `customField:${definition.id}`,
-        );
-        if (!alreadyReported)
+      if (!definition.required || Object.hasOwn(nextCustomFields, definition.id)) continue;
+      const alreadyReported = issues.some(
+        (issue) => issue.field === `customField:${definition.id}`,
+      );
+      if (alreadyReported) continue;
+      if (options.serverTicket) {
+        // Existing tickets may omit a field made required later, but clearing a populated value is invalid.
+        const hadServerValue =
+          normalizeCustomValue(options.serverTicket.customFields[definition.id], definition) !==
+          null;
+        if (hadServerValue)
           issues.push({
             field: `customField:${definition.id}`,
             code: "required",
-            message: `${definition.name} is required`,
+            message: t("detail.editor.validationRequired", { field: definition.name }),
           });
+      } else if (
+        Object.hasOwn(fields.customFields, definition.id) ||
+        definition.defaultValue === null
+      ) {
+        // New tickets receive the field's default when omitted; require an explicit value only
+        // when the author cleared it or the definition has no default.
+        issues.push({
+          field: `customField:${definition.id}`,
+          code: "required",
+          message: t("detail.editor.validationRequired", { field: definition.name }),
+        });
       }
     }
   } else {
@@ -779,18 +803,45 @@ export function validateTicketDraft(
     .extend({ stateId: ticketFields.shape.stateId.nullable() })
     .safeParse({ ...fields, customFields: nextCustomFields });
   if (!parsed.success) {
-    for (const issue of parsed.error.issues)
+    for (const issue of parsed.error.issues) {
+      const key = String(issue.path[0] ?? "fields");
+      const label =
+        key === "title"
+          ? t("detail.field.title")
+          : key === "description"
+            ? t("detail.field.description")
+            : key === "acceptanceCriteria"
+              ? t("detail.field.acceptanceCriteria")
+              : key === "labels"
+                ? t("detail.field.labels")
+                : key === "scopes"
+                  ? t("detail.field.scopes")
+                  : key === "holdReason"
+                    ? t("detail.field.holdReason")
+                    : key === "startAt"
+                      ? t("ticket.date.start")
+                      : key === "dueAt"
+                        ? t("ticket.date.due")
+                        : key === "parentId"
+                          ? t("detail.field.parentTicket")
+                          : key === "epicId"
+                            ? t("ticket.property.epic")
+                            : t("common.error.input");
       issues.push({
-        field: String(issue.path[0] ?? "fields"),
-        code: "invalid",
-        message: issue.message,
+        field: key,
+        code: key === "title" && !fields.title.trim() ? "required" : "invalid",
+        message:
+          key === "title" && !fields.title.trim()
+            ? t("detail.editor.validationRequired", { field: label })
+            : t("detail.editor.validationInvalidField", { field: label }),
       });
+    }
   } else {
     if (!isValidSchedule(parsed.data.startAt, parsed.data.dueAt)) {
       issues.push({
         field: "schedule",
         code: "schedule",
-        message: "Start date must be on or before the due date",
+        message: t("detail.editor.scheduleConstraint"),
       });
     }
     if (options?.workflowStates?.length && parsed.data.stateId) {
@@ -799,7 +850,7 @@ export function validateTicketDraft(
         issues.push({
           field: "status",
           code: "workflow_state",
-          message: "Choose a workflow state that matches the ticket status",
+          message: t("detail.editor.validationWorkflowState"),
         });
       }
     }

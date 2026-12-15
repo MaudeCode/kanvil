@@ -130,6 +130,11 @@ export default {
     scheduleConstraint: "La data di inizio deve essere precedente o uguale alla scadenza.",
     requiredConstraint: "È richiesto almeno un valore.",
     limitConstraint: "Gli elementi combinati superano il limite.",
+    validationRequired: "{{field}} è obbligatorio.",
+    validationInvalidField: "{{field}} ha un valore non valido.",
+    validationWorkflowState:
+      "Scegli uno stato del flusso di lavoro che corrisponda allo stato del ticket.",
+    validationResolveConflicts: "Risolvi tutti i campi in conflitto prima di salvare.",
     titlePlaceholder: "Titolo del ticket",
     descriptionPlaceholder: "Aggiungi contesto, requisiti o passaggi per riprodurre…",
     criteriaPlaceholder: "- [ ] Cosa dimostrerà che è completato?",

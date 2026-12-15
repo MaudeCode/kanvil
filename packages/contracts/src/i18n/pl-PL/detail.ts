@@ -142,6 +142,10 @@ export default {
     scheduleConstraint: "Data rozpoczęcia musi być nie późniejsza niż termin.",
     requiredConstraint: "Wymagana jest co najmniej jedna wartość.",
     limitConstraint: "Połączone elementy przekraczają limit.",
+    validationRequired: "Pole {{field}} jest wymagane.",
+    validationInvalidField: "Pole {{field}} ma nieprawidłową wartość.",
+    validationWorkflowState: "Wybierz stan przepływu pracy pasujący do statusu zadania.",
+    validationResolveConflicts: "Rozwiąż wszystkie konfliktujące pola przed zapisaniem.",
     titlePlaceholder: "Tytuł zadania",
     descriptionPlaceholder: "Dodaj kontekst, wymagania lub kroki odtworzenia…",
     // A Markdown checklist item; keep the leading "- [ ] ".

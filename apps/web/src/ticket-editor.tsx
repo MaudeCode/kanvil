@@ -338,6 +338,7 @@ export function TicketEditor({
     // The ref also stops a second ⌘↵ that lands before the pending state renders.
     if (blocked || submitting.current) return;
     const validated = validateTicketDraft(fields, {
+      serverTicket: ticket,
       customFields: customFields.data,
       workflowStates: workflow.data,
     });

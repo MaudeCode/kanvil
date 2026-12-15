@@ -1,4 +1,5 @@
 import { ApiError, type CustomField, type Ticket, type WorkflowState } from "@kanvil/contracts";
+import { t } from "@kanvil/contracts/i18n";
 import {
   createTicketDraft,
   mergeTicketDraft,
@@ -173,12 +174,16 @@ export async function submitNativeDraft(params: {
   const merge = ticket ? mergeTicketDraft(draft, ticket, { customFields }) : undefined;
   const resolved = merge ? resolveTicketDraft(merge, resolutions) : undefined;
   if (resolved && !resolved.ready) {
-    throw new Error("Resolve all conflicting fields before saving.");
+    throw new Error(t("detail.editor.validationResolveConflicts"));
   }
   const fields = resolved ? resolved.fields : draft.fields;
-  const validated = validateTicketDraft(fields, { customFields, workflowStates });
+  const validated = validateTicketDraft(fields, {
+    serverTicket: ticket,
+    customFields,
+    workflowStates,
+  });
   if (!validated.ok) {
-    throw new Error(validated.issues[0]?.message ?? "Invalid ticket fields");
+    throw new Error(validated.issues[0]?.message ?? t("common.error.fallback"));
   }
 
   if (ticket) {

@@ -124,6 +124,11 @@ export default {
     scheduleConstraint: "Датумот на почеток мора да биде на или пред крајниот рок.",
     requiredConstraint: "Потребна е барем една вредност.",
     limitConstraint: "Комбинираните ставки го надминуваат ограничувањето.",
+    validationRequired: "{{field}} е задолжително.",
+    validationInvalidField: "{{field}} има невалидна вредност.",
+    validationWorkflowState:
+      "Изберете состојба на работниот тек што одговара на статусот на тикетот.",
+    validationResolveConflicts: "Решете ги сите конфликтни полиња пред зачувување.",
     titlePlaceholder: "Наслов на тикетот",
     descriptionPlaceholder: "Додајте контекст, барања или чекори за репродукција…",
     criteriaPlaceholder: "- [ ] Што ќе покаже дека ова е завршено?",

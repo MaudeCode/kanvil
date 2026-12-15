@@ -23,6 +23,7 @@ import { t } from "@kanvil/contracts/i18n";
 import { api } from "../data.tsx";
 import { Button } from "../ui.tsx";
 import { dayFormat } from "./date-picker.tsx";
+import { TicketLink } from "./ticket-link.tsx";
 import { PropertyValue, statusValue } from "./ticket-property.tsx";
 import { TicketTags } from "./ticket-tags.tsx";
 import { cn } from "@/lib/utils";
@@ -44,13 +45,18 @@ function ParentTicketLabel({
   });
   if (!ticketId)
     return <span className="text-muted-foreground">{t("ticket.picker.noParent")}</span>;
-  if (parent.data)
-    return (
-      <span className="wrap-anywhere">
-        {parent.data.ticket.key} · {parent.data.ticket.title}
-      </span>
-    );
-  return <span className="text-muted-foreground">{t("ticket.picker.loading")}</span>;
+  return (
+    <TicketLink
+      projectId={projectId}
+      ticketId={ticketId}
+      ticket={parent.data?.ticket}
+      className="wrap-anywhere"
+    >
+      {parent.data ? undefined : (
+        <span className="text-muted-foreground">{t("ticket.picker.loading")}</span>
+      )}
+    </TicketLink>
+  );
 }
 
 function ConflictValue({

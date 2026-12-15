@@ -131,6 +131,10 @@ export default {
     scheduleConstraint: "Start date must be on or before the due date.",
     requiredConstraint: "At least one value is required.",
     limitConstraint: "Combined items exceed the limit.",
+    validationRequired: "{{field}} is required.",
+    validationInvalidField: "{{field}} has an invalid value.",
+    validationWorkflowState: "Choose a workflow state that matches the ticket status.",
+    validationResolveConflicts: "Resolve all conflicting fields before saving.",
     titlePlaceholder: "Ticket title",
     descriptionPlaceholder: "Add context, requirements, or a reproduction…",
     // A Markdown checklist item; keep the leading "- [ ] ".

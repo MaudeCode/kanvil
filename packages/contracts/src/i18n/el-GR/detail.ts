@@ -127,6 +127,11 @@ export default {
       "Η ημερομηνία έναρξης πρέπει να είναι ίδια ή προγενέστερη της ημερομηνίας λήξης.",
     requiredConstraint: "Απαιτείται τουλάχιστον μία τιμή.",
     limitConstraint: "Τα συνδυασμένα στοιχεία υπερβαίνουν το όριο.",
+    validationRequired: "Το πεδίο {{field}} είναι υποχρεωτικό.",
+    validationInvalidField: "Το πεδίο {{field}} έχει μη έγκυρη τιμή.",
+    validationWorkflowState:
+      "Επιλέξτε μια κατάσταση ροής εργασίας που αντιστοιχεί στην κατάσταση του δελτίου.",
+    validationResolveConflicts: "Επιλύστε όλα τα συγκρουόμενα πεδία πριν από την αποθήκευση.",
     titlePlaceholder: "Τίτλος δελτίου",
     descriptionPlaceholder: "Προσθέστε πλαίσιο, απαιτήσεις ή βήματα αναπαραγωγής…",
     criteriaPlaceholder: "- [ ] Τι θα δείξει ότι ολοκληρώθηκε;",

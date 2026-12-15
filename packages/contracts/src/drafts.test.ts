@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import { applyLocale } from "./i18n/index.ts";
 import type { CustomField, Ticket, WorkflowState } from "./index.ts";
 import {
   claimedDraftUploads,
@@ -556,5 +557,124 @@ describe("three-way draft merge matrix", () => {
     expect(pruned).toEqual({ priority: "server" });
     expect(mergeV3.merged.description).toBe("Server v3 description");
     expect(resolveTicketDraft(mergeV3, pruned).ready).toBe(false);
+  });
+
+  afterEach(async () => {
+    await applyLocale("en-US");
+  });
+
+  it("preserves raw local input when normalized values match server values", () => {
+    const v1 = makeTicket({
+      holdReason: "Waiting",
+      customFields: { [fieldTextId]: "Acme", [fieldNumberId]: 5 },
+    });
+    const draft = createTicketDraft(v1);
+    const typingDraft = {
+      ...draft,
+      fields: {
+        ...draft.fields,
+        holdReason: "Waiting ",
+        customFields: {
+          ...draft.fields.customFields,
+          [fieldTextId]: "Acme ",
+          [fieldNumberId]: "5.",
+        },
+      },
+    };
+    const merged = mergeTicketDraft(typingDraft, v1, { customFields: customFieldDefs });
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.merged.holdReason).toBe("Waiting ");
+    expect(merged.merged.customFields[fieldTextId]).toBe("Acme ");
+    expect(merged.merged.customFields[fieldNumberId]).toBe("5.");
+  });
+
+  it("respects server create/update required custom-field rules and localizes validation messages", async () => {
+    const requiredWithDefault: CustomField = {
+      id: fieldSelectId,
+      projectId,
+      name: "Severity",
+      type: "select",
+      required: true,
+      options: [
+        { id: optA, name: "Low", color: "gray" },
+        { id: optB, name: "High", color: "red" },
+      ],
+      defaultValue: optA,
+      version: 1,
+    };
+    const requiredNoDefault: CustomField = {
+      id: fieldTextId,
+      projectId,
+      name: "Customer",
+      type: "text",
+      required: true,
+      options: [],
+      defaultValue: null,
+      version: 1,
+    };
+    const defs = [requiredWithDefault, requiredNoDefault];
+
+    // Existing ticket grandfathered without Customer can still save unrelated edits.
+    const existing = makeTicket({ customFields: { [fieldSelectId]: optA } });
+    const unrelatedUpdate = validateTicketDraft(
+      { ...createTicketDraft(existing).fields, title: "Updated title" },
+      { serverTicket: existing, customFields: defs, workflowStates },
+    );
+    expect(unrelatedUpdate.ok).toBe(true);
+
+    // Clearing a populated required field on an existing ticket is rejected.
+    const clearRequired = validateTicketDraft(
+      { ...createTicketDraft(existing).fields, customFields: {} },
+      { serverTicket: existing, customFields: defs, workflowStates },
+    );
+    expect(clearRequired.ok).toBe(false);
+
+    // New ticket omitting a required field with a default succeeds, but missing one without default fails.
+    const newDraft = createTicketDraft();
+    const createWithDefault = validateTicketDraft(
+      { ...newDraft.fields, title: "New ticket", customFields: { [fieldTextId]: "Acme" } },
+      { customFields: defs, workflowStates },
+    );
+    expect(createWithDefault.ok).toBe(true);
+
+    const createMissingRequired = validateTicketDraft(
+      { ...newDraft.fields, title: "New ticket", customFields: {} },
+      { customFields: defs, workflowStates },
+    );
+    expect(createMissingRequired.ok).toBe(false);
+
+    // Non-English locale returns localized validation messages for required, schedule, and workflow errors.
+    await applyLocale("de-DE");
+    const localizedRequired = validateTicketDraft(
+      { ...newDraft.fields, title: "Neues Ticket", customFields: {} },
+      { customFields: defs, workflowStates },
+    );
+    expect(localizedRequired.ok).toBe(false);
+    if (!localizedRequired.ok)
+      expect(localizedRequired.issues[0]?.message).toBe("Customer ist erforderlich.");
+
+    const localizedSchedule = validateTicketDraft(
+      {
+        ...createTicketDraft(existing).fields,
+        startAt: "2026-05-20T00:00:00.000Z",
+        dueAt: "2026-05-10T23:59:59.999Z",
+      },
+      { serverTicket: existing, customFields: defs, workflowStates },
+    );
+    expect(localizedSchedule.ok).toBe(false);
+    if (!localizedSchedule.ok)
+      expect(localizedSchedule.issues[0]?.message).toBe(
+        "Das Startdatum muss am oder vor dem Fälligkeitsdatum liegen.",
+      );
+
+    const localizedWorkflow = validateTicketDraft(
+      { ...createTicketDraft(existing).fields, status: "done", stateId: stateTodo },
+      { serverTicket: existing, customFields: defs, workflowStates },
+    );
+    expect(localizedWorkflow.ok).toBe(false);
+    if (!localizedWorkflow.ok)
+      expect(localizedWorkflow.issues[0]?.message).toBe(
+        "Wählen Sie einen Workflow-Status, der zum Ticketstatus passt.",
+      );
   });
 });
