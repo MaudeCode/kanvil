@@ -194,6 +194,7 @@ export default {
     edit: "Уреди коментар",
     delete: "Избриши коментар",
     deleteConfirm: "Трајно да се избрише овој коментар?",
+    commentRemoved: "Тој коментар е отстранет.",
   },
   markdown: {
     format: {

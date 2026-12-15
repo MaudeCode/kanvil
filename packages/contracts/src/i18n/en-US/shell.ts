@@ -150,6 +150,18 @@ export default {
     markUnread: "Mark unread",
     markRead: "Mark read",
     dismiss: "Dismiss",
+    project: "Project",
+    allProjects: "All projects",
+    category: "Category",
+    allCategories: "All categories",
+    loadMore: "Load more",
+    showing: "Showing {{shown, number}} of {{total, number}}",
+    showEvents_one: "Show {{count, number}} update",
+    showEvents_other: "Show {{count, number}} updates",
+    hideEvents_one: "Hide {{count, number}} update",
+    hideEvents_other: "Hide {{count, number}} updates",
+    markedRead_one: "Marked {{count, number}} notification read",
+    markedRead_other: "Marked {{count, number}} notifications read",
   },
   // The workspace search page and its result rows.
   search: {

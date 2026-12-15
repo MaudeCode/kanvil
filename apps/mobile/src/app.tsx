@@ -1,4 +1,4 @@
-import { hasAdminRole } from "@kanvil/contracts";
+import { hasAdminRole, inboxUnreadCount } from "@kanvil/contracts";
 import {
   createHeaderAction,
   filterHeaderItem,
@@ -1074,16 +1074,12 @@ function Home({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
     color = usePalette();
   const { api } = useConnection(),
     projects = useAllProjects();
-  const notifications = useQuery(api.notifications());
+  const notifications = useQuery({
+    ...api.notificationSummary(workspace.active?.id),
+    enabled: !workspace.pending && !!workspace.active?.id,
+  });
   const { currentProjectId, storedProjectId } = useProjectNavigation();
-  const allowed = new Set(
-    projects.data
-      ?.filter((project) => project.workspaceId === workspace.active?.id)
-      .map((project) => project.id),
-  );
-  const unread =
-    notifications.data?.filter((entry) => !entry.readAt && allowed.has(entry.event.projectId))
-      .length ?? 0;
+  const unread = inboxUnreadCount(notifications.data);
   if (workspace.pending || projects.isPending || storedProjectId === undefined) return <Loading />;
   const open = projects.data?.filter((project) => !project.archivedAt) ?? [];
   const initialProjectId = (

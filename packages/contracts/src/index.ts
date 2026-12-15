@@ -1219,21 +1219,151 @@ const reminderLead = z.object({
   amount: z.number().int().min(1).max(999),
   unit: reminderUnitSchema,
 });
-export const notificationsSchema = z.array(
-  z.object({
-    id: z.uuid(),
-    readAt: timestamp.nullable(),
-    // Older servers omit the category; unknown future categories read as a generic update.
-    category: z.enum(notificationCategories).catch("update"),
-    createdAt: timestamp.optional(),
-    event: eventSchema,
-  }),
-);
+export const notificationSchema = z.object({
+  id: z.uuid(),
+  readAt: timestamp.nullable(),
+  // Older servers omit the category; unknown future categories read as a generic update.
+  category: z.enum(notificationCategories).catch("update"),
+  createdAt: timestamp.optional(),
+  event: eventSchema,
+});
+export type NotificationEntry = z.output<typeof notificationSchema>;
+export const notificationsSchema = z.array(notificationSchema);
+// Shared Inbox filter scope used by paged queries and bulk read/dismiss actions.
+export const notificationScopeSchema = z
+  .object({
+    workspaceId: z.uuid().optional(),
+    projectId: z.uuid().optional(),
+    category: z.enum(notificationCategories).optional(),
+    unread: z.boolean().optional(),
+    mention: z.boolean().optional(),
+  })
+  .strict();
+export type NotificationScope = z.output<typeof notificationScopeSchema>;
+const notificationCutoffSchema = z.string().regex(/^\d{1,19}$/);
+const booleanQueryParam = z
+  .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
+  .optional();
+export const notificationQuerySchema = z
+  .object({
+    paged: booleanQueryParam,
+    workspaceId: z.uuid().optional(),
+    projectId: z.uuid().optional(),
+    category: z.enum(notificationCategories).optional(),
+    unread: booleanQueryParam,
+    mention: booleanQueryParam,
+    cursor: z.string().min(1).max(256).optional(),
+    cutoff: notificationCutoffSchema.optional(),
+    limit: z.coerce.number().int().min(0).max(100).default(50),
+  })
+  .strict();
+export type NotificationQueryInput = z.input<typeof notificationQuerySchema>;
+export type NotificationQuery = z.output<typeof notificationQuerySchema>;
+export const notificationCountsSchema = z.object({
+  matching: z.number().int().min(0),
+  all: z.number().int().min(0),
+  unread: z.number().int().min(0),
+  read: z.number().int().min(0),
+  mentions: z.number().int().min(0),
+  unreadMentions: z.number().int().min(0),
+});
+export type NotificationCounts = z.output<typeof notificationCountsSchema>;
+export const notificationPageSchema = z.object({
+  items: notificationsSchema,
+  nextCursor: z.string().nullable(),
+  hasMore: z.boolean(),
+  cutoff: notificationCutoffSchema,
+  counts: notificationCountsSchema,
+});
+export type NotificationPage = z.output<typeof notificationPageSchema>;
+export const notificationMutationResultSchema = z.object({
+  ok: z.literal(true),
+  count: z.number().int().min(0),
+  cutoff: notificationCutoffSchema.optional(),
+});
+export type NotificationMutationResult = z.output<typeof notificationMutationResultSchema>;
 // Inbox entries a signed-in account acts on. Omitting `read` marks them read, as older clients do.
 export const notificationIdsInput = z.object({ ids: z.array(z.uuid()).min(1).max(100) }).strict();
-export const notificationReadInput = notificationIdsInput
-  .extend({ read: z.boolean().default(true) })
+const notificationScopedActionInput = z
+  .object({
+    scope: notificationScopeSchema,
+    cutoff: notificationCutoffSchema.optional(),
+  })
   .strict();
+export const notificationReadInput = z.union([
+  notificationIdsInput.extend({ read: z.boolean().default(true) }).strict(),
+  notificationScopedActionInput.extend({ read: z.boolean().default(true) }).strict(),
+]);
+export type NotificationReadInput = z.input<typeof notificationReadInput>;
+export const notificationDismissInput = z.union([
+  notificationIdsInput,
+  notificationScopedActionInput,
+]);
+export type NotificationDismissInput = z.input<typeof notificationDismissInput>;
+// Exact unread badge total shared by web sidebar and native tab bar.
+export const inboxUnreadCount = (page: Pick<NotificationPage, "counts"> | undefined): number =>
+  page?.counts.unread ?? 0;
+// Anchor hash for a comment notification so preview and detail jump straight to that comment.
+export function commentAnchorOf(
+  event: Pick<z.output<typeof eventSchema>, "type" | "data">,
+): string | undefined {
+  if (
+    (event.type === "comment.created" || event.type === "comment.updated") &&
+    typeof event.data.commentId === "string" &&
+    event.data.commentId.length > 0
+  )
+    return `comment-${event.data.commentId}`;
+  return undefined;
+}
+export interface InboxTicketGroup {
+  key: string;
+  projectId: string;
+  ticketId: string | null;
+  deleted: boolean;
+  latest: NotificationEntry;
+  // Newest unread entry when one exists, otherwise the newest entry.
+  primary: NotificationEntry;
+  entries: NotificationEntry[];
+  unreadCount: number;
+  unreadIds: string[];
+  allIds: string[];
+  hasMention: boolean;
+}
+// Groups repeated Inbox notifications by ticket while keeping newest-first group order.
+export function groupInboxEntries(entries: readonly NotificationEntry[]): InboxTicketGroup[] {
+  const byKey = new Map<string, NotificationEntry[]>();
+  const order: string[] = [];
+  for (const entry of entries) {
+    const key = entry.event.ticketId
+      ? `${entry.event.projectId}:${entry.event.ticketId}`
+      : `entry:${entry.id}`;
+    const list = byKey.get(key);
+    if (list) list.push(entry);
+    else {
+      byKey.set(key, [entry]);
+      order.push(key);
+    }
+  }
+  return order.map((key) => {
+    const grouped = byKey.get(key)!;
+    const latest = grouped[0]!;
+    const unreadEntries = grouped.filter((entry) => !entry.readAt);
+    const deleted = grouped.some((entry) => entry.event.type === "ticket.deleted");
+    return {
+      key,
+      projectId: latest.event.projectId,
+      ticketId: deleted ? null : latest.event.ticketId,
+      deleted,
+      latest,
+      primary: unreadEntries[0] ?? latest,
+      entries: grouped,
+      unreadCount: unreadEntries.length,
+      unreadIds: unreadEntries.map((entry) => entry.id),
+      allIds: grouped.map((entry) => entry.id),
+      hasMention: grouped.some((entry) => entry.category === "mention"),
+    };
+  });
+}
 export const notificationPreferencesSchema = z.object({
   inApp: z.boolean().default(true),
   push: z.boolean().default(false),

@@ -49,19 +49,29 @@ export function Discussion({
     enabled: !!epic,
   });
   const comments = epic ? epicComments : ticketComments;
-  // A search result links a comment by anchor. Page forward until it loads, once per anchor;
-  // paging after that stays with the reader.
+  // A search result or Inbox comment event links a comment by anchor. Page forward from page 1
+  // until it loads, once per anchor; if removed, settle gracefully with a status notice.
   const anchored = hash.startsWith("comment-") ? hash.slice("comment-".length) : null;
   const [anchor, setAnchor] = useState(anchored),
-    [seeking, setSeeking] = useState(anchored !== null);
+    [seeking, setSeeking] = useState(anchored !== null),
+    [missing, setMissing] = useState(false);
   if (anchored !== anchor) {
     setAnchor(anchored);
     setSeeking(anchored !== null);
+    setMissing(false);
+    if (anchored !== null && offset !== 0) setOffset(0);
   }
-  if (seeking && comments.data) {
-    if (comments.data.items.some((item) => item.id === anchored)) setSeeking(false);
-    else if (offset + 50 < comments.data.total) setOffset(offset + 50);
-    else setSeeking(false);
+  if (seeking && comments.data && !comments.isFetching) {
+    if (comments.data.items.some((item) => item.id === anchored)) {
+      setSeeking(false);
+      setMissing(false);
+    } else if (offset + 50 < comments.data.total) {
+      setOffset(offset + 50);
+    } else {
+      setSeeking(false);
+      setMissing(true);
+      if (offset !== 0) setOffset(0);
+    }
   }
   const upload = useInlineUpload(projectId, { ticketId });
   const inlineUpload = ticket ? upload : undefined;
@@ -78,6 +88,14 @@ export function Discussion({
   return (
     <section>
       <ErrorNotice error={comments.error ?? add.error} />
+      {missing && !seeking && (
+        <p
+          role="status"
+          className="mb-4 border-l-2 border-muted-foreground/40 pl-3 text-xs text-muted-foreground"
+        >
+          {t("detail.discussion.commentRemoved")}
+        </p>
+      )}
       {comments.data?.total === 0 && (
         <EmptyState title={t("detail.discussion.empty")} icon={MessageSquare} className="py-8" />
       )}

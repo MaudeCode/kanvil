@@ -201,7 +201,7 @@ export const families: readonly Family[] = [
       "Adapters speak HTTP, SMTP, and OIDC to fakes on loopback, so request framing, headers, redirects, response limits, signatures, and the outbound sender's address checks run as in production, against PostgreSQL-backed services.",
     cases: {
       "apps/server/src/delivery.test.ts": 12,
-      "apps/server/src/http.test.ts": 49,
+      "apps/server/src/http.test.ts": 50,
       "apps/server/src/import-sources.test.ts": 26,
       "apps/server/src/instance.test.ts": 6,
       "apps/server/src/issue-sync.test.ts": 19,
@@ -282,8 +282,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "delivery.spec.ts",
-    5,
-    "Delivery and repository dialogs, write-only secret fields, and status rows that update from background delivery work.",
+    6,
+    "Delivery and repository dialogs, write-only secret fields, status rows that update from background delivery work, and full-Inbox paging, grouping, comment anchoring, and cutoff-scoped bulk actions.",
   ),
   spec(
     "epics.spec.ts",

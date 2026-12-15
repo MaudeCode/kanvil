@@ -1,0 +1,1 @@
+CREATE INDEX "notification_inbox_order" ON "notifications" USING btree ("user_id","created_at" desc,"event_id" desc,"id" desc) WHERE "notifications"."inbox" and "notifications"."dismissed_at" is null;

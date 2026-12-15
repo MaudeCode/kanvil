@@ -117,17 +117,30 @@ export function TicketDetail({
   const anchor = useRouterState({
     select: (state) => (preview || !state.location.search.peek ? state.location.hash : ""),
   });
+  const [sectionTab, setSectionTab] = useState<"discussion" | "evidence" | "activity">(
+    "discussion",
+  );
+  const [lastAnchor, setLastAnchor] = useState(anchor);
+  if (anchor !== lastAnchor) {
+    setLastAnchor(anchor);
+    if (anchor.startsWith("comment-")) setSectionTab("discussion");
+  }
   if (result.isPending || (gone && moved.isFetching)) return <Loading />;
   if (gone && moved.data && moved.data.project.id !== projectId)
     return preview ? (
       <Follow
         preview={preview}
-        target={{ projectId: moved.data.project.id, ticketId: moved.data.ticket.id }}
+        target={{
+          projectId: moved.data.project.id,
+          ticketId: moved.data.ticket.id,
+          ...(anchor ? { hash: anchor } : {}),
+        }}
       />
     ) : (
       <Navigate
         to="/projects/$projectId/tickets/$ticketId"
         params={{ projectId: moved.data.project.id, ticketId: moved.data.ticket.id }}
+        {...(anchor ? { hash: anchor } : {})}
         replace
       />
     );
@@ -319,7 +332,11 @@ export function TicketDetail({
             </section>
           </div>
           <Tabs
-            defaultValue="discussion"
+            value={sectionTab}
+            onValueChange={(value) => {
+              if (value === "discussion" || value === "evidence" || value === "activity")
+                setSectionTab(value);
+            }}
             className="mt-8 min-w-0 [&_[data-slot=tabs-content]>section]:border-0 [&_[data-slot=tabs-content]>section]:pt-0"
           >
             <TabsList variant="line" className="mb-5">

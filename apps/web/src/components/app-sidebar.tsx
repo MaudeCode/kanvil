@@ -1,5 +1,5 @@
 import { createSearchDelay, previousSearch } from "@kanvil/client";
-import { capabilitiesOf, issuedKey } from "@kanvil/contracts";
+import { capabilitiesOf, inboxUnreadCount, issuedKey } from "@kanvil/contracts";
 import { i18n, t } from "@kanvil/contracts/i18n";
 import { ProjectIcon } from "./project-icon.tsx";
 import { WorkspaceSwitcher } from "./workspace-switcher.tsx";
@@ -96,14 +96,12 @@ const TicketEditor = lazy(() =>
 );
 
 export function useUnreadNotifications() {
-  const projects = useProjects();
-  const items = useQuery(api.notifications());
-  return (
-    items.data?.filter(
-      (item) =>
-        !item.readAt && projects.data?.some((project) => project.id === item.event.projectId),
-    ).length ?? 0
-  );
+  const workspace = useWorkspace();
+  const summary = useQuery({
+    ...api.notificationSummary(workspace.active?.id),
+    enabled: !workspace.pending && !!workspace.active?.id,
+  });
+  return inboxUnreadCount(summary.data);
 }
 export function AppSidebar() {
   const workspace = useWorkspace();

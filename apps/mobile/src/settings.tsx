@@ -1,4 +1,19 @@
-import { formatEvent, formatTimestamp } from "@kanvil/contracts";
+import {
+  formatEvent,
+  formatTimestamp,
+  groupInboxEntries,
+  infoSchema,
+  notificationCategories,
+  notificationCategoryLabels,
+  reminderUnits,
+  reminderUnitSchema,
+  type InboxTicketGroup,
+  type NotificationCategory,
+  type NotificationDismissInput,
+  type NotificationEntry,
+  type NotificationReadInput,
+  type NotificationScope,
+} from "@kanvil/contracts";
 import { notificationCategorySymbols } from "@kanvil/contracts/icons";
 import {
   localeDetails,
@@ -11,15 +26,8 @@ import {
 } from "@kanvil/contracts/i18n";
 import { useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Alert } from "react-native";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
-import {
-  infoSchema,
-  notificationCategories,
-  notificationCategoryLabels,
-  reminderUnits,
-  reminderUnitSchema,
-} from "@kanvil/contracts";
 import {
   useConnection,
   useIdentity,
@@ -90,40 +98,83 @@ export function Inbox() {
     projects = useAllProjects(),
     color = usePalette();
   const [view, setView] = useState<"unread" | "mentions" | "all">("unread"),
-    [focused, setFocused] = useState<string>();
-  const items = useQuery(api.notifications());
-  const scoped = useMemo(() => {
-    const allowed = new Set(
-      projects.data
-        ?.filter((project) => project.workspaceId === workspace.active?.id)
-        .map((project) => project.id),
-    );
-    return (items.data ?? []).filter((item) => allowed.has(item.event.projectId));
-  }, [items.data, projects.data, workspace.active?.id]);
-  const visible = useMemo(
-    () =>
-      scoped.filter((item) =>
-        view === "unread" ? !item.readAt : view === "mentions" ? item.category === "mention" : true,
-      ),
-    [scoped, view],
+    [projectId, setProjectId] = useState<string | undefined>(),
+    [category, setCategory] = useState<NotificationCategory | undefined>(),
+    [focused, setFocused] = useState<string>(),
+    [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const workspaceId = workspace.active?.id;
+  const workspaceProjects = useMemo(
+    () => (projects.data ?? []).filter((project) => project.workspaceId === workspaceId),
+    [projects.data, workspaceId],
   );
-  const action = useMutation({
-    mutationFn: async ({
-      ids,
-      read,
-      dismiss,
-    }: {
-      ids: string[];
-      read?: boolean;
-      dismiss?: boolean;
-    }) => {
-      for (let offset = 0; offset < ids.length; offset += 100) {
-        const batch = ids.slice(offset, offset + 100);
-        if (dismiss) await api.dismissNotifications({ ids: batch });
-        else await api.markNotifications({ ids: batch, ...(read !== undefined ? { read } : {}) });
+  // Drop a selected project filter once project access changes or the workspace switches.
+  const activeProjectId =
+    projectId && (!projects.data || workspaceProjects.some((project) => project.id === projectId))
+      ? projectId
+      : undefined;
+  const items = useInfiniteQuery({
+    ...api.notificationPages({
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(activeProjectId ? { projectId: activeProjectId } : {}),
+      ...(category ? { category } : {}),
+      ...(view === "unread" ? { unread: true } : {}),
+      ...(view === "mentions" ? { mention: true } : {}),
+    }),
+    enabled: !workspace.pending && !!workspaceId,
+  });
+  const firstPage = items.data?.pages[0];
+  const counts = firstPage?.counts;
+  const cutoff = firstPage?.cutoff;
+  const entries = useMemo(() => {
+    const unique: NotificationEntry[] = [];
+    const seen = new Set<string>();
+    for (const page of items.data?.pages ?? []) {
+      for (const entry of page.items) {
+        if (seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        unique.push(entry);
       }
+    }
+    return unique;
+  }, [items.data?.pages]);
+  const groups = useMemo(() => groupInboxEntries(entries), [entries]);
+  const bulkScope = useMemo<NotificationScope>(
+    () => ({
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(activeProjectId ? { projectId: activeProjectId } : {}),
+      ...(category ? { category } : {}),
+      ...(view === "mentions" ? { mention: true } : {}),
+    }),
+    [workspaceId, activeProjectId, category, view],
+  );
+  const bulkUnread = view === "mentions" ? (counts?.unreadMentions ?? 0) : (counts?.unread ?? 0);
+  const bulkRead =
+    view === "mentions"
+      ? counts
+        ? counts.mentions - counts.unreadMentions
+        : 0
+      : (counts?.read ?? 0);
+  const action = useMutation({
+    mutationFn: async (
+      request:
+        | { kind: "read"; input: NotificationReadInput }
+        | { kind: "dismiss"; input: NotificationDismissInput }
+        | { kind: "batch"; ids: string[]; read?: boolean; dismiss?: boolean },
+    ) => {
+      if (request.kind === "read") return api.markNotifications(request.input);
+      if (request.kind === "dismiss") return api.dismissNotifications(request.input);
+      for (let offset = 0; offset < request.ids.length; offset += 100) {
+        const batch = request.ids.slice(offset, offset + 100);
+        if (request.dismiss) await api.dismissNotifications({ ids: batch });
+        else
+          await api.markNotifications({
+            ids: batch,
+            ...(request.read !== undefined ? { read: request.read } : {}),
+          });
+      }
+      return undefined;
     },
-    onSuccess: () => cache.invalidateQueries({ queryKey: ["kanvil"] }),
+    onSuccess: () => cache.invalidateQueries({ queryKey: api.notificationsKey() }),
   });
   const mutate = action.mutate;
   useLayoutEffect(() => {
@@ -132,13 +183,12 @@ export function Inbox() {
         unstable_headerRightItems: (): NativeStackHeaderItem[] => [
           createHeaderAction(
             t("shell.inbox.markAllRead"),
-            () =>
-              mutate({
-                ids: visible.filter((item) => !item.readAt).map((item) => item.id),
-                read: true,
-              }),
+            () => {
+              if (!cutoff) return;
+              mutate({ kind: "read", input: { scope: bulkScope, cutoff, read: true } });
+            },
             { type: "sfSymbol", name: "checkmark.circle" },
-            action.isPending || !visible.some((item) => !item.readAt),
+            action.isPending || !cutoff || !bulkUnread,
             { identifier: "inbox-read-all" },
           ),
           createHeaderMenu(
@@ -156,15 +206,45 @@ export function Inbox() {
                 state: value === view ? ("on" as const) : ("off" as const),
                 onPress: () => setView(value),
               })),
+              ...(workspaceProjects.length > 1 || !!activeProjectId
+                ? [
+                    {
+                      type: "action" as const,
+                      label: t("shell.inbox.allProjects"),
+                      state: !activeProjectId ? ("on" as const) : ("off" as const),
+                      onPress: () => setProjectId(undefined),
+                    },
+                    ...workspaceProjects.map((project) => ({
+                      type: "action" as const,
+                      label: project.name,
+                      state: project.id === activeProjectId ? ("on" as const) : ("off" as const),
+                      onPress: () => setProjectId(project.id),
+                    })),
+                  ]
+                : []),
+              {
+                type: "action" as const,
+                label: t("shell.inbox.allCategories"),
+                state: !category ? ("on" as const) : ("off" as const),
+                onPress: () => setCategory(undefined),
+              },
+              ...notificationCategories.map((value) => ({
+                type: "action" as const,
+                label: notificationCategoryLabels[value],
+                state: value === category ? ("on" as const) : ("off" as const),
+                onPress: () => setCategory(value),
+              })),
               {
                 type: "action",
                 label: t("shell.inbox.clearRead"),
-                onPress: () =>
+                onPress: () => {
+                  if (!cutoff) return;
                   mutate({
-                    ids: scoped.filter((item) => item.readAt).map((item) => item.id),
-                    dismiss: true,
-                  }),
-                disabled: action.isPending,
+                    kind: "dismiss",
+                    input: { scope: { ...bulkScope, unread: false }, cutoff },
+                  });
+                },
+                disabled: action.isPending || !cutoff || !bulkRead,
               },
             ],
             { identifier: "inbox-options" },
@@ -172,8 +252,45 @@ export function Inbox() {
         ],
       }),
     );
-  }, [navigation, visible, view, mutate, action.isPending, scoped]);
-  const target = items.data?.find((item) => item.id === focused);
+  }, [
+    navigation,
+    view,
+    activeProjectId,
+    category,
+    workspaceProjects,
+    mutate,
+    action.isPending,
+    bulkScope,
+    cutoff,
+    bulkUnread,
+    bulkRead,
+  ]);
+  const target = entries.find((item) => item.id === focused);
+  type MobileInboxRow = {
+    kind: "single" | "group" | "child";
+    id: string;
+    entry: NotificationEntry;
+    group: InboxTicketGroup;
+  };
+  const rows = useMemo<MobileInboxRow[]>(
+    () =>
+      groups.flatMap((group): MobileInboxRow[] =>
+        group.entries.length === 1
+          ? [{ kind: "single", id: group.entries[0]!.id, entry: group.entries[0]!, group }]
+          : [
+              { kind: "group", id: group.key, entry: group.primary, group },
+              ...(expanded.has(group.key)
+                ? group.entries.map((entry): MobileInboxRow => ({
+                    kind: "child",
+                    id: entry.id,
+                    entry,
+                    group,
+                  }))
+                : []),
+            ],
+      ),
+    [groups, expanded],
+  );
   return (
     <Screen
       scroll={false}
@@ -186,9 +303,12 @@ export function Inbox() {
     >
       <ErrorNotice error={action.error} />
       <List
-        data={visible}
-        keyExtractor={(item) => item.id}
+        data={rows}
+        keyExtractor={(row) => row.id}
         onRefresh={() => items.refetch()}
+        onEndReached={() => {
+          if (items.hasNextPage && !items.isFetchingNextPage) void items.fetchNextPage();
+        }}
         ListEmptyComponent={
           items.isPending || projects.isPending ? (
             <Loading />
@@ -205,46 +325,95 @@ export function Inbox() {
             />
           )
         }
-        renderItem={({ item }) => (
-          <Row
-            title={
-              typeof item.event.data.title === "string"
-                ? item.event.data.title
-                : formatEvent(item.event)
-            }
-            {...(typeof item.event.data.key === "string" ? { overline: item.event.data.key } : {})}
-            emphasized={!item.readAt}
-            interaction="action"
-            leading={
-              <TicketGlyph
-                name={notificationCategorySymbols[item.category]}
-                color={item.readAt ? color.muted : color.accent}
-              />
-            }
-            accessibilityLabel={t("native.labelValue", {
-              label: t(item.readAt ? "native.inbox.read" : "shell.inbox.unread"),
-              value: [formatEvent(item.event, true), formatTimestamp(item.event.createdAt)].join(
-                " · ",
-              ),
-            })}
-            caption={[
-              typeof item.event.data.title === "string" ? formatEvent(item.event) : "",
-              formatRelativeTime(item.event.createdAt),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            onLongPress={() => setFocused(item.id)}
-            onPress={() => {
-              mutate({ ids: [item.id], read: true });
-              if (item.event.ticketId)
-                navigation.navigate("Ticket", {
-                  projectId: item.event.projectId,
-                  ticketId: item.event.ticketId,
-                });
-              else setFocused(item.id);
-            }}
-          />
-        )}
+        renderItem={({ item: row }) => {
+          const entry = row.entry;
+          const isGroup = row.kind === "group";
+          const unread = isGroup ? row.group.unreadCount > 0 : !entry.readAt;
+          const isExpanded = isGroup && expanded.has(row.group.key);
+          return (
+            <Row
+              title={
+                row.kind === "child"
+                  ? formatEvent(entry.event)
+                  : typeof entry.event.data.title === "string"
+                    ? entry.event.data.title
+                    : formatEvent(entry.event)
+              }
+              {...(row.kind !== "child" && typeof entry.event.data.key === "string"
+                ? { overline: entry.event.data.key }
+                : {})}
+              {...(isGroup ? { value: formatNumber(row.group.entries.length) } : {})}
+              emphasized={unread}
+              interaction="action"
+              leading={
+                <TicketGlyph
+                  name={notificationCategorySymbols[entry.category]}
+                  color={unread ? color.accent : color.muted}
+                />
+              }
+              accessibilityLabel={t("native.labelValue", {
+                label: t(unread ? "shell.inbox.unread" : "native.inbox.read"),
+                value: [
+                  formatEvent(entry.event, true),
+                  ...(isGroup
+                    ? [
+                        t(isExpanded ? "shell.inbox.hideEvents" : "shell.inbox.showEvents", {
+                          count: row.group.entries.length,
+                        }),
+                      ]
+                    : []),
+                  formatTimestamp(entry.event.createdAt),
+                ].join(" · "),
+              })}
+              caption={[
+                row.kind !== "child" && typeof entry.event.data.title === "string"
+                  ? formatEvent(entry.event)
+                  : "",
+                formatRelativeTime(entry.event.createdAt),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              onLongPress={() => {
+                if (isGroup) {
+                  setExpanded((current) => {
+                    const next = new Set(current);
+                    if (next.has(row.group.key)) next.delete(row.group.key);
+                    else next.add(row.group.key);
+                    return next;
+                  });
+                } else {
+                  setFocused(entry.id);
+                }
+              }}
+              onPress={() => {
+                if (isGroup) {
+                  if (row.group.unreadIds.length)
+                    mutate({ kind: "batch", ids: row.group.unreadIds, read: true });
+                  if (row.group.ticketId)
+                    navigation.navigate("Ticket", {
+                      projectId: row.group.projectId,
+                      ticketId: row.group.ticketId,
+                    });
+                  else
+                    setExpanded((current) => {
+                      const next = new Set(current);
+                      if (next.has(row.group.key)) next.delete(row.group.key);
+                      else next.add(row.group.key);
+                      return next;
+                    });
+                  return;
+                }
+                if (!entry.readAt) mutate({ kind: "read", input: { ids: [entry.id], read: true } });
+                if (!row.group.deleted && entry.event.ticketId)
+                  navigation.navigate("Ticket", {
+                    projectId: entry.event.projectId,
+                    ticketId: entry.event.ticketId,
+                  });
+                else setFocused(entry.id);
+              }}
+            />
+          );
+        }}
       />
       <Sheet title={t("shell.page.inbox")} open={!!target} onClose={() => setFocused(undefined)}>
         {target && (
@@ -253,7 +422,7 @@ export function Inbox() {
               title={target.readAt ? t("shell.inbox.markUnread") : t("shell.inbox.markRead")}
               disabled={action.isPending}
               onPress={() => {
-                mutate({ ids: [target.id], read: !target.readAt });
+                mutate({ kind: "read", input: { ids: [target.id], read: !target.readAt } });
                 setFocused(undefined);
               }}
             />
@@ -262,7 +431,7 @@ export function Inbox() {
               danger
               disabled={action.isPending}
               onPress={() => {
-                mutate({ ids: [target.id], dismiss: true });
+                mutate({ kind: "dismiss", input: { ids: [target.id] } });
                 setFocused(undefined);
               }}
             />

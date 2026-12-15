@@ -211,6 +211,7 @@ export default {
     edit: "Edytuj komentarz",
     delete: "Usuń komentarz",
     deleteConfirm: "Trwale usunąć ten komentarz?",
+    commentRemoved: "Ten komentarz został usunięty.",
   },
   // The Markdown field, its toolbar, and the visual editor.
   markdown: {

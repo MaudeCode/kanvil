@@ -193,6 +193,7 @@ export default {
     edit: "댓글 편집",
     delete: "댓글 삭제",
     deleteConfirm: "이 댓글을 영구 삭제할까요?",
+    commentRemoved: "해당 댓글이 삭제되었습니다.",
   },
   markdown: {
     format: {

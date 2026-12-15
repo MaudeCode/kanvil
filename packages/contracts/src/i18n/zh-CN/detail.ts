@@ -190,6 +190,7 @@ export default {
     edit: "编辑评论",
     delete: "删除评论",
     deleteConfirm: "要永久删除此评论吗？",
+    commentRemoved: "该评论已被删除。",
   },
   markdown: {
     format: {

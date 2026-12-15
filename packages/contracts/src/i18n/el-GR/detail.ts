@@ -196,6 +196,7 @@ export default {
     edit: "Επεξεργασία σχολίου",
     delete: "Διαγραφή σχολίου",
     deleteConfirm: "Οριστική διαγραφή αυτού του σχολίου;",
+    commentRemoved: "Αυτό το σχόλιο αφαιρέθηκε.",
   },
   markdown: {
     format: {

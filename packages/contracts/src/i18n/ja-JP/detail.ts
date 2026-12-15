@@ -193,6 +193,7 @@ export default {
     edit: "コメントを編集",
     delete: "コメントを削除",
     deleteConfirm: "このコメントを完全に削除しますか？",
+    commentRemoved: "そのコメントは削除されました。",
   },
   markdown: {
     format: {

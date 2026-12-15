@@ -198,6 +198,7 @@ export default {
     edit: "Modifier le commentaire",
     delete: "Supprimer le commentaire",
     deleteConfirm: "Supprimer définitivement ce commentaire ?",
+    commentRemoved: "Ce commentaire a été supprimé.",
   },
   markdown: {
     format: {

@@ -192,6 +192,7 @@ export default {
     edit: "टिप्पणी संपादित करें",
     delete: "टिप्पणी हटाएं",
     deleteConfirm: "यह टिप्पणी स्थायी रूप से हटाएं?",
+    commentRemoved: "वह टिप्पणी हटा दी गई है।",
   },
   markdown: {
     format: {

@@ -196,6 +196,7 @@ export default {
     edit: "Kommentar bearbeiten",
     delete: "Kommentar löschen",
     deleteConfirm: "Diesen Kommentar endgültig löschen?",
+    commentRemoved: "Dieser Kommentar wurde entfernt.",
   },
   markdown: {
     format: {

@@ -194,6 +194,7 @@ export default {
     edit: "Edit komentar",
     delete: "Hapus komentar",
     deleteConfirm: "Hapus permanen komentar ini?",
+    commentRemoved: "Komentar tersebut telah dihapus.",
   },
   markdown: {
     format: {
