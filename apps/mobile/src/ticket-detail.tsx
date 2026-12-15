@@ -3,15 +3,14 @@ import {
   formatCustomFieldValue,
   formatTimestamp,
   readinessReasonText,
-  ApiError,
   type TicketListRow,
 } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { ticketHeaderItems } from "./navigation-actions.tsx";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import {
   useClaimExpiryRefresh,
@@ -24,6 +23,7 @@ import {
   nativeHeaderOptions,
   Body,
   Button,
+  EmptyState,
   ErrorNotice,
   Field,
   Loading,
@@ -39,17 +39,45 @@ import {
 } from "./ui.tsx";
 import { Attachments, Evidence, Activity, Links } from "./ticket-resources.tsx";
 import { Discussion, Relations } from "./collaboration.tsx";
-import type { ScreenProps, Routes } from "./navigation.ts";
+import {
+  isTicketMissingError,
+  relocationTarget,
+  shouldRetryTicketQuery,
+  useProjectNavigation,
+  type ScreenProps,
+  type Routes,
+} from "./navigation.ts";
 import { TicketProperties, propertyChanges } from "./ticket-properties.tsx";
 import { RelocationSheet, ticketMenuItems, useTicketActions } from "./ticket-actions.tsx";
 
 export function TicketDetail(props: ScreenProps<"Ticket">) {
+  const { openTicket } = useProjectNavigation();
+  const { projectId, ticketId, commentId, relocated } = props.route.params;
   return (
     <TicketContent
-      key={`${props.route.params.projectId}:${props.route.params.ticketId}`}
-      projectId={props.route.params.projectId}
-      ticketId={props.route.params.ticketId}
-      commentId={props.route.params.commentId}
+      key={`${projectId}:${ticketId}:${relocated ? "1" : "0"}`}
+      projectId={projectId}
+      ticketId={ticketId}
+      commentId={commentId}
+      relocated={relocated}
+      onRelocated={(next) => {
+        const routes = props.navigation.getState().routes;
+        const previous = routes.length >= 2 ? routes[routes.length - 2] : undefined;
+        const params: Routes["Ticket"] = {
+          projectId: next.projectId,
+          ticketId: next.ticketId,
+          ...(next.commentId ? { commentId: next.commentId } : {}),
+          relocated: true,
+        };
+        if (previous?.name === "Tickets") {
+          openTicket(params, {
+            replace: true,
+            ...(next.projectName ? { projectName: next.projectName } : {}),
+          });
+          return;
+        }
+        props.navigation.dispatch(StackActions.replace("Ticket", params));
+      }}
     />
   );
 }
@@ -57,40 +85,77 @@ export function TicketContent({
   projectId,
   ticketId,
   commentId,
+  relocated = false,
   preview = false,
+  onRelocated,
   onUnavailable,
 }: {
   projectId: string;
   ticketId: string;
   commentId?: string | undefined;
+  relocated?: boolean | undefined;
   preview?: boolean;
+  onRelocated?: (next: {
+    projectId: string;
+    projectName?: string;
+    ticketId: string;
+    commentId?: string;
+  }) => void;
   onUnavailable?: () => void;
 }) {
   const navigation = useNavigation<NativeStackNavigationProp<Routes>>();
+  const { showProjects } = useProjectNavigation();
   const { api } = useConnection(),
     color = usePalette();
   const access = useProjectAccess(projectId),
     now = useNow();
-  const result = useQuery(api.query("get_ticket", { projectId, ticketId }));
-  useClaimExpiryRefresh(projectId, [result.data?.readiness]);
+  const canonicalProjectId = access.project?.id ?? projectId;
+  const result = useQuery({
+    ...api.query("get_ticket", { projectId: canonicalProjectId, ticketId }),
+    retry: shouldRetryTicketQuery,
+  });
+  useClaimExpiryRefresh(canonicalProjectId, [result.data?.readiness]);
+  const missing = isTicketMissingError(result.error);
+  const canResolve = missing && !relocated;
+  const moved = useQuery({
+    ...api.query("resolve_ticket", { ticketId }),
+    enabled: canResolve,
+    retry: false,
+  });
+  const nextTarget = missing
+    ? relocationTarget(canonicalProjectId, ticketId, moved.data, relocated)
+    : null;
+  const relocatedSent = useRef(false);
   useEffect(() => {
-    if (preview && result.error instanceof ApiError && result.error.code === "not_found")
-      onUnavailable?.();
-  }, [preview, result.error, onUnavailable]);
-  const fields = useQuery(api.query("list_custom_fields", { projectId }));
+    if (!nextTarget || relocatedSent.current) return;
+    relocatedSent.current = true;
+    onRelocated?.({
+      ...nextTarget,
+      ...(moved.data?.project.name ? { projectName: moved.data.project.name } : {}),
+      ...(commentId ? { commentId } : {}),
+    });
+  }, [nextTarget, moved.data?.project.name, commentId, onRelocated]);
+  const fields = useQuery({
+    ...api.query("list_custom_fields", {
+      projectId: result.data?.ticket.projectId ?? canonicalProjectId,
+    }),
+    enabled: !!access.project || !!result.data,
+  });
   const update = useOperation("update_ticket");
   const release = useOperation("release_claim"),
     recover = useOperation("recover_claim");
   const [recovering, setRecovering] = useState(false),
     [reason, setReason] = useState(""),
     [relocating, setRelocating] = useState<TicketListRow>();
+  const resolvedProjectId = result.data?.ticket.projectId ?? canonicalProjectId;
+  const resolvedTicketId = result.data?.ticket.id ?? ticketId;
   const more = useTicketActions({
-    projectId,
+    projectId: resolvedProjectId,
     ticket: result.data?.ticket,
     detail: !preview,
     onRelocate: setRelocating,
   });
-  const canEdit = access.canWrite;
+  const canEdit = access.canWrite && !!result.data?.ticket;
   useLayoutEffect(() => {
     if (preview) return;
     navigation.setOptions(
@@ -103,15 +168,59 @@ export function TicketContent({
             canEdit
               ? {
                   title: t("common.action.edit"),
-                  onPress: () => navigation.navigate("Edit", { projectId, ticketId }),
+                  onPress: () =>
+                    navigation.navigate("Edit", {
+                      projectId: resolvedProjectId,
+                      ticketId: resolvedTicketId,
+                    }),
                 }
               : undefined,
             ticketMenuItems(more.actions),
           ),
       }),
     );
-  }, [preview, navigation, projectId, ticketId, canEdit, more.actions]);
-  if (result.isPending) return <Loading />;
+  }, [preview, navigation, resolvedProjectId, resolvedTicketId, canEdit, more.actions]);
+  if (
+    result.isPending ||
+    (canResolve && (moved.isPending || moved.isFetching)) ||
+    (missing && !!nextTarget)
+  )
+    return <Loading />;
+  if (missing && canResolve && moved.error && !isTicketMissingError(moved.error))
+    return (
+      <Screen>
+        <ErrorNotice
+          error={moved.error}
+          retrying={moved.isFetching}
+          onRetry={() => {
+            void result.refetch();
+            void moved.refetch();
+          }}
+        />
+      </Screen>
+    );
+  if (missing)
+    return (
+      <Screen>
+        <EmptyState title={t("detail.page.unavailable")}>
+          <Body muted>{t("detail.page.gone")}</Body>
+          {preview ? (
+            onUnavailable && (
+              <Button plain title={t("detail.page.closePreview")} onPress={onUnavailable} />
+            )
+          ) : (
+            <Button
+              plain
+              title={t("detail.page.backToTickets")}
+              onPress={() => {
+                if (navigation.canGoBack()) navigation.goBack();
+                else showProjects();
+              }}
+            />
+          )}
+        </EmptyState>
+      </Screen>
+    );
   if (!result.data)
     return (
       <Screen>
@@ -151,12 +260,12 @@ export function TicketContent({
       {access.canWrite ? (
         <TicketProperties
           compact
-          projectId={projectId}
+          projectId={ticket.projectId}
           value={ticket}
           disabled={update.isPending}
           onChange={(changes) =>
             update.mutate({
-              projectId,
+              projectId: ticket.projectId,
               ticketId: ticket.id,
               expectedVersion: ticket.version,
               changes: propertyChanges(changes),
@@ -166,10 +275,18 @@ export function TicketContent({
       ) : (
         <View style={styles.actions}>
           <Status ticket={ticket} />
-          <PropertyValue projectId={projectId} property="priority" value={ticket.priority} />
-          <PropertyValue projectId={projectId} property="kind" value={ticket.kind} />
-          <PropertyValue projectId={projectId} property="difficulty" value={ticket.difficulty} />
-          <PropertyValue projectId={projectId} property="assignee" value={ticket.assigneeId} />
+          <PropertyValue projectId={ticket.projectId} property="priority" value={ticket.priority} />
+          <PropertyValue projectId={ticket.projectId} property="kind" value={ticket.kind} />
+          <PropertyValue
+            projectId={ticket.projectId}
+            property="difficulty"
+            value={ticket.difficulty}
+          />
+          <PropertyValue
+            projectId={ticket.projectId}
+            property="assignee"
+            value={ticket.assigneeId}
+          />
         </View>
       )}
       {(ticket.startAt || ticket.dueAt) && (
@@ -178,7 +295,7 @@ export function TicketContent({
         </Text>
       )}
       {ticket.archived && <Body muted>{t("native.detail.archived")}</Body>}
-      <TicketTags projectId={projectId} tags={ticket.labels} scopes={ticket.scopes} />
+      <TicketTags projectId={ticket.projectId} tags={ticket.labels} scopes={ticket.scopes} />
       <ErrorNotice error={result.error ?? release.error ?? update.error ?? more.error} />
       <Markdown>{ticket.description || t("native.detail.noDescription")}</Markdown>
       {ticket.acceptanceCriteria && (
@@ -262,7 +379,11 @@ export function TicketContent({
                       {
                         text: t("native.readiness.release.confirm"),
                         onPress: () =>
-                          release.mutate({ projectId, ticketId: ticket.id, claimId: claim.id }),
+                          release.mutate({
+                            projectId: ticket.projectId,
+                            ticketId: ticket.id,
+                            claimId: claim.id,
+                          }),
                       },
                     ],
                   )
@@ -295,7 +416,7 @@ export function TicketContent({
                 onPress={() => {
                   void recover
                     .mutateAsync({
-                      projectId,
+                      projectId: ticket.projectId,
                       ticketId: ticket.id,
                       claimId: claim.id,
                       reason,

@@ -1,4 +1,5 @@
 import type { ReservedRegion } from "react-native-reserved-regions";
+import type { TicketLayout } from "@kanvil/contracts/navigation";
 
 type Rect = ReservedRegion["frame"];
 type Bounds = Pick<Rect, "width" | "height">;
@@ -117,5 +118,169 @@ export function pinnedSection(
   return {
     index,
     shift: index < 0 || arriving === undefined ? 0 : Math.min(0, arriving - line - size(index)),
+  };
+}
+
+export type TicketDestination = {
+  projectId: string;
+  ticketId: string;
+  commentId?: string;
+  relocated?: boolean;
+};
+
+export type ProjectsRoutePlan =
+  | {
+      mode: "split";
+      projectId: string;
+      collection?: "all" | "planning";
+      layout?: TicketLayout;
+      selectedTicketId: string;
+      selectedCommentId?: string;
+      selectedRelocated?: boolean;
+    }
+  | {
+      mode: "stack";
+      projectId: string;
+      collection?: "all" | "planning";
+      layout?: TicketLayout;
+      ticket: TicketDestination;
+    };
+
+export function splitEligibleLayout(
+  layout?: TicketLayout,
+  collection?: "all" | "planning",
+): boolean {
+  const effective = collection === "planning" ? "list" : (layout ?? "list");
+  return effective === "list" || effective === "board";
+}
+
+export function canUseSplitPane(
+  bounds: Bounds,
+  regions: readonly ReservedRegion[],
+  options: {
+    splitSupported?: boolean;
+    layout?: TicketLayout;
+    collection?: "all" | "planning";
+    preferredWidth?: number;
+    minimumWidth?: number;
+  } = {},
+): boolean {
+  if (options.splitSupported === false) return false;
+  if (!splitEligibleLayout(options.layout, options.collection)) return false;
+  return !paneLayout(bounds, regions, true, options.preferredWidth, options.minimumWidth).collapsed;
+}
+
+// Routes a ticket into the project's split pane when the active display fits both panes, or
+// pushes it above the project's list on compact displays so Back returns to that project.
+export function planTicketNavigation(
+  destination: TicketDestination,
+  options: {
+    useSplitPane: boolean;
+    collection?: "all" | "planning" | undefined;
+    layout?: TicketLayout | undefined;
+  },
+): ProjectsRoutePlan {
+  const { projectId, ticketId, commentId, relocated } = destination;
+  const split = options.useSplitPane && splitEligibleLayout(options.layout, options.collection);
+  if (split)
+    return {
+      mode: "split",
+      projectId,
+      ...(options.collection ? { collection: options.collection } : {}),
+      ...(options.layout ? { layout: options.layout } : {}),
+      selectedTicketId: ticketId,
+      ...(commentId ? { selectedCommentId: commentId } : {}),
+      ...(relocated ? { selectedRelocated: true } : {}),
+    };
+  return {
+    mode: "stack",
+    projectId,
+    ...(options.collection ? { collection: options.collection } : {}),
+    ...(options.layout ? { layout: options.layout } : {}),
+    ticket: {
+      projectId,
+      ticketId,
+      ...(commentId ? { commentId } : {}),
+      ...(relocated ? { relocated: true } : {}),
+    },
+  };
+}
+
+export type TicketsRouteSummary = {
+  name: "Tickets";
+  params: {
+    projectId: string;
+    layout?: TicketLayout | undefined;
+    collection?: "all" | "planning" | undefined;
+  };
+};
+
+export type TicketRouteSummary = {
+  name: "Ticket";
+  params: TicketDestination;
+};
+
+export type StackRouteSummary =
+  | TicketsRouteSummary
+  | TicketRouteSummary
+  | {
+      name:
+        | "Home"
+        | "Edit"
+        | "WorkspaceSettings"
+        | "ProjectSettings"
+        | "AccountSettings"
+        | "Administration"
+        | "CreateWorkspace"
+        | "Import";
+      params?: unknown;
+    };
+
+export type LayoutTransition =
+  | { action: "none" }
+  | { action: "promoteToSplit"; target: TicketDestination; focusTab: boolean }
+  | { action: "pushCompactTicket"; target: TicketDestination };
+
+// Preserves the active ticket and comment anchor across fold/unfold and window-width changes.
+export function reconcileTicketLayoutChange(input: {
+  routes: readonly StackRouteSummary[];
+  useSplitPane: boolean;
+  activeTab?: string | undefined;
+  selectedTicketId?: string | undefined;
+  selectedCommentId?: string | undefined;
+  selectedRelocated?: boolean | undefined;
+  secondaryVisible?: boolean | undefined;
+  sameProject?: (first: string, second: string) => boolean;
+}): LayoutTransition {
+  const { routes, useSplitPane, sameProject = (a, b) => a === b } = input;
+  if (useSplitPane) {
+    if (routes.length !== 2) return { action: "none" };
+    const [first, second] = routes;
+    if (first?.name !== "Tickets" || second?.name !== "Ticket") return { action: "none" };
+    if (!splitEligibleLayout(first.params.layout, first.params.collection))
+      return { action: "none" };
+    if (!sameProject(first.params.projectId, second.params.projectId)) return { action: "none" };
+    return {
+      action: "promoteToSplit",
+      focusTab: input.activeTab === undefined || input.activeTab === "Projects",
+      target: {
+        projectId: first.params.projectId,
+        ticketId: second.params.ticketId,
+        ...(second.params.commentId ? { commentId: second.params.commentId } : {}),
+        ...(second.params.relocated ? { relocated: true } : {}),
+      },
+    };
+  }
+  const top = routes.at(-1);
+  if (top?.name !== "Tickets" || !input.secondaryVisible || !input.selectedTicketId)
+    return { action: "none" };
+  return {
+    action: "pushCompactTicket",
+    target: {
+      projectId: top.params.projectId,
+      ticketId: input.selectedTicketId,
+      ...(input.selectedCommentId ? { commentId: input.selectedCommentId } : {}),
+      ...(input.selectedRelocated ? { relocated: true } : {}),
+    },
   };
 }

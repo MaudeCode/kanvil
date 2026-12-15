@@ -2,7 +2,7 @@ import { createSearchDelay, previousSearch } from "@kanvil/client";
 import { labelOptions } from "./ticket-values.tsx";
 import { useFocusEffect, useIsFocused, usePreventRemove } from "@react-navigation/native";
 import { calendarDay, scheduleWindow } from "@kanvil/contracts/schedule";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Alert, Platform, View, useWindowDimensions } from "react-native";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { z } from "zod";
@@ -80,7 +80,14 @@ import {
 import { TicketSchedule } from "./ticket-schedule.tsx";
 import { TicketContent } from "./ticket-detail.tsx";
 import { SplitView } from "./split-view.tsx";
-import { useSectionDisclosure, useProjectNavigation, type ScreenProps } from "./navigation.ts";
+import { reconcileTicketLayoutChange, splitEligibleLayout } from "./pane-layout.ts";
+import {
+  shouldRetryTicketQuery,
+  useSectionDisclosure,
+  useProjectNavigation,
+  WideNavigation,
+  type ScreenProps,
+} from "./navigation.ts";
 import { fixedFilterChoices } from "./ticket-filters.ts";
 import { ticketSections, sectionEntries, sectionHeaderIndices } from "./ticket-sections.ts";
 
@@ -114,15 +121,19 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     ),
     projectId = project?.id ?? route.params.projectId,
     access = useProjectAccess(projectId);
-  const { contexts } = useProjectNavigation();
+  const { contexts, openTicket } = useProjectNavigation();
+  const wideNavigation = useContext(WideNavigation);
   const projectSwitchItems = useProjectSwitchItems();
   const isFocused = useIsFocused();
   const [initial] = useState(() => contexts.get(projectId));
+  const hasRouteSelection = route.params.selectedTicketId !== undefined;
   const [anchor, setAnchor] = useState(() => initial?.anchor ?? calendarDay(new Date()));
   const [sidebarHidden, setSidebarHidden] = useState(initial?.sidebarHidden ?? false);
   const [splitState, setSplitState] = useState({
-    collapsed: false,
-    secondaryVisible: initial?.secondaryVisible ?? !!initial?.selectedTicketId,
+    collapsed: !wideNavigation,
+    secondaryVisible: hasRouteSelection
+      ? true
+      : (initial?.secondaryVisible ?? !!initial?.selectedTicketId),
   });
   const views = useQuery(api.query("list_views", { projectId })),
     workflow = useQuery(api.query("list_workflow_states", { projectId }));
@@ -131,20 +142,83 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     [filtering, setFiltering] = useState(false),
     [name, setName] = useState(""),
     [focused, setFocused] = useState<TicketListRow>(),
-    [selectedTicketId, setSelectedTicketId] = useState(initial?.selectedTicketId),
+    [selectedTicketId, setSelectedTicketId] = useState(
+      hasRouteSelection ? route.params.selectedTicketId : initial?.selectedTicketId,
+    ),
+    [selectedCommentId, setSelectedCommentId] = useState(
+      hasRouteSelection ? route.params.commentId : initial?.selectedCommentId,
+    ),
+    [selectedRelocated, setSelectedRelocated] = useState(
+      hasRouteSelection ? !!route.params.relocated : (initial?.selectedRelocated ?? false),
+    ),
+    [lastSelectionToken, setLastSelectionToken] = useState(route.params.selectionToken),
     [selection, setSelection] = useState<Map<string, TicketListRow>>(() => new Map()),
     [bulkOpen, setBulkOpen] = useState(false),
     [selecting, setSelecting] = useState(false),
     [error, setError] = useState<unknown>();
+  if (
+    route.params.selectionToken !== undefined &&
+    route.params.selectionToken !== lastSelectionToken
+  ) {
+    setLastSelectionToken(route.params.selectionToken);
+    setSelectedTicketId(route.params.selectedTicketId);
+    setSelectedCommentId(route.params.commentId);
+    setSelectedRelocated(!!route.params.relocated);
+    setSplitState((state) => ({ ...state, secondaryVisible: !!route.params.selectedTicketId }));
+    setSidebarHidden(false);
+  }
   const planning = route.params.collection === "planning";
   const layout = planning ? "list" : (route.params.layout ?? "list");
   const split =
     Platform.OS === "ios" &&
     Number.parseInt(Platform.Version, 10) >= 26 &&
-    (layout === "list" || layout === "board");
+    splitEligibleLayout(layout, route.params.collection);
   // The list and a ticket share the screen only where both fit; a phone pushes the ticket.
   const wide = split && !splitState.collapsed;
   const detailOnly = wide && splitState.secondaryVisible && sidebarHidden;
+  const handleSplitChange = useCallback(
+    (next: { collapsed: boolean; secondaryVisible: boolean }) => {
+      const nextWide = split && !next.collapsed;
+      if (wide && !nextWide && isFocused) {
+        const transition = reconcileTicketLayoutChange({
+          routes: [
+            {
+              name: "Tickets",
+              params: {
+                projectId,
+                layout,
+                ...(route.params.collection ? { collection: route.params.collection } : {}),
+              },
+            },
+          ],
+          useSplitPane: false,
+          selectedTicketId,
+          selectedCommentId,
+          selectedRelocated,
+          secondaryVisible: splitState.secondaryVisible,
+        });
+        if (transition.action === "pushCompactTicket") {
+          setSplitState({ ...next, secondaryVisible: false });
+          navigation.navigate("Ticket", transition.target);
+          return;
+        }
+      }
+      setSplitState(next);
+    },
+    [
+      split,
+      wide,
+      isFocused,
+      projectId,
+      layout,
+      route.params.collection,
+      selectedTicketId,
+      selectedCommentId,
+      selectedRelocated,
+      splitState.secondaryVisible,
+      navigation,
+    ],
+  );
   const exitSelection = useCallback(() => {
     setSelecting(false);
     setSelection(new Map());
@@ -278,8 +352,13 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
   const selected = useQuery({
     ...api.query("get_ticket", { projectId, ticketId: selectedTicketId ?? "none" }),
     enabled: !!selectedTicketId,
+    retry: shouldRetryTicketQuery,
   });
-  const selectedTicket = rows.find((item) => item.id === selectedTicketId) ?? selected.data?.ticket;
+  const selectedTicket =
+    rows.find(
+      (item) => item.id === selectedTicketId || item.key === selectedTicketId?.toUpperCase(),
+    ) ?? selected.data?.ticket;
+  const activeTicketId = selectedTicket?.id ?? selectedTicketId;
   const visibleTicket = wide && splitState.secondaryVisible ? selectedTicket : undefined;
   const newTicket = useCallback(
     () => navigation.navigate("Edit", { projectId }),
@@ -298,9 +377,17 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
         query,
         anchor,
         selectedTicketId,
+        selectedCommentId,
+        selectedRelocated,
         secondaryVisible: splitState.secondaryVisible,
         sidebarHidden,
-        location: route.params,
+        location: {
+          projectId,
+          ...(route.params.name ? { name: route.params.name } : {}),
+          ...(route.params.layout ? { layout: route.params.layout } : {}),
+          ...(route.params.collection ? { collection: route.params.collection } : {}),
+          ...(route.params.viewId ? { viewId: route.params.viewId } : {}),
+        },
         collapsedSections: {
           ...contexts.get(projectId)?.collapsedSections,
           [collection]: [...normalCollapsed],
@@ -314,9 +401,14 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     query,
     anchor,
     selectedTicketId,
+    selectedCommentId,
+    selectedRelocated,
     splitState.secondaryVisible,
     sidebarHidden,
-    route.params,
+    route.params.name,
+    route.params.layout,
+    route.params.collection,
+    route.params.viewId,
     collection,
     normalCollapsed,
   ]);
@@ -411,6 +503,8 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               icon: { type: "sfSymbol" as const, name: "xmark" as const },
               onPress: () => {
                 setSelectedTicketId(undefined);
+                setSelectedCommentId(undefined);
+                setSelectedRelocated(false);
                 setSplitState((state) => ({ ...state, secondaryVisible: false }));
               },
             },
@@ -653,6 +747,8 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
     if (selecting) toggle(ticket);
     else if (wide) {
       setSelectedTicketId(ticket.id);
+      setSelectedCommentId(undefined);
+      setSelectedRelocated(false);
       setSplitState((state) => ({ ...state, secondaryVisible: true }));
     } else navigation.navigate("Ticket", { projectId, ticketId: ticket.id });
   };
@@ -793,7 +889,11 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
                     ticket={ticket}
                     selected={selecting ? selection.has(ticket.id) : undefined}
                     selecting={selecting}
-                    active={split && selectedTicketId === ticket.id}
+                    active={
+                      split &&
+                      !!activeTicketId &&
+                      (activeTicketId === ticket.id || activeTicketId.toUpperCase() === ticket.key)
+                    }
                     eligibilityFiltered={eligibilityFiltered}
                     onPress={() => open(ticket)}
                     onLongPress={() => setFocused(ticket)}
@@ -825,7 +925,12 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
               ticket={item.ticket}
               selected={selecting ? selection.has(item.ticket.id) : undefined}
               selecting={selecting}
-              active={split && selectedTicketId === item.ticket.id}
+              active={
+                split &&
+                !!activeTicketId &&
+                (activeTicketId === item.ticket.id ||
+                  activeTicketId.toUpperCase() === item.ticket.key)
+              }
               eligibilityFiltered={eligibilityFiltered}
               onPress={() => open(item.ticket)}
               onLongPress={() => setFocused(item.ticket)}
@@ -888,16 +993,40 @@ export function Tickets({ route, navigation }: ScreenProps<"Tickets">) {
             secondaryHidden={layout === "board" && !selectedTicketId}
             secondaryActive={wide && !!selectedTicketId && splitState.secondaryVisible}
             primaryHidden={sidebarHidden}
-            onChange={setSplitState}
+            onChange={handleSplitChange}
             secondary={
               selectedTicketId ? (
                 <TicketContent
-                  key={selectedTicketId}
+                  key={`${selectedTicketId}:${selectedRelocated ? "1" : "0"}`}
                   projectId={projectId}
                   ticketId={selectedTicketId}
+                  commentId={selectedCommentId}
+                  relocated={selectedRelocated}
                   preview
+                  onRelocated={(next) => {
+                    if (next.projectId === projectId) {
+                      setSelectedTicketId(next.ticketId);
+                      setSelectedCommentId(next.commentId);
+                      setSelectedRelocated(true);
+                    } else {
+                      openTicket(
+                        {
+                          projectId: next.projectId,
+                          ticketId: next.ticketId,
+                          ...(next.commentId ? { commentId: next.commentId } : {}),
+                          relocated: true,
+                        },
+                        {
+                          replace: true,
+                          ...(next.projectName ? { projectName: next.projectName } : {}),
+                        },
+                      );
+                    }
+                  }}
                   onUnavailable={() => {
                     setSelectedTicketId(undefined);
+                    setSelectedCommentId(undefined);
+                    setSelectedRelocated(false);
                     setSplitState((state) => ({ ...state, secondaryVisible: false }));
                   }}
                 />

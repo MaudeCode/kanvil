@@ -11,17 +11,20 @@ import {
 } from "./navigation-actions.tsx";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Alert, AppState, View, useColorScheme } from "react-native";
+import { Alert, AppState, Platform, View, useColorScheme } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import Constants from "expo-constants";
+import * as Linking from "expo-linking";
 import * as Network from "expo-network";
 import {
   QueryClient,
@@ -30,6 +33,7 @@ import {
   focusManager,
   onlineManager,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { createPrivatePersister } from "./private-cache.ts";
 import { restoreAppearance } from "./theme.ts";
@@ -73,6 +77,7 @@ import {
   Field,
   Heading,
   Loading,
+  RemovableSummary,
   Screen,
   ScreenTitle,
   usePalette,
@@ -84,14 +89,24 @@ import { EditTicket } from "./editor.tsx";
 import { Inbox, Settings, SettingsLayout, SettingsNavigation } from "./settings.tsx";
 import { SplitView, type SplitState } from "./split-view.tsx";
 import {
+  planTicketNavigation,
+  reconcileTicketLayoutChange,
+  type StackRouteSummary,
+} from "./pane-layout.ts";
+import {
   MainNavigation,
   ProjectNavigation,
   useProjectNavigation,
   createProjectContexts,
+  createLinkController,
+  LinkControllerContext,
+  pendingLinkLabel,
+  resolveTicketLink,
   SettingsSidebarVisible,
   WideNavigation,
   settingsRouteId,
-  linkTarget,
+  type LinkSource,
+  type ParsedAppLink,
   type Routes,
   type TabRoutes,
 } from "./navigation.ts";
@@ -108,26 +123,53 @@ import { formatNumber, t } from "@kanvil/contracts/i18n";
 
 const Stack = createNativeStackNavigator<Routes>();
 const Tabs = createNativeBottomTabNavigator<TabRoutes>();
-// A ticket link lands above its project's list, so Back leaves the ticket for that list.
-const linkHosts = z.array(z.string()).catch([]).parse(Constants.expoConfig?.extra?.linkHosts);
-function linkState(path: string) {
-  const target = linkTarget(`kanvil://${path.replace(/^\/+/, "")}`);
-  if (!target) return undefined;
-  if (target.tab !== "Projects" || !target.projectId) return { routes: [{ name: target.tab }] };
-  const { projectId, ticketId, collection } = target;
-  return {
-    routes: [
-      {
-        name: "Projects",
-        state: {
-          routes: [
-            { name: "Tickets", params: { projectId, ...(collection ? { collection } : {}) } },
-            ...(ticketId ? [{ name: "Ticket", params: { projectId, ticketId } }] : []),
-          ],
-        },
-      },
-    ],
-  };
+const splitSupported = Platform.OS === "ios" && Number.parseInt(Platform.Version, 10) >= 26;
+const expoLinkSource: LinkSource = {
+  getInitialURL: () => Linking.getInitialURL(),
+  subscribe: (listener) => {
+    const subscription = Linking.addEventListener("url", ({ url }) => listener(url));
+    return () => subscription.remove();
+  },
+};
+const ticketLayoutSchema = z.enum(["list", "board", "calendar", "timeline"]);
+const ticketsRouteParamsSchema = z.object({
+  projectId: z.string(),
+  layout: ticketLayoutSchema.optional(),
+  collection: z.enum(["all", "planning"]).optional(),
+});
+const ticketRouteParamsSchema = z.object({
+  projectId: z.string(),
+  ticketId: z.string(),
+  commentId: z.string().optional(),
+  relocated: z.boolean().optional(),
+});
+function summarizeStackRoutes(
+  routes: readonly { name: string; params?: unknown }[],
+): StackRouteSummary[] {
+  const result: StackRouteSummary[] = [];
+  for (const route of routes) {
+    if (route.name === "Tickets") {
+      const parsed = ticketsRouteParamsSchema.safeParse(route.params);
+      if (parsed.success) result.push({ name: "Tickets", params: parsed.data });
+      else result.push({ name: "Home" });
+    } else if (route.name === "Ticket") {
+      const parsed = ticketRouteParamsSchema.safeParse(route.params);
+      if (parsed.success)
+        result.push({
+          name: "Ticket",
+          params: {
+            projectId: parsed.data.projectId,
+            ticketId: parsed.data.ticketId,
+            ...(parsed.data.commentId ? { commentId: parsed.data.commentId } : {}),
+            ...(parsed.data.relocated ? { relocated: true } : {}),
+          },
+        });
+      else result.push({ name: "Home" });
+    } else {
+      result.push({ name: "Home" });
+    }
+  }
+  return result;
 }
 const publicCache = new QueryClient();
 // The language root remounts the app; the account's last navigation state brings it back to the
@@ -135,11 +177,13 @@ const publicCache = new QueryClient();
 const navigationStates = new Map<string, NavigationState>();
 export default function App() {
   const color = usePalette();
+  const [links] = useState(() => createLinkController(expoLinkSource));
   const [connection, setConnection] = useState<Connection>(),
     [loaded, setLoaded] = useState(false),
     [error, setError] = useState<unknown>();
   useEffect(() => {
     let mounted = true;
+    const stopLinks = links.start();
     // The first screen already reads the chosen language.
     void Promise.all([startLocale(), restoreAppearance(), AsyncStorage.getItem("kanvil:server")])
       .then(async ([, , url]) => {
@@ -160,17 +204,23 @@ export default function App() {
     );
     return () => {
       mounted = false;
+      stopLinks();
       focus.remove();
       online.remove();
     };
-  }, []);
+  }, [links]);
+  useEffect(() => {
+    if (loaded) links.setInstance(connection?.baseUrl);
+  }, [loaded, connection?.baseUrl, links]);
   async function setServer(url?: string) {
     if (!url) {
+      links.clear("instance_switch");
       await AsyncStorage.removeItem("kanvil:server");
       setConnection(undefined);
       return;
     }
     const next = await connect(url);
+    if (connection && next.baseUrl !== connection.baseUrl) links.clear("instance_switch");
     await AsyncStorage.setItem("kanvil:server", next.baseUrl);
     setConnection(next);
     setError(undefined);
@@ -179,17 +229,19 @@ export default function App() {
     <SafeAreaProvider style={{ backgroundColor: color.surface }}>
       {/* oxlint-disable-next-line react/style-prop-object -- Expo StatusBar takes a color mode string, not a View style. */}
       <StatusBar style="auto" />
-      <LocaleRoot>
-        {!loaded ? (
-          <Loading />
-        ) : connection ? (
-          <ConnectionContext key={connection.baseUrl} value={connection}>
-            <Session onDisconnect={() => setServer()} />
-          </ConnectionContext>
-        ) : (
-          <ServerSetup onConnect={setServer} error={error} />
-        )}
-      </LocaleRoot>
+      <LinkControllerContext value={links}>
+        <LocaleRoot>
+          {!loaded ? (
+            <Loading />
+          ) : connection ? (
+            <ConnectionContext key={connection.baseUrl} value={connection}>
+              <Session onDisconnect={() => setServer()} />
+            </ConnectionContext>
+          ) : (
+            <ServerSetup onConnect={setServer} error={error} />
+          )}
+        </LocaleRoot>
+      </LinkControllerContext>
     </SafeAreaProvider>
   );
 }
@@ -234,8 +286,13 @@ function ServerSetup({
 }
 function Session({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
   const { auth } = useConnection();
+  const links = useContext(LinkControllerContext);
   // oxlint-disable-next-line react/hooks -- The provider is keyed by immutable server origin, so this auth client and its hook stay fixed for this component lifetime.
   const session = auth.useSession();
+  const signedIn = !!session.data;
+  useEffect(() => {
+    if (!session.isPending || signedIn) links?.setSignedIn(signedIn);
+  }, [links, session.isPending, signedIn]);
   if (session.isPending && !session.data) return <Loading />;
   return session.data ? (
     <PrivateWorkspace
@@ -251,6 +308,12 @@ function Session({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
 }
 function Login({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
   const { api, auth, baseUrl } = useConnection();
+  const links = useContext(LinkControllerContext);
+  const pendingLink = useSyncExternalStore(
+    useCallback((listener) => (links ? links.subscribe(listener) : () => {}), [links]),
+    () => links?.peek(baseUrl) ?? null,
+  );
+  const pendingTarget = pendingLink ? pendingLinkLabel(pendingLink.link.target) : null;
   const info = useQuery({
     queryKey: ["info", baseUrl],
     queryFn: () => api.request("/api/v1/info", infoSchema),
@@ -288,7 +351,8 @@ function Login({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
           ? await auth.signIn.social({ provider, callbackURL: "kanvil://auth/callback" })
           : await auth.signIn.email({ email, password }),
       );
-      await auth.getSession();
+      const refreshed = await auth.getSession();
+      if (provider && !refreshed.data) links?.clear("cancel");
     });
   async function sendCode() {
     authResult(
@@ -414,6 +478,14 @@ function Login({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
         <Brand />
         <Heading>{setup ? t("native.login.setupTitle") : t("native.login.signIn")}</Heading>
         <Body muted>{baseUrl}</Body>
+        {pendingTarget && (
+          <RemovableSummary
+            icon="link-outline"
+            value={pendingTarget}
+            label={t("native.ui.dismiss")}
+            onClear={() => links?.clear("cancel")}
+          />
+        )}
         <ErrorNotice error={error ?? info.error} />
         {setup && (
           <>
@@ -589,9 +661,15 @@ function Navigation({
   contexts: ReturnType<typeof createProjectContexts>;
 }) {
   const navigationRef = useNavigationContainerRef<TabRoutes>();
+  const cache = useQueryClient();
+  const links = useContext(LinkControllerContext);
+  const [navReady, setNavReady] = useState(false);
   const [currentProjectId, setCurrentProjectId] = useState<string>();
+  const projectsWideRef = useRef(false);
+  const selectionTokenRef = useRef(0);
+  const linkSeqRef = useRef(0);
   // The project tab reopens on the project that was last open on this device.
-  const { prefix } = useConnection(),
+  const { api, baseUrl, prefix } = useConnection(),
     projectKey = `${prefix}:${useIdentity().id}:project`;
   const [storedProjectId, setStoredProjectId] = useState<string | null>();
   useEffect(() => {
@@ -608,55 +686,216 @@ function Navigation({
   useEffect(() => {
     if (currentProjectId) void AsyncStorage.setItem(projectKey, currentProjectId).catch(() => {});
   }, [projectKey, currentProjectId]);
-  const openTicket = useCallback(
-    (params: Routes["Ticket"]) => {
-      navigationRef.navigate("Projects", { screen: "Ticket", params, initial: false });
-    },
-    [navigationRef],
-  );
-  const onReady = usePushNavigation(navigationRef, openTicket);
   const connection = useLive(),
     color = usePalette(),
     dark = useColorScheme() === "dark",
-    { baseUrl } = useConnection(),
     owner = `${baseUrl}:${useIdentity().id}`;
   const [initialState] = useState(() => navigationStates.get(owner));
-  const { active: activeWorkspace, select: selectWorkspace } = useWorkspace(),
+  const workspace = useWorkspace(),
+    { active: activeWorkspace, select: selectWorkspace } = workspace,
     projects = useAllProjects();
+  const findProject = useCallback(
+    (ref?: string) =>
+      ref
+        ? projects.data?.find((item) => item.id === ref || item.key === ref.toUpperCase())
+        : undefined,
+    [projects.data],
+  );
+  const resetProjectsStack = useCallback(
+    (
+      destination: { index: number; routes: { key?: string; name: string; params?: object }[] },
+      focusTab = true,
+    ) => {
+      const tabs = navigationRef.getRootState();
+      const stack = tabs?.routes.find((item) => item.name === "Projects")?.state;
+      if (stack?.key) {
+        navigationRef.dispatch({
+          type: "RESET",
+          payload: destination,
+          target: stack.key,
+        });
+        if (focusTab) {
+          navigationRef.dispatch({
+            ...TabActions.jumpTo("Projects"),
+            ...(tabs?.key ? { target: tabs.key } : {}),
+          });
+        }
+      } else if (focusTab) {
+        navigationRef.navigate("Projects", { state: destination });
+      }
+    },
+    [navigationRef],
+  );
+  const openTicket = useCallback(
+    (
+      params: Routes["Ticket"],
+      options?: {
+        replace?: boolean;
+        collection?: "all" | "planning";
+        projectName?: string;
+        focusTab?: boolean;
+      },
+    ) => {
+      if (!navigationRef.isReady()) return;
+      const focusTab = options?.focusTab ?? true;
+      const project = findProject(params.projectId);
+      const canonicalProjectId = project?.id ?? params.projectId;
+      const projectAvailable = !!project || !!options?.projectName;
+      const projectName = project?.name ?? options?.projectName;
+      if (projectAvailable) contexts.touch(canonicalProjectId);
+      const savedLocation = contexts.get(canonicalProjectId)?.location;
+      const baseLocation = {
+        ...(savedLocation?.layout ? { layout: savedLocation.layout } : {}),
+        ...(savedLocation?.collection ? { collection: savedLocation.collection } : {}),
+        ...(savedLocation?.viewId ? { viewId: savedLocation.viewId } : {}),
+      };
+      const plan = planTicketNavigation(
+        {
+          projectId: canonicalProjectId,
+          ticketId: params.ticketId,
+          ...(params.commentId ? { commentId: params.commentId } : {}),
+          ...(params.relocated ? { relocated: true } : {}),
+        },
+        {
+          useSplitPane: splitSupported && projectsWideRef.current && projectAvailable,
+          layout: baseLocation.layout,
+          collection: options?.collection ?? baseLocation.collection,
+        },
+      );
+      if (plan.mode === "split") {
+        selectionTokenRef.current += 1;
+        const listParams: Routes["Tickets"] = {
+          ...baseLocation,
+          projectId: plan.projectId,
+          ...(projectName ? { name: projectName } : {}),
+          ...(plan.collection ? { collection: plan.collection } : {}),
+          ...(plan.layout ? { layout: plan.layout } : {}),
+          selectedTicketId: plan.selectedTicketId,
+          ...(plan.selectedCommentId ? { commentId: plan.selectedCommentId } : {}),
+          ...(plan.selectedRelocated ? { relocated: true } : {}),
+          selectionToken: selectionTokenRef.current,
+        };
+        const stack = navigationRef
+          .getRootState()
+          ?.routes.find((item) => item.name === "Projects")?.state;
+        const existing = stack?.routes[0];
+        const existingProjectId =
+          existing?.name === "Tickets"
+            ? ticketsRouteParamsSchema.safeParse(existing.params).data?.projectId
+            : undefined;
+        const existingKey =
+          existing?.key &&
+          existingProjectId &&
+          (findProject(existingProjectId)?.id ?? existingProjectId) === plan.projectId
+            ? existing.key
+            : undefined;
+        resetProjectsStack(
+          {
+            index: 0,
+            routes: [
+              { ...(existingKey ? { key: existingKey } : {}), name: "Tickets", params: listParams },
+            ],
+          },
+          focusTab,
+        );
+      } else {
+        const fallbackProject =
+          findProject(currentProjectId) ??
+          findProject(storedProjectId ?? undefined) ??
+          projects.data?.find((item) => !item.archivedAt);
+        const baseRoute = projectAvailable
+          ? {
+              name: "Tickets",
+              params: {
+                ...baseLocation,
+                projectId: plan.projectId,
+                ...(projectName ? { name: projectName } : {}),
+                ...(plan.collection ? { collection: plan.collection } : {}),
+                ...(plan.layout ? { layout: plan.layout } : {}),
+              },
+            }
+          : fallbackProject
+            ? {
+                name: "Tickets",
+                params: {
+                  ...(contexts.get(fallbackProject.id)?.location?.layout
+                    ? { layout: contexts.get(fallbackProject.id)?.location?.layout }
+                    : {}),
+                  ...(contexts.get(fallbackProject.id)?.location?.collection
+                    ? { collection: contexts.get(fallbackProject.id)?.location?.collection }
+                    : {}),
+                  ...(contexts.get(fallbackProject.id)?.location?.viewId
+                    ? { viewId: contexts.get(fallbackProject.id)?.location?.viewId }
+                    : {}),
+                  projectId: fallbackProject.id,
+                  name: fallbackProject.name,
+                },
+              }
+            : { name: "Home" };
+        resetProjectsStack(
+          {
+            index: 1,
+            routes: [baseRoute, { name: "Ticket", params: plan.ticket }],
+          },
+          focusTab,
+        );
+      }
+      if (projectAvailable) setCurrentProjectId(canonicalProjectId);
+      if (focusTab && project && project.workspaceId !== activeWorkspace?.id)
+        selectWorkspace(project.workspaceId);
+    },
+    [
+      navigationRef,
+      findProject,
+      contexts,
+      resetProjectsStack,
+      currentProjectId,
+      storedProjectId,
+      projects.data,
+      activeWorkspace?.id,
+      selectWorkspace,
+    ],
+  );
+  const onPushReady = usePushNavigation(navigationRef, openTicket);
+  const onReady = useCallback(() => {
+    setNavReady(true);
+    onPushReady();
+  }, [onPushReady]);
   const followRoute = useCallback(() => {
     if (!navigationRef.isReady()) return;
     const projectId = z
       .object({ projectId: z.string() })
       .safeParse(navigationRef.getCurrentRoute()?.params).data?.projectId;
-    const project = projects.data?.find(
-      (item) => item.id === projectId || item.key === projectId?.toUpperCase(),
-    );
+    const project = findProject(projectId);
     if (project) {
       contexts.touch(project.id);
       setCurrentProjectId(project.id);
       if (project.workspaceId !== activeWorkspace?.id) selectWorkspace(project.workspaceId);
     }
-  }, [projects.data, activeWorkspace?.id, selectWorkspace, navigationRef, contexts]);
+  }, [findProject, activeWorkspace?.id, selectWorkspace, navigationRef, contexts]);
   useEffect(followRoute, [followRoute]);
   const switchDestination = useCallback(
-    (projectId?: string, settings = false) => {
+    (projectId?: string, settings = false, collection?: "all" | "planning") => {
       if (!navigationRef.isReady()) return;
       const currentId = z
         .object({ projectId: z.string() })
         .safeParse(navigationRef.getCurrentRoute()?.params).data?.projectId;
-      const current = projects.data?.find(
-        (item) => item.id === currentId || item.key === currentId?.toUpperCase(),
-      );
-      if (projectId) contexts.touch(projectId);
-      if (projectId && !settings && current?.id === projectId) return;
-      const tabs = navigationRef.getRootState();
-      const stack = tabs?.routes.find((item) => item.name === "Projects")?.state;
-      const project = projects.data?.find((item) => item.id === projectId);
-      const params = projectId
+      const current = findProject(currentId);
+      const targetProject = findProject(projectId);
+      const resolvedId = targetProject?.id ?? projectId;
+      if (resolvedId) contexts.touch(resolvedId);
+      if (resolvedId && !settings && !collection && current?.id === resolvedId) return;
+      const saved = resolvedId ? contexts.get(resolvedId)?.location : undefined;
+      const params = resolvedId
         ? {
-            ...contexts.get(projectId)?.location,
-            projectId,
-            ...(project ? { name: project.name } : {}),
+            ...saved,
+            projectId: resolvedId,
+            ...(targetProject ? { name: targetProject.name } : {}),
+            ...(collection ? { collection } : {}),
+            selectedTicketId: undefined,
+            commentId: undefined,
+            relocated: undefined,
+            selectionToken: undefined,
           }
         : undefined;
       // The project's tickets are the tab's first screen; the project list is only its fallback.
@@ -665,28 +904,137 @@ function Navigation({
         routes: params
           ? [
               { name: "Tickets", params },
-              ...(settings ? [{ name: "ProjectSettings", params: { projectId } }] : []),
+              ...(settings ? [{ name: "ProjectSettings", params: { projectId: resolvedId } }] : []),
             ]
           : [{ name: "Home" }],
       };
-      if (stack?.key) {
+      resetProjectsStack(destination);
+      setCurrentProjectId(resolvedId);
+      if (targetProject) selectWorkspace(targetProject.workspaceId);
+    },
+    [navigationRef, findProject, contexts, resetProjectsStack, selectWorkspace],
+  );
+  const handleProjectsSplitChange = useCallback(
+    (state: SplitState) => {
+      const nextWide = splitSupported && !state.collapsed;
+      const previousWide = projectsWideRef.current;
+      projectsWideRef.current = nextWide;
+      if (previousWide || !nextWide || !navigationRef.isReady()) return;
+      const tabs = navigationRef.getRootState();
+      const stack = tabs?.routes.find((item) => item.name === "Projects")?.state;
+      if (!stack?.routes?.length) return;
+      const transition = reconcileTicketLayoutChange({
+        routes: summarizeStackRoutes(stack.routes),
+        useSplitPane: true,
+        activeTab: tabs?.routes[tabs.index]?.name,
+        sameProject: (first, second) =>
+          (findProject(first)?.id ?? first) === (findProject(second)?.id ?? second),
+      });
+      if (transition.action === "promoteToSplit")
+        openTicket(transition.target, { replace: true, focusTab: transition.focusTab });
+    },
+    [navigationRef, findProject, openTicket],
+  );
+  const tabsReady = !workspace.pending && !projects.isPending && storedProjectId !== undefined;
+  const navigateToLink = useCallback(
+    async (parsed: ParsedAppLink) => {
+      const { target } = parsed;
+      const seq = ++linkSeqRef.current;
+      if (target.tab !== "Projects") {
+        const tabs = navigationRef.getRootState();
         navigationRef.dispatch({
-          type: "RESET",
-          payload: destination,
-          target: stack.key,
+          ...TabActions.jumpTo(target.tab),
+          ...(tabs?.key ? { target: tabs.key } : {}),
         });
+        return;
+      }
+      if (!target.projectId) {
+        const tabs = navigationRef.getRootState();
         navigationRef.dispatch({
           ...TabActions.jumpTo("Projects"),
           ...(tabs?.key ? { target: tabs.key } : {}),
         });
-      } else {
-        navigationRef.navigate("Projects", { state: destination });
+        return;
       }
-      setCurrentProjectId(projectId);
-      if (project) selectWorkspace(project.workspaceId);
+      if (!target.ticketId) {
+        switchDestination(target.projectId, false, target.collection);
+        return;
+      }
+      const resolved = await resolveTicketLink(
+        {
+          getTicket: (input) => api.call("get_ticket", input),
+          resolveTicket: (input) => api.call("resolve_ticket", input),
+        },
+        {
+          projectId: target.projectId,
+          ticketId: target.ticketId,
+          ...(target.commentId ? { commentId: target.commentId } : {}),
+        },
+        projects.data,
+      );
+      if (linkSeqRef.current !== seq) return;
+      if (resolved.status === "found") {
+        if (!projects.data?.some((item) => item.id === resolved.projectId)) {
+          await cache
+            .fetchQuery({
+              ...api.query("list_projects", { archived: "include" }),
+              staleTime: 0,
+            })
+            .catch(() => undefined);
+          if (linkSeqRef.current !== seq) return;
+        }
+        openTicket(
+          {
+            projectId: resolved.projectId,
+            ticketId: resolved.ticketId,
+            ...(resolved.commentId ? { commentId: resolved.commentId } : {}),
+            ...(resolved.relocated ? { relocated: true } : {}),
+          },
+          {
+            replace: true,
+            ...(resolved.projectName ? { projectName: resolved.projectName } : {}),
+          },
+        );
+        return;
+      }
+      if (resolved.status === "unavailable") {
+        openTicket(
+          {
+            projectId: resolved.projectId,
+            ticketId: resolved.ticketId,
+            ...(resolved.commentId ? { commentId: resolved.commentId } : {}),
+            relocated: true,
+          },
+          { replace: true },
+        );
+        return;
+      }
+      openTicket(
+        {
+          projectId: resolved.projectId,
+          ticketId: resolved.ticketId,
+          ...(resolved.commentId ? { commentId: resolved.commentId } : {}),
+        },
+        { replace: true },
+      );
     },
-    [navigationRef, projects.data, contexts, selectWorkspace],
+    [api, cache, navigationRef, openTicket, projects.data, switchDestination],
   );
+  useEffect(() => {
+    if (!navReady || !tabsReady || !links) return undefined;
+    let active = true;
+    const drain = () => {
+      if (!active) return;
+      const consumed = links.consume(baseUrl);
+      if (consumed) void navigateToLink(consumed.link);
+    };
+    const unsubscribe = links.subscribe(drain);
+    void Promise.resolve().then(drain);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [navReady, tabsReady, links, baseUrl, navigateToLink]);
   const switchWorkspace = useCallback(
     (workspaceId: string, options?: { reset?: boolean }) => {
       if (workspaceId === activeWorkspace?.id && !options?.reset) return;
@@ -758,15 +1106,10 @@ function Navigation({
           if (state) navigationStates.set(owner, state);
         }}
         theme={theme}
-        linking={{
-          prefixes: ["kanvil://", baseUrl, ...linkHosts.map((host) => `https://${host}`)],
-          filter: (url) => !url.startsWith("kanvil://auth/"),
-          getStateFromPath: linkState,
-        }}
       >
         <View style={{ flex: 1, backgroundColor: color.surface }}>
           <LiveStatus value={connection}>
-            <Home onDisconnect={onDisconnect} />
+            <Home onDisconnect={onDisconnect} onProjectsSplitChange={handleProjectsSplitChange} />
           </LiveStatus>
         </View>
       </NavigationContainer>
@@ -882,10 +1225,12 @@ function BrowsingStack({
   tab,
   onDisconnect,
   initialProjectId,
+  onSplitChange,
 }: {
   tab: keyof TabRoutes;
   onDisconnect: () => Promise<void>;
   initialProjectId?: string | undefined;
+  onSplitChange?: (state: SplitState) => void;
 }) {
   const color = usePalette(),
     workspaceItems = useWorkspaceHeaderItems(tab === "Projects"),
@@ -902,16 +1247,23 @@ function BrowsingStack({
     collapsed: true,
     secondaryVisible: true,
   });
+  const handleSplitChange = useCallback(
+    (next: SplitState) => {
+      setSplitState(next);
+      onSplitChange?.(next);
+    },
+    [onSplitChange],
+  );
   const navigatorLayout = useCallback(
     (props: StackLayoutProps) => (
       <SettingsNavigatorLayout
         {...props}
         settingsRoot={tab === "Settings"}
         splitState={splitState}
-        onSplitChange={setSplitState}
+        onSplitChange={handleSplitChange}
       />
     ),
-    [tab, splitState],
+    [tab, splitState, handleSplitChange],
   );
   return (
     <WideNavigation value={!splitState.collapsed}>
@@ -1069,7 +1421,13 @@ function BrowsingStack({
     </WideNavigation>
   );
 }
-function Home({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
+function Home({
+  onDisconnect,
+  onProjectsSplitChange,
+}: {
+  onDisconnect: () => Promise<void>;
+  onProjectsSplitChange: (state: SplitState) => void;
+}) {
   const workspace = useWorkspace(),
     color = usePalette();
   const { api } = useConnection(),
@@ -1111,6 +1469,7 @@ function Home({ onDisconnect }: { onDisconnect: () => Promise<void> }) {
             tab="Projects"
             onDisconnect={onDisconnect}
             initialProjectId={initialProjectId}
+            onSplitChange={onProjectsSplitChange}
           />
         )}
       </Tabs.Screen>
