@@ -104,7 +104,6 @@ export function PreviewActions({
   shared?: boolean;
   preview: TicketPreview;
 }) {
-  const hash = useRouterState({ select: (state) => state.location.hash });
   return (
     <>
       <IconButton
@@ -117,7 +116,6 @@ export function PreviewActions({
                 : "/projects/$projectId/tickets/$ticketId"
             }
             params={{ projectId, ticketId }}
-            {...(hash ? { hash } : {})}
           />
         }
       >
