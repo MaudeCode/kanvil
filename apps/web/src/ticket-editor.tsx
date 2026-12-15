@@ -260,10 +260,10 @@ export function TicketEditor({
   };
   const set = <K extends keyof Fields>(key: K, value: Fields[K]) => setFields({ [key]: value });
   const setCustomField = (fieldId: string, value: Fields["customFields"][string]) => {
-    const nextCustomFields = { ...latest.current.fields.customFields };
-    if (value === null) delete nextCustomFields[fieldId];
-    else nextCustomFields[fieldId] = value;
-    setFields({ customFields: nextCustomFields }, fieldId);
+    setFields(
+      { customFields: { ...latest.current.fields.customFields, [fieldId]: value } },
+      fieldId,
+    );
   };
   const chooseConflict = (key: DraftConflictKey, choice: DraftChoice) => {
     setValidationError(undefined);

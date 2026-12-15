@@ -755,6 +755,9 @@ export function validateTicketDraft(
               code: "required",
               message: t("detail.editor.validationRequired", { field: definition.name }),
             });
+        } else if (!options.serverTicket) {
+          // Preserve explicit clears on creation so the server does not re-apply the field's default.
+          nextCustomFields[id] = null;
         }
       } catch {
         issues.push({
@@ -796,7 +799,8 @@ export function validateTicketDraft(
     }
   } else {
     for (const [id, value] of Object.entries(fields.customFields))
-      if (value !== null && value !== undefined) nextCustomFields[id] = value;
+      if (value !== undefined && (value !== null || !options?.serverTicket))
+        nextCustomFields[id] = value;
   }
 
   const parsed = ticketFields

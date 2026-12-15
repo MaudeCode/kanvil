@@ -698,10 +698,10 @@ function Editor({
             field={field}
             value={fields.customFields[field.id]}
             onChange={(value) => {
-              const nextCustomFields = { ...draft.fields.customFields };
-              if (value === null) delete nextCustomFields[field.id];
-              else nextCustomFields[field.id] = value;
-              updateFields({ customFields: nextCustomFields }, field.id);
+              updateFields(
+                { customFields: { ...draft.fields.customFields, [field.id]: value } },
+                field.id,
+              );
             }}
           />
         ))}

@@ -630,12 +630,32 @@ describe("three-way draft merge matrix", () => {
     expect(clearRequired.ok).toBe(false);
 
     // New ticket omitting a required field with a default succeeds, but missing one without default fails.
+    const optionalWithDefault: CustomField = {
+      id: fieldCheckId,
+      projectId,
+      name: "Customer visible",
+      type: "checkbox",
+      required: false,
+      options: [],
+      defaultValue: true,
+      version: 1,
+    };
     const newDraft = createTicketDraft();
     const createWithDefault = validateTicketDraft(
-      { ...newDraft.fields, title: "New ticket", customFields: { [fieldTextId]: "Acme" } },
-      { customFields: defs, workflowStates },
+      {
+        ...newDraft.fields,
+        title: "New ticket",
+        customFields: { [fieldTextId]: "Acme", [fieldCheckId]: null },
+      },
+      { customFields: [...defs, optionalWithDefault], workflowStates },
     );
     expect(createWithDefault.ok).toBe(true);
+    if (createWithDefault.ok) {
+      expect(createWithDefault.values.customFields).toEqual({
+        [fieldTextId]: "Acme",
+        [fieldCheckId]: null,
+      });
+    }
 
     const createMissingRequired = validateTicketDraft(
       { ...newDraft.fields, title: "New ticket", customFields: {} },
