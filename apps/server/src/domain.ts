@@ -454,22 +454,112 @@ export async function context(
   requirePermission(access.permissions, permission, "project");
   return { ...ctx, project: toProject(row), role: access.role, permissions: access.permissions };
 }
+const uuidIdentifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export async function getTickets(ctx: Context, identifiers: readonly string[]) {
+  if (!identifiers.length) return [];
+  const projectId = project(ctx).id;
+  const uuids = new Set<string>();
+  const keys = new Set<string>();
+  for (const identifier of identifiers)
+    if (uuidIdentifier.test(identifier)) uuids.add(identifier.toLowerCase());
+    else keys.add(identifier.toUpperCase());
+  const direct = await ctx.db
+    .select()
+    .from(tickets)
+    .where(
+      and(
+        eq(tickets.projectId, projectId),
+        or(
+          uuids.size ? inArray(tickets.id, [...uuids]) : undefined,
+          keys.size ? inArray(tickets.key, [...keys]) : undefined,
+        ),
+      ),
+    );
+  const byId = new Map(direct.map((row) => [row.id.toLowerCase(), row]));
+  const byKey = new Map(direct.map((row) => [row.key.toUpperCase(), row]));
+  const unresolvedKeys = [...keys].filter((key) => !byKey.has(key));
+  const aliasByKey = new Map<string, string>();
+  const prefixSet = new Set<string>();
+  const byNumber = new Map<number, typeof tickets.$inferSelect>();
+  if (unresolvedKeys.length) {
+    const aliasRows = await ctx.db
+      .select({ key: ticketAliases.key, ticketId: ticketAliases.ticketId })
+      .from(ticketAliases)
+      .where(inArray(ticketAliases.key, unresolvedKeys));
+    for (const row of aliasRows) aliasByKey.set(row.key.toUpperCase(), row.ticketId.toLowerCase());
+    const issued = unresolvedKeys.flatMap((key) => {
+      if (aliasByKey.has(key)) return [];
+      const [, prefix, number] = issuedKey.exec(key) ?? [];
+      return prefix && number ? [{ prefix, number: Number(number) }] : [];
+    });
+    const prefixes = [...new Set(issued.map((item) => item.prefix))];
+    if (prefixes.length) {
+      const ownedPrefixes = await ctx.db
+        .select({ prefix: projectPrefixes.prefix })
+        .from(projectPrefixes)
+        .where(
+          and(eq(projectPrefixes.projectId, projectId), inArray(projectPrefixes.prefix, prefixes)),
+        );
+      for (const row of ownedPrefixes) prefixSet.add(row.prefix);
+    }
+    for (const row of direct) byNumber.set(row.number, row);
+    const extraIds = [...new Set([...aliasByKey.values()].filter((id) => !byId.has(id)))];
+    const extraNumbers = [
+      ...new Set(
+        issued
+          .filter((item) => prefixSet.has(item.prefix) && !byNumber.has(item.number))
+          .map((item) => item.number),
+      ),
+    ];
+    if (extraIds.length || extraNumbers.length) {
+      const extra = await ctx.db
+        .select()
+        .from(tickets)
+        .where(
+          and(
+            eq(tickets.projectId, projectId),
+            or(
+              extraIds.length ? inArray(tickets.id, extraIds) : undefined,
+              extraNumbers.length ? inArray(tickets.number, extraNumbers) : undefined,
+            ),
+          ),
+        );
+      for (const row of extra) {
+        byId.set(row.id.toLowerCase(), row);
+        byKey.set(row.key.toUpperCase(), row);
+        byNumber.set(row.number, row);
+      }
+    }
+  }
+  return identifiers.map((identifier) => {
+    let ticket: typeof tickets.$inferSelect | undefined;
+    if (uuidIdentifier.test(identifier)) {
+      ticket = byId.get(identifier.toLowerCase());
+    } else {
+      const key = identifier.toUpperCase();
+      ticket = byKey.get(key);
+      if (!ticket) {
+        const aliasId = aliasByKey.get(key);
+        if (aliasId) ticket = byId.get(aliasId);
+      }
+      if (!ticket) {
+        const [, prefix, number] = issuedKey.exec(key) ?? [];
+        if (prefix && number && prefixSet.has(prefix)) ticket = byNumber.get(Number(number));
+      }
+    }
+    const found = requireRow(ticket);
+    // An intake credential sees only the tickets it created that are still quarantined, so it
+    // cannot probe any other ticket.
+    if (
+      intakeOnly(ctx.actor) &&
+      !(found.intakeCredentialId === ctx.actor.ownerId && intakeQuarantined(found))
+    )
+      fail(404, "not_found", "The requested record was not found");
+    return found;
+  });
+}
 export async function getTicket(ctx: Context, identifier: string) {
-  const ticket = one(
-    await ctx.db
-      .select()
-      .from(tickets)
-      .where(and(eq(tickets.projectId, project(ctx).id), ticketMatch(identifier)))
-      .limit(1),
-  );
-  // An intake credential sees only the tickets it created that are still quarantined, so it
-  // cannot probe any other ticket.
-  if (
-    intakeOnly(ctx.actor) &&
-    !(ticket.intakeCredentialId === ctx.actor.ownerId && intakeQuarantined(ticket))
-  )
-    fail(404, "not_found", "The requested record was not found");
-  return ticket;
+  return one(await getTickets(ctx, [identifier]));
 }
 export type PendingEvent = {
   type: string;
@@ -489,6 +579,22 @@ export async function insertAll<T, R>(
     out.push(...(await insert(rows.slice(at, at + insertBatch))));
   return out;
 }
+// Follows each (ticket, user) pair once; duplicates are ignored.
+export async function subscribeMany(
+  ctx: Context,
+  entries: readonly { projectId: string; ticketId: string; userId: string }[],
+) {
+  const unique = [
+    ...new Map(
+      entries.map((entry) => [`${entry.projectId}:${entry.ticketId}:${entry.userId}`, entry]),
+    ).values(),
+  ];
+  for (let at = 0; at < unique.length; at += insertBatch)
+    await ctx.db
+      .insert(subscriptions)
+      .values(unique.slice(at, at + insertBatch))
+      .onConflictDoNothing();
+}
 // Follows a ticket for each user once; duplicates are ignored.
 export async function subscribe(
   ctx: Context,
@@ -496,12 +602,10 @@ export async function subscribe(
   ticketId: string,
   userIds: readonly (string | null | undefined)[],
 ) {
-  const ids = [...new Set(userIds.filter((id): id is string => !!id))];
-  if (ids.length)
-    await ctx.db
-      .insert(subscriptions)
-      .values(ids.map((userId) => ({ projectId, ticketId, userId })))
-      .onConflictDoNothing();
+  await subscribeMany(
+    ctx,
+    userIds.filter((id): id is string => !!id).map((userId) => ({ projectId, ticketId, userId })),
+  );
 }
 type NewEvent = Omit<typeof events.$inferInsert, "id" | "createdAt">;
 // The clock row stays locked until commit. Concurrent projects can prepare in parallel,
@@ -812,19 +916,34 @@ export function ownsLiveClaim(ctx: Context, claim: typeof claims.$inferSelect) {
     ctx.permissions.includes("ticket.write")
   );
 }
+export function assertTicketClaim(
+  ctx: Context,
+  ticket: typeof tickets.$inferSelect,
+  claim: typeof claims.$inferSelect | undefined,
+  claimId?: string,
+) {
+  if (!ctx.actor.machine) return;
+  if (claim && (claim.id !== claimId || !ownsLiveClaim(ctx, claim)))
+    fail(409, "claim_conflict", "An active matching claim is required for this worker write");
+  if (!claim && (claimId || ticket.claimRequired))
+    fail(409, "claim_conflict", "This ticket requires current ownership for worker writes");
+}
+export async function loadTicketClaims(ctx: Context, ticketIds: readonly string[]) {
+  if (!ctx.actor.machine || !ticketIds.length) return new Map<string, typeof claims.$inferSelect>();
+  const rows = await ctx.db
+    .select()
+    .from(claims)
+    .where(inArray(claims.ticketId, [...ticketIds]));
+  return new Map(rows.map((row) => [row.ticketId, row]));
+}
 export async function assertWorkerClaim(
   ctx: Context,
   ticket: typeof tickets.$inferSelect,
   claimId?: string,
 ) {
   if (!ctx.actor.machine) return;
-  const claim = (
-    await ctx.db.select().from(claims).where(eq(claims.ticketId, ticket.id)).limit(1)
-  )[0];
-  if (claim && (claim.id !== claimId || !ownsLiveClaim(ctx, claim)))
-    fail(409, "claim_conflict", "An active matching claim is required for this worker write");
-  if (!claim && (claimId || ticket.claimRequired))
-    fail(409, "claim_conflict", "This ticket requires current ownership for worker writes");
+  const held = await loadTicketClaims(ctx, [ticket.id]);
+  assertTicketClaim(ctx, ticket, held.get(ticket.id), claimId);
 }
 // Workflow and custom-field definition changes rewrite their tickets as project administration.
 // A recorded ownership requirement without a claim does not stop them; any claim, live or expired
