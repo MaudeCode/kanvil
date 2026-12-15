@@ -1,10 +1,16 @@
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { BrokerSettings } from "@kanvil/contracts/instance";
-import { createRealtime } from "./realtime.ts";
-import type { Realtime } from "./realtime.ts";
+import {
+  createRealtime,
+  globalWakeup,
+  globalWakeupEventTypes,
+  maxWakeupProjects,
+  type Realtime,
+  type Wakeup,
+} from "./realtime.ts";
 import { createCleanup } from "./cleanup.ts";
 import { createWakeupBus } from "./adapters/wakeup-buses.ts";
 import { bounded } from "./adapters/rabbitmq.ts";
@@ -12,10 +18,14 @@ import type { WakeupBus, WakeupBusFactory } from "./adapters/ports.ts";
 import type { Config } from "./config.ts";
 import type { Database } from "./database.ts";
 import type { Instance } from "./instance.ts";
-import { deliveryCheckpoints, eventClock } from "./schema.ts";
+import { deliveryCheckpoints, eventClock, events } from "./schema.ts";
 import { fail } from "./domain.ts";
 
-const messageSchema = z.object({ instanceId: z.uuid(), cursor: z.string().regex(/^\d+$/) });
+const messageSchema = z.object({
+  instanceId: z.uuid(),
+  cursor: z.string().regex(/^\d+$/),
+  projectIds: z.array(z.uuid()).min(1).max(maxWakeupProjects).optional(),
+});
 export function brokerEndpoint(settings: BrokerSettings) {
   if (!settings.url) return "";
   const url = new URL(settings.url);
@@ -61,11 +71,18 @@ async function initializeEventDelivery(
     pending: Promise<void> | undefined,
     dirty = false,
     error: string | null = null;
-  const wake = () => emitter.emit("change");
+  const wake = (wakeup: Wakeup = globalWakeup) => emitter.emit("change", wakeup);
   function receive(message: string) {
     try {
       const parsed = messageSchema.safeParse(JSON.parse(message));
-      if (parsed.success && parsed.data.instanceId === identity) wake();
+      if (parsed.success && parsed.data.instanceId === identity) {
+        const cursor = BigInt(parsed.data.cursor);
+        wake(
+          parsed.data.projectIds
+            ? { global: false, cursor, projectIds: parsed.data.projectIds }
+            : { global: true, cursor },
+        );
+      }
     } catch {
       /* A shared exchange can contain other applications' messages. */
     }
@@ -84,17 +101,19 @@ async function initializeEventDelivery(
           .digest("hex");
         bus = await factory({ provider: "rabbitmq", config: settings }, receive, () => {
           if (!closed) {
-            wake();
+            wake(globalWakeup);
             trigger();
           }
         });
       }
       error = null;
-      wake();
+      wake(globalWakeup);
     }
     if (!bus) return;
     if (!bus.ready()) {
+      const hadError = error !== null;
       error = "RabbitMQ is unavailable. PostgreSQL is delivering event wakeups.";
+      if (!hadError) wake(globalWakeup);
       return;
     }
     await database.db.transaction(async (tx) => {
@@ -110,7 +129,25 @@ async function initializeEventDelivery(
             .where(eq(deliveryCheckpoints.destination, destination))
         )[0]?.cursor ?? 0n;
       if (clock <= checkpoint) return;
-      await bus?.publish(JSON.stringify({ instanceId: identity, cursor: clock.toString() }));
+      const scope = await tx
+        .selectDistinct({
+          projectId: events.projectId,
+          global: sql<boolean>`${inArray(events.type, globalWakeupEventTypes)}`,
+        })
+        .from(events)
+        .where(and(gt(events.id, checkpoint), lte(events.id, clock)))
+        .limit(maxWakeupProjects + 1);
+      const projectIds =
+        scope.length > 0 && scope.length <= maxWakeupProjects && scope.every((row) => !row.global)
+          ? [...new Set(scope.map((row) => row.projectId))]
+          : undefined;
+      await bus?.publish(
+        JSON.stringify({
+          instanceId: identity,
+          cursor: clock.toString(),
+          ...(projectIds ? { projectIds } : {}),
+        }),
+      );
       await tx
         .insert(deliveryCheckpoints)
         .values({ destination, cursor: clock })
@@ -128,17 +165,18 @@ async function initializeEventDelivery(
         try {
           await process();
         } catch {
+          const hadError = error !== null;
           error = "RabbitMQ is unavailable. PostgreSQL is delivering event wakeups.";
           if (!bus) fingerprint = "";
-          wake();
+          if (!hadError) wake(globalWakeup);
         }
       }
     })().finally(() => {
       pending = undefined;
     });
   }
-  const unsubscribe = postgres.subscribe(() => {
-    if (!bus?.ready() || error) wake();
+  const unsubscribe = postgres.subscribe((wakeup) => {
+    if (!bus?.ready() || error) wake(wakeup);
     trigger();
   });
   cleanup.add("broker connection", async () => {
@@ -150,7 +188,6 @@ async function initializeEventDelivery(
   });
   cleanup.add("PostgreSQL subscription", unsubscribe);
   const timer = setInterval(() => {
-    if (error) wake();
     trigger();
   }, 1000);
   timer.unref();
@@ -160,7 +197,7 @@ async function initializeEventDelivery(
   });
   trigger();
   return {
-    subscribe(listener: () => void) {
+    subscribe(listener: (wakeup: Wakeup) => void) {
       emitter.on("change", listener);
       return () => {
         emitter.off("change", listener);

@@ -47,8 +47,10 @@ import {
   json,
   requireRow,
   type Actor,
+  type EventBatch,
   one,
 } from "./domain.ts";
+import { createEventStreamHub } from "./realtime.ts";
 import { createMcp } from "./mcp.ts";
 import { emailCodesAvailable, signInProviders } from "./auth.ts";
 import { deliverySecrets } from "./sealing.ts";
@@ -152,6 +154,8 @@ async function initializeApplication(
     access = createAccess(auth, domain, config, database),
     realtime = await adapters.realtime(config, instance, integrationDatabase);
   cleanup.add("realtime", () => realtime.close());
+  const eventStreams = createEventStreamHub(realtime, domain, access);
+  cleanup.add("event streams", () => eventStreams.close());
   const unsubscribeJobs = realtime.subscribe(() => {
     void blobs.sync().catch(() => {});
     void search.sync().catch(() => {});
@@ -567,6 +571,7 @@ async function initializeApplication(
         .where(and(eq(apikey.id, id), eq(apikey.referenceId, identity.id))),
     );
     await auth.api.deleteApiKey({ body: { keyId: id }, headers: c.req.raw.headers });
+    eventStreams.invalidateCredential(id);
     return Response.json({ ok: true });
   });
   app.get("/api/v1/snapshot", async (c) =>
@@ -747,90 +752,34 @@ async function initializeApplication(
   app.get("/api/v1/events", async (c) => {
     const projectId = c.req.query("projectId");
     const raw = c.req.query("cursor") ?? c.req.header("last-event-id");
-    let cursor =
-      raw === undefined
-        ? one(await database.db.select().from(eventClock).where(eq(eventClock.id, 1))).value
-        : BigInt(
-            z
-              .string()
-              .regex(/^\d{1,19}$/)
-              .parse(raw),
-          );
-    await domain.readEvents(c.get("actor"), cursor, projectId);
+    const actor = c.get("actor");
+    const connectGeneration = eventStreams.generation();
+    const initialScope = await eventStreams.resolveInitialScope(actor, projectId);
+    let initialBatch: EventBatch;
+    if (raw === undefined) {
+      const clock = await eventStreams.readClock();
+      initialBatch = { items: [], cursor: clock.value };
+    } else {
+      const cursor = BigInt(
+        z
+          .string()
+          .regex(/^\d{1,19}$/)
+          .parse(raw),
+      );
+      initialBatch = await domain.readEventBatch(initialScope, cursor);
+    }
     c.header("X-Accel-Buffering", "no");
     c.header("Cache-Control", "no-cache, no-transform");
     return streamSSE(c, async (stream) => {
-      let active = true,
-        busy = false,
-        again = false;
-      let finish: () => void;
-      const done = new Promise<void>((resolve) => {
-        finish = resolve;
+      await eventStreams.serve({
+        request: c.req.raw,
+        actor,
+        rawProjectId: projectId,
+        initialScope,
+        initialBatch,
+        connectGeneration,
+        stream,
       });
-      const stop = () => {
-        if (!active) return;
-        active = false;
-        clearInterval(heartbeat);
-        unsubscribe();
-        unsubscribeClose();
-        finish();
-      };
-      const pump = async () => {
-        if (!active) return;
-        if (busy) {
-          again = true;
-          return;
-        }
-        busy = true;
-        try {
-          do {
-            if (!active) break;
-            again = false;
-            const identity = await access.revalidate(c.req.raw, c.get("actor"));
-            const batch = await domain.readEvents(identity, cursor, projectId);
-            for (const event of batch.items) {
-              if (!active) break;
-              await stream.writeSSE({
-                event: "change",
-                id: event.id.toString(),
-                data: JSON.stringify(json(event)),
-              });
-            }
-            cursor = batch.cursor;
-            if (active)
-              await stream.writeSSE({
-                event: "checkpoint",
-                id: cursor.toString(),
-                data: JSON.stringify({ cursor: cursor.toString() }),
-              });
-            if (batch.items.length === 200) again = true;
-          } while (again);
-        } catch (error) {
-          if (active && error instanceof ApiError)
-            await stream
-              .writeSSE({
-                event: "error",
-                data: JSON.stringify({
-                  status: error.status,
-                  code: error.code,
-                  message: error.message,
-                }),
-              })
-              .catch(() => {});
-          stop();
-        } finally {
-          busy = false;
-        }
-      };
-      const schedule = () => {
-        void pump();
-      };
-      const unsubscribe = realtime.subscribe(schedule),
-        unsubscribeClose = realtime.onClose(stop);
-      const heartbeat = setInterval(schedule, 15_000);
-      stream.onAbort(stop);
-      await pump();
-      await done;
     });
   });
 

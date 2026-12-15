@@ -99,6 +99,29 @@ export async function projectAccess(
     permissions: (await permissionsOf(db, [result.roleId]))(result.roleId),
   };
 }
+// Shared authorization predicate for readable projects; used by project listings and event replay.
+export function accessibleProjectsWhere(
+  actor: Actor,
+  workspaceId?: string,
+  archived: "include" | "exclude" | "only" = "include",
+) {
+  return and(
+    isNull(projects.deletedAt),
+    archived === "include"
+      ? undefined
+      : archived === "only"
+        ? isNotNull(projects.archivedAt)
+        : isNull(projects.archivedAt),
+    workspaceId ? eq(projects.workspaceId, workspaceId) : undefined,
+    !canAccessQuarantined(actor) ? eq(projects.quarantined, false) : undefined,
+    actor.admin ? undefined : isNotNull(projectRoleSQL(actor.id, projects.id)),
+    actor.projectIds
+      ? actor.projectIds.length
+        ? inArray(projects.id, [...actor.projectIds])
+        : sql`false`
+      : undefined,
+  );
+}
 // Deleted projects never appear. Archived ones do unless the caller lists only active work.
 export async function accessibleProjectRows(
   db: Context["db"],
@@ -109,23 +132,6 @@ export async function accessibleProjectRows(
   return db
     .select()
     .from(projects)
-    .where(
-      and(
-        isNull(projects.deletedAt),
-        archived === "include"
-          ? undefined
-          : archived === "only"
-            ? isNotNull(projects.archivedAt)
-            : isNull(projects.archivedAt),
-        workspaceId ? eq(projects.workspaceId, workspaceId) : undefined,
-        !canAccessQuarantined(actor) ? eq(projects.quarantined, false) : undefined,
-        actor.admin ? undefined : isNotNull(projectRoleSQL(actor.id, projects.id)),
-        actor.projectIds
-          ? actor.projectIds.length
-            ? inArray(projects.id, [...actor.projectIds])
-            : sql`false`
-          : undefined,
-      ),
-    )
+    .where(accessibleProjectsWhere(actor, workspaceId, archived))
     .orderBy(projects.position, projects.name);
 }

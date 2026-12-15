@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { credentialProjectsSchema, scopes } from "@kanvil/contracts";
+import { credentialProjectsSchema, hasAdminRole, scopes } from "@kanvil/contracts";
 import { fail, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import type { Database } from "./database.ts";
-import { apikey } from "./auth-schema.ts";
+import { apikey, user } from "./auth-schema.ts";
 import { eq } from "drizzle-orm";
 
 const credentialPermissions = z.object({ kanvil: z.array(z.enum(scopes)) });
@@ -57,6 +57,16 @@ function storedJson(value: unknown): unknown {
     return null;
   }
 }
+function parseCredentialAccess(key: { permissions?: unknown; metadata?: unknown }) {
+  const permissions = credentialPermissions.safeParse(storedJson(key.permissions));
+  const metadata = credentialProjectsSchema.safeParse(storedJson(key.metadata));
+  if (!permissions.success || !metadata.success)
+    fail(403, "invalid_credential_scope", "This credential has no valid project permissions");
+  return {
+    scopes: permissions.data.kanvil,
+    ...(metadata.data.projectIds === null ? {} : { projectIds: metadata.data.projectIds }),
+  };
+}
 export function createAccess(auth: Auth, domain: Domain, config: Config, database: Database) {
   async function credentialActor(key: {
     id: string;
@@ -64,15 +74,11 @@ export function createAccess(auth: Auth, domain: Domain, config: Config, databas
     permissions?: unknown;
     metadata?: unknown;
   }) {
-    const permissions = credentialPermissions.safeParse(storedJson(key.permissions));
-    const metadata = credentialProjectsSchema.safeParse(storedJson(key.metadata));
-    if (!permissions.success || !metadata.success)
-      fail(403, "invalid_credential_scope", "This credential has no valid project permissions");
+    const parsed = parseCredentialAccess(key);
     return domain.actor(key.referenceId, {
       ownerId: key.id,
       apiKey: true,
-      scopes: permissions.data.kanvil,
-      ...(metadata.data.projectIds === null ? {} : { projectIds: metadata.data.projectIds }),
+      ...parsed,
     });
   }
   async function authenticate(request: Request): Promise<Actor> {
@@ -94,17 +100,43 @@ export function createAccess(auth: Auth, domain: Domain, config: Config, databas
       session.session.impersonatedBy ? undefined : session.session.createdAt,
     );
   }
-  async function revalidate(request: Request, identity: Actor) {
+  async function revalidate(request: Request, identity: Actor): Promise<Actor> {
     if (!identity.machine) return authenticate(request);
-    const key = (await database.db.select().from(apikey).where(eq(apikey.id, identity.ownerId)))[0];
+    // A stream frame is not a new API request. Join key and account in one read without consuming rate allowance.
+    const row = (
+      await database.db
+        .select({
+          id: apikey.id,
+          referenceId: apikey.referenceId,
+          enabled: apikey.enabled,
+          expiresAt: apikey.expiresAt,
+          permissions: apikey.permissions,
+          metadata: apikey.metadata,
+          userId: user.id,
+          userRole: user.role,
+          userBanned: user.banned,
+        })
+        .from(apikey)
+        .leftJoin(user, eq(user.id, apikey.referenceId))
+        .where(eq(apikey.id, identity.ownerId))
+        .limit(1)
+    )[0];
     if (
-      !key?.enabled ||
-      key.referenceId !== identity.id ||
-      (key.expiresAt && key.expiresAt <= new Date())
+      !row?.enabled ||
+      row.referenceId !== identity.id ||
+      (row.expiresAt && row.expiresAt <= new Date())
     )
       fail(401, "unauthorized", "The API credential is invalid or expired");
-    // A stream frame is not a new API request. Keep access current without consuming rate allowance.
-    return credentialActor(key);
+    if (!row.userId) fail(404, "not_found", "The requested record was not found");
+    if (row.userBanned) fail(403, "account_disabled", "This account is disabled");
+    return {
+      id: row.referenceId,
+      admin: hasAdminRole(row.userRole),
+      machine: true,
+      ownerId: row.id,
+      apiKey: true,
+      ...parseCredentialAccess(row),
+    };
   }
   function checkOrigin(request: Request) {
     if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return;
@@ -116,3 +148,4 @@ export function createAccess(auth: Auth, domain: Domain, config: Config, databas
   }
   return { authenticate, revalidate, checkOrigin };
 }
+export type AccessControl = ReturnType<typeof createAccess>;

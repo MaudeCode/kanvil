@@ -120,9 +120,9 @@ describe.skipIf(!brokerUrl)("optional RabbitMQ event delivery", () => {
         (await fixture.database.pool.query("SELECT broker_config FROM instance_settings")).rows,
       ),
     ).not.toContain(proxyUrl);
-    let wakes = 0;
-    const unsubscribe = second.realtime.subscribe(() => {
-      wakes++;
+    const wakes: { global: boolean; projectIds?: readonly string[] }[] = [];
+    const unsubscribe = second.realtime.subscribe((wakeup) => {
+      wakes.push(wakeup);
     });
     const client = createClient({
       baseUrl: "http://localhost:5180",
@@ -133,10 +133,14 @@ describe.skipIf(!brokerUrl)("optional RabbitMQ event delivery", () => {
       key: "RABBIT",
       name: "RabbitMQ fixture",
     });
-    const before = wakes;
+    const before = wakes.length;
     await client.call("create_ticket", { projectId: project.id, title: "Confirmed fanout" });
     await waitFor(() => {
-      expect(wakes).toBeGreaterThan(before);
+      expect(
+        wakes
+          .slice(before)
+          .some((wakeup) => !wakeup.global && wakeup.projectIds?.includes(project.id)),
+      ).toBe(true);
     });
     await waitFor(async () => {
       const result = await fixture.database.pool.query(
@@ -144,19 +148,33 @@ describe.skipIf(!brokerUrl)("optional RabbitMQ event delivery", () => {
       );
       expect(result.rows[0]?.caught_up).toBe(true);
     });
+    const beforeGlobal = wakes.length;
+    await client.call("update_project", {
+      projectId: project.id,
+      expectedVersion: project.version,
+      name: "RabbitMQ fixture renamed",
+      description: project.description,
+    });
+    await waitFor(() => {
+      expect(wakes.slice(beforeGlobal).some((wakeup) => wakeup.global)).toBe(true);
+    });
     allowConnections = false;
     for (const socket of sockets) socket.destroy();
     await waitFor(() => {
       expect(first.realtime.status().status).toBe("unavailable");
       expect(second.realtime.status().status).toBe("unavailable");
     });
-    const fallback = wakes;
+    const fallback = wakes.length;
     await client.call("create_ticket", {
       projectId: project.id,
       title: "Works while the broker is down",
     });
     await waitFor(() => {
-      expect(wakes).toBeGreaterThan(fallback);
+      expect(
+        wakes
+          .slice(fallback)
+          .some((wakeup) => !wakeup.global && wakeup.projectIds?.includes(project.id)),
+      ).toBe(true);
     });
     expect(
       (
@@ -179,13 +197,17 @@ describe.skipIf(!brokerUrl)("optional RabbitMQ event delivery", () => {
       );
       expect(result.rows[0]?.caught_up).toBe(true);
     });
-    const recovered = wakes;
+    const recovered = wakes.length;
     await client.call("create_ticket", {
       projectId: project.id,
       title: "Delivered after reconnect",
     });
     await waitFor(() => {
-      expect(wakes).toBeGreaterThan(recovered);
+      expect(
+        wakes
+          .slice(recovered)
+          .some((wakeup) => !wakeup.global && wakeup.projectIds?.includes(project.id)),
+      ).toBe(true);
     });
     unsubscribe();
     // Older configuration clients omit broker; they must preserve the existing provider.

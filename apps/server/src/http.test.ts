@@ -1537,6 +1537,210 @@ describe("HTTP, realtime, and MCP", () => {
       }
     },
   );
+  function observePoolQueries() {
+    const spy = vi.spyOn(fixture.database.pool, "query");
+    const texts = () =>
+      spy.mock.calls.map((call) => {
+        const first: unknown = call[0];
+        if (typeof first === "string") return first;
+        if (
+          typeof first === "object" &&
+          first !== null &&
+          "text" in first &&
+          typeof first.text === "string"
+        )
+          return first.text;
+        return "";
+      });
+    return {
+      reset: () => spy.mockClear(),
+      count: (pattern: RegExp) => texts().filter((sql) => pattern.test(sql)).length,
+      restore: () => spy.mockRestore(),
+    };
+  }
+  it("routes project wakeups narrowly, coalesces concurrent reads, and preserves visibility and revocation", async () => {
+    const queries = observePoolQueries();
+    const streams: {
+      reader: ReadableStreamDefaultReader<Uint8Array>;
+      close: () => Promise<void>;
+    }[] = [];
+    try {
+      const projectA = await newProject(),
+        projectB = await newProject(),
+        oldAliasA = projectA.key;
+      // Rename projectA so its original key becomes a historical prefix alias.
+      const renamedA = await client().call("update_project", {
+        projectId: projectA.id,
+        expectedVersion: projectA.version,
+        name: projectA.name,
+        description: projectA.description,
+        key: `A${crypto.randomUUID().slice(0, 7).toUpperCase()}`,
+      });
+      const password = "Isolated SSE reader password 42!";
+      const signInUser = async (email: string) => {
+        const created = await fixture.auth.api.createUser({
+          body: { name: email, email, password, role: "user" },
+        });
+        const login = await request("/api/auth/sign-in/email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: fixture.config.KANVIL_URL },
+          body: JSON.stringify({ email, password }),
+        });
+        expect(login.status).toBe(200);
+        const userCookie = login.headers
+          .getSetCookie()
+          .map((value) => value.split(";")[0])
+          .join("; ");
+        return {
+          id: created.user.id,
+          email,
+          headers: { Cookie: userCookie, Origin: fixture.config.KANVIL_URL },
+        };
+      };
+      const memberA = await signInUser(`member-a-${crypto.randomUUID()}@example.test`),
+        memberB = await signInUser(`member-b-${crypto.randomUUID()}@example.test`);
+      await client().call("set_member", {
+        projectId: projectA.id,
+        email: memberA.email,
+        role: "reader",
+      });
+      await client().call("set_member", {
+        projectId: projectB.id,
+        email: memberB.email,
+        role: "reader",
+      });
+      const apiKeyA = await credential(projectA.id, ["read"]);
+      const open = async (path: string, headers: Record<string, string>) => {
+        const controller = new AbortController();
+        const response = await request(path, {
+          headers,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        await readSseUntil(reader, "checkpoint");
+        return {
+          reader,
+          close: async () => {
+            controller.abort();
+            await reader.cancel().catch(() => {});
+          },
+        };
+      };
+      streams.push(
+        ...(await Promise.all([
+          open(`/api/v1/events?projectId=${projectA.id}`, sessionHeaders()),
+          open(`/api/v1/events?projectId=${projectA.id}`, sessionHeaders()),
+          open(`/api/v1/events?projectId=${oldAliasA}`, memberA.headers),
+          open(`/api/v1/events?projectId=${renamedA.key}`, {
+            Authorization: `Bearer ${apiKeyA.key}`,
+          }),
+          open(`/api/v1/events?projectId=${projectB.id}`, memberB.headers),
+          open(`/api/v1/events`, memberA.headers),
+        ])),
+      );
+
+      // Unrelated project write (project B) must wake only project B's subscriber.
+      queries.reset();
+      const ticketB = await client().call("create_ticket", {
+        projectId: projectB.id,
+        title: "Unrelated project B change",
+      });
+      await readSseUntil(streams[4]!.reader, ticketB.id);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(queries.count(/\bfrom\s+"?events"?\b/i)).toBe(1);
+
+      // Same-project burst on project A must coalesce across the 4 project-A subscribers
+      // (2 same-user tabs + alias reader + API key reader) and leave project B untouched.
+      queries.reset();
+      const ticketA = await client().call("create_ticket", {
+        projectId: projectA.id,
+        title: "Burst on project A",
+      });
+      await Promise.all([
+        readSseUntil(streams[0]!.reader, ticketA.id),
+        readSseUntil(streams[1]!.reader, ticketA.id),
+        readSseUntil(streams[2]!.reader, ticketA.id),
+        readSseUntil(streams[3]!.reader, ticketA.id),
+        readSseUntil(streams[5]!.reader, ticketA.id),
+      ]);
+      // At most 2 events queries: 1 coalesced for the 4 project-A readers + 1 for unfiltered memberA.
+      expect(queries.count(/\bfrom\s+"?events"?\b/i)).toBeLessThanOrEqual(2);
+
+      // Revoking apiKeyA terminates its stream promptly without leaking subsequent events.
+      const revoked = await request(`/api/v1/credentials/${apiKeyA.id}`, {
+        method: "DELETE",
+        headers: sessionHeaders(),
+      });
+      expect(revoked.status).toBe(200);
+      expect(await readSseUntil(streams[3]!.reader, '"status":401')).toContain("unauthorized");
+
+      // Deleting project A closes project-filtered streams with 404 and delivers farewell to unfiltered memberA.
+      await client().call("delete_project", {
+        projectId: projectA.id,
+        expectedVersion: renamedA.version,
+        confirmKey: renamedA.key,
+      });
+      expect(await readSseUntil(streams[2]!.reader, '"status":404')).toContain("not_found");
+      expect(await readSseUntil(streams[5]!.reader, "project.deleted")).toContain(projectA.id);
+    } finally {
+      queries.restore();
+      await Promise.all(streams.map((stream) => stream.close()));
+    }
+  });
+  it("separates protocol keepalive from replay scans and catches up after a dropped wakeup", async () => {
+    const project = await newProject();
+    const queries = observePoolQueries();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const controllers = [new AbortController(), new AbortController()];
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    try {
+      for (const controller of controllers) {
+        const response = await request(`/api/v1/events?projectId=${project.id}`, {
+          headers: sessionHeaders(),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        readers.push(reader);
+        await readSseUntil(reader, "checkpoint");
+      }
+
+      // A 15s keepalive tick writes SSE keepalive comments with zero database queries.
+      queries.reset();
+      await vi.advanceTimersByTimeAsync(15_000);
+      const frames = await Promise.all(
+        readers.map(async (reader) => {
+          const part = await reader.read();
+          return new TextDecoder().decode(part.value);
+        }),
+      );
+      for (const frame of frames) expect(frame).toContain(": keepalive");
+      expect(queries.count(/\bfrom\s+"?events"?\b/i)).toBe(0);
+      expect(queries.count(/\bfrom\s+"?event_clock"?\b/i)).toBe(0);
+      expect(queries.count(/\bfrom\s+"?projects"?\b/i)).toBe(0);
+
+      // Simulate a dropped wakeup by committing an event row directly without pg_notify.
+      const clock = await fixture.database.pool.query(
+        "UPDATE event_clock SET value = value + 1 WHERE id = 1 RETURNING value",
+      );
+      const missedId = String(clock.rows[0].value);
+      await fixture.database.pool.query(
+        `INSERT INTO events (id, project_id, type, data) VALUES ($1, $2, 'ticket.updated', '{"dropped":true}'::jsonb)`,
+        [missedId, project.id],
+      );
+      queries.reset();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await Promise.all(readers.map((reader) => readSseUntil(reader, '"dropped":true')));
+      // Both subscribers coalesce the catch-up events scan instead of running one per client.
+      expect(queries.count(/\bfrom\s+"?events"?\b/i)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      queries.restore();
+      for (const controller of controllers) controller.abort();
+      await Promise.all(readers.map((reader) => reader.cancel().catch(() => {})));
+    }
+  });
   it.each([false, true])(
     "supports discovery and tool calls with the official MCP client, global=%s",
     async (global) => {
