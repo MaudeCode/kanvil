@@ -1765,9 +1765,10 @@ export function TicketList({
                 className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b py-2 text-sm"
                 data-view-id={view.id}
               >
-                <button
+                <Button
                   type="button"
-                  className="flex min-w-32 flex-1 items-center gap-2 rounded-sm text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                  variant="ghost"
+                  className="min-w-32 flex-1 shrink justify-start gap-2 overflow-hidden px-1.5 text-left text-sm"
                   onClick={() => {
                     changeSearch({
                       ...searchSchema.parse(view.filters),
@@ -1780,13 +1781,13 @@ export function TicketList({
                   {view.pinned && (
                     <Pin aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
                   )}
-                  <span className="truncate font-medium">{view.name}</span>
+                  <span className="truncate">{view.name}</span>
                   {view.isDefault && (
                     <Badge variant="secondary" className="shrink-0 text-[10px]">
                       {t("ticket.list.defaultBadge")}
                     </Badge>
                   )}
-                </button>
+                </Button>
                 <div className="ml-auto flex shrink-0 items-center gap-0.5">
                   <IconButton
                     label={t(
