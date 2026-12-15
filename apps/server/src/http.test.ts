@@ -3055,4 +3055,87 @@ describe("HTTP, realtime, and MCP", () => {
       await source.close();
     }
   });
+
+  it("creates ticket batches over HTTP, documents them in OpenAPI, and enforces validation", async () => {
+    const project = await newProject();
+    const document = z
+      .object({ paths: z.record(z.string(), z.unknown()) })
+      .parse(await (await request("/api/openapi.json")).json());
+    expect(document.paths["/api/v1/projects/{projectId}/tickets/batch"]).toMatchObject({
+      post: {
+        operationId: "create_tickets",
+        description: expect.stringContaining("{{ref:<ref>}}"),
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                properties: {
+                  tickets: { maxItems: 50 },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const path = `/api/v1/projects/${project.id}/tickets/batch`;
+    const requestId = crypto.randomUUID();
+    const payload = {
+      requestId,
+      tickets: [
+        {
+          ref: "a",
+          title: "First over HTTP",
+          description: "Linked with {{ref:b}}",
+          blockedBy: ["ref:b"],
+        },
+        {
+          ref: "b",
+          title: "Second over HTTP",
+          acceptanceCriteria: "Unblocks {{ref:a}}",
+        },
+      ],
+    };
+    const first = await request(path, {
+      method: "POST",
+      headers: sessionHeaders(),
+      body: JSON.stringify(payload),
+    });
+    expect(first.status).toBe(200);
+    const created = z
+      .array(
+        z.object({ ref: z.string(), id: z.uuid(), key: z.string(), version: z.number().int() }),
+      )
+      .parse(await first.json());
+    expect(created.map((item) => item.ref)).toEqual(["a", "b"]);
+
+    const retried = await request(path, {
+      method: "POST",
+      headers: sessionHeaders(),
+      body: JSON.stringify(payload),
+    });
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toEqual(created);
+
+    const invalid = await request(path, {
+      method: "POST",
+      headers: sessionHeaders(),
+      body: JSON.stringify({
+        tickets: [{ ref: "bad", title: "Unknown ref", description: "Missing {{ref:nope}}" }],
+      }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({
+      error: {
+        code: "validation_error",
+        details: expect.arrayContaining([
+          expect.objectContaining({
+            path: "tickets.0.description",
+            message: expect.stringContaining("bad"),
+          }),
+        ]),
+      },
+    });
+  });
 });

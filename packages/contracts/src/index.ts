@@ -2346,6 +2346,140 @@ const fileMetadata = {
 };
 const fileFields = { ...fileMetadata, data: z.string().max(Math.ceil(attachmentLimit / 3) * 4) };
 const blockerLimit = 200;
+export const batchCreateLimit = 50;
+export const batchBlockerLimit = 500;
+export const batchRefPrefix = "ref:";
+const batchTicketRef = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+    "Use 1 to 64 letters, numbers, dots, underscores, or hyphens, starting with a letter or number",
+  );
+const batchRefOpen = "{{ref:";
+const batchRefClose = "}}";
+// Linear-time scanner for `{{ref:<name>}}` tokens (avoids polynomial regex backtracking).
+function scanBatchRefs(value: string, visit: (name: string, start: number, end: number) => void) {
+  let at = 0;
+  while (at < value.length) {
+    const start = value.indexOf(batchRefOpen, at);
+    if (start === -1) break;
+    const end = value.indexOf(batchRefClose, start + batchRefOpen.length);
+    if (end === -1) break;
+    visit(value.slice(start + batchRefOpen.length, end), start, end + batchRefClose.length);
+    at = end + batchRefClose.length;
+  }
+}
+export function batchRefTokens(value: string): string[] {
+  const tokens: string[] = [];
+  scanBatchRefs(value, (name) => tokens.push(name));
+  return tokens;
+}
+export function replaceBatchRefs(value: string, keys: ReadonlyMap<string, string>): string {
+  let out = "";
+  let cursor = 0;
+  scanBatchRefs(value, (name, start, end) => {
+    out += value.slice(cursor, start) + (keys.get(name) ?? value.slice(start, end));
+    cursor = end;
+  });
+  return cursor === 0 ? value : out + value.slice(cursor);
+}
+const createTicketFields = {
+  title: ticketFields.shape.title,
+  description: z.string().max(100_000).default(""),
+  acceptanceCriteria: z.string().max(50_000).default(""),
+  // Without either, the ticket starts in the first To do state.
+  status: z.enum(states).optional(),
+  stateId: z.uuid().optional(),
+  priority: z.enum(priorities).default("medium"),
+  kind: z.enum(kinds).default("feature"),
+  difficulty: z.enum(difficulties).nullable().default(null),
+  startAt: dueDate.nullable().default(null),
+  dueAt: dueDate.nullable().default(null),
+  labels: tags.default([]),
+  scopes: tags.default([]),
+  assigneeId: z.string().nullable().default(null),
+  parentId: z.uuid().nullable().default(null),
+  epicId: z.uuid().nullable().default(null),
+  automationReady: z.boolean().default(false),
+  holdReason: z.string().trim().max(2000).nullable().default(null),
+  archived: z.boolean().default(false),
+  uploads: z.array(z.uuid()).max(50).default([]),
+  customFields: customFieldValues.default({}),
+  // Tickets that block the new one, by ID or key in any project the caller can read.
+  blockedBy: z.array(id).max(blockerLimit).default([]),
+};
+const batchTicketItem = z.object({ ref: batchTicketRef, ...createTicketFields }).strict();
+const batchTickets = z
+  .array(batchTicketItem)
+  .min(1)
+  .max(batchCreateLimit)
+  .superRefine((items, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, item] of items.entries()) {
+      if (seen.has(item.ref))
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "ref"],
+          message: `Duplicate ref "${item.ref}"`,
+        });
+      else seen.add(item.ref);
+    }
+    const claimedUploads = new Map<string, string>();
+    let totalBlockers = 0;
+    let exceededBlockers = false;
+    for (const [index, item] of items.entries()) {
+      totalBlockers += item.blockedBy.length;
+      if (!exceededBlockers && totalBlockers > batchBlockerLimit) {
+        exceededBlockers = true;
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "blockedBy"],
+          message: `Item "${item.ref}" exceeds the batch limit of ${batchBlockerLimit} total blockers`,
+        });
+      }
+      for (const field of ["description", "acceptanceCriteria", "holdReason"] as const) {
+        const value = item[field];
+        if (!value) continue;
+        for (const target of batchRefTokens(value))
+          if (!seen.has(target))
+            ctx.addIssue({
+              code: "custom",
+              path: [index, field],
+              message: `Item "${item.ref}" references unknown ref "${target}"`,
+            });
+      }
+      for (const [blockerIndex, blocker] of item.blockedBy.entries()) {
+        if (!blocker.startsWith(batchRefPrefix)) continue;
+        const target = blocker.slice(batchRefPrefix.length);
+        if (!seen.has(target))
+          ctx.addIssue({
+            code: "custom",
+            path: [index, "blockedBy", blockerIndex],
+            message: `Item "${item.ref}" references unknown ref "${target}"`,
+          });
+      }
+      const ownUploads = new Set<string>();
+      for (const [uploadIndex, uploadId] of item.uploads.entries()) {
+        if (ownUploads.has(uploadId)) continue;
+        ownUploads.add(uploadId);
+        const prior = claimedUploads.get(uploadId);
+        if (prior !== undefined)
+          ctx.addIssue({
+            code: "custom",
+            path: [index, "uploads", uploadIndex],
+            message: `Item "${item.ref}" reuses staged upload "${uploadId}" already listed on "${prior}"`,
+          });
+        else claimedUploads.set(uploadId, item.ref);
+      }
+    }
+  });
+export const createdTicketRefSchema = z.object({
+  ref: batchTicketRef,
+  id: z.uuid(),
+  key: z.string(),
+  version,
+});
+export type CreatedTicketRef = z.output<typeof createdTicketRefSchema>;
 const op = <I extends z.ZodObject, O extends z.ZodType>(
   input: I,
   output: O,
@@ -3357,29 +3491,7 @@ export const operations = {
     projectInput
       .extend({
         ...mutation,
-        title: ticketFields.shape.title,
-        description: z.string().max(100_000).default(""),
-        acceptanceCriteria: z.string().max(50_000).default(""),
-        // Without either, the ticket starts in the first To do state.
-        status: z.enum(states).optional(),
-        stateId: z.uuid().optional(),
-        priority: z.enum(priorities).default("medium"),
-        kind: z.enum(kinds).default("feature"),
-        difficulty: z.enum(difficulties).nullable().default(null),
-        startAt: dueDate.nullable().default(null),
-        dueAt: dueDate.nullable().default(null),
-        labels: tags.default([]),
-        scopes: tags.default([]),
-        assigneeId: z.string().nullable().default(null),
-        parentId: z.uuid().nullable().default(null),
-        epicId: z.uuid().nullable().default(null),
-        automationReady: z.boolean().default(false),
-        holdReason: z.string().trim().max(2000).nullable().default(null),
-        archived: z.boolean().default(false),
-        uploads: z.array(z.uuid()).max(50).default([]),
-        customFields: customFieldValues.default({}),
-        // Tickets that block the new one, by ID or key in any project the caller can read.
-        blockedBy: z.array(id).max(blockerLimit).default([]),
+        ...createTicketFields,
       })
       .strict(),
     ticketSchema,
@@ -3388,6 +3500,19 @@ export const operations = {
     "write",
     `Create a ticket. \`customFields\` maps field IDs from list_custom_fields to values; omitted fields take their default, and a required field must end with a value. \`uploads\` lists your staged inline uploads in this project; they become its attachments in the same write, or nothing is created. \`blockedBy\` lists up to ${blockerLimit} tickets, by ID or key in any project you can read, that block the new one; the ticket and those \`blocks\` edges commit together, so it is never eligible without them, and an unreadable ticket or a cycle creates nothing. Reuse requestId when retrying this write. \`epicId\` names an Epic of the project's workspace, or of another workspace you belong to when that Epic allows other workspaces.`,
     { mcp: "core" },
+  ),
+  create_tickets: op(
+    projectInput
+      .extend({
+        ...mutation,
+        tickets: batchTickets,
+      })
+      .strict(),
+    z.array(createdTicketRefSchema),
+    "POST",
+    "/projects/{projectId}/tickets/batch",
+    "write",
+    `Create up to ${batchCreateLimit} tickets in one atomic write, each with a unique \`ref\` and the same fields as \`create_ticket\`. In \`description\`, \`acceptanceCriteria\`, and \`holdReason\`, \`{{ref:<ref>}}\` is replaced with that ticket's assigned key, including mutual references. \`blockedBy\` accepts \`ref:<ref>\` beside existing ticket IDs or keys from any project you can read (up to ${batchBlockerLimit} total blockers across the batch); dependency cycles, unknown or duplicate refs, and unreadable blockers reject the whole batch and name the item. Returns \`{ref, id, key, version}\` per ticket in input order. Reuse \`requestId\` when retrying this write.`,
   ),
   duplicate_ticket: op(
     ticketInput.extend(mutation).strict(),

@@ -44,6 +44,11 @@ export const customFieldPositions: Order = {
 // The position after every item matching `scope`, for a new item.
 export const endPosition = (order: Order, scope: SQL) =>
   sql<number>`(SELECT coalesce(max(${order.position}), 0) + ${gap} FROM ${order.table} WHERE ${scope})`;
+// Distinct evenly-spaced end positions for a batch of new items in input order.
+export async function endPositions(ctx: Context, order: Order, where: SQL, count: number) {
+  const last = (await edge(ctx, order, where, true)) ?? 0;
+  return Array.from({ length: count }, (_, index) => last + (index + 1) * gap);
+}
 async function edge(ctx: Context, order: Order, where: SQL | undefined, last: boolean) {
   const [row] = await ctx.db
     .select({ position: sql<number>`${order.position}`.mapWith(Number) })
