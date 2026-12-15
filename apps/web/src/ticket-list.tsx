@@ -20,11 +20,17 @@ import {
   type ReactNode,
 } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import {
   Plus,
   ChevronDown,
   BookmarkPlus,
+  Pencil,
+  Pin,
+  PinOff,
+  Settings2,
+  Star,
+  StarOff,
   Trash2,
   ArrowUp,
   ArrowDown,
@@ -46,16 +52,16 @@ import {
 } from "@tanstack/react-table";
 import {
   capabilitiesOf,
-  ticketFilter,
   closedStates,
   defaultOrder,
   filterList,
   states,
   stateLabels,
   type CustomField,
+  type Output,
+  type SavedView,
   type TicketListRow,
   type Project,
-  type Output,
 } from "@kanvil/contracts";
 import { activeLocale, formatList, t } from "@kanvil/contracts/i18n";
 import { api, useIdentity, useProjectAccess, useProjects, useOperation } from "./data.tsx";
@@ -106,10 +112,12 @@ import {
   type PropertyValues,
   type StatusValue,
 } from "./components/ticket-property.tsx";
+import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuItem,
@@ -130,11 +138,16 @@ import { ArchivedNotice } from "./components/project-lifecycle.tsx";
 import {
   searchSchema,
   filterIdentity,
+  hasExplicitTicketFilter,
   matchesFilter,
+  resolveActiveView,
   ticketColumnLabels,
+  ticketFilterOf,
   customFieldColumn,
   type TicketGrouping,
   type TicketSearch,
+  type WorkRouteSearch,
+  type WorkSearch,
 } from "./search.ts";
 import {
   preferences,
@@ -531,6 +544,26 @@ function ColumnGroup({ leaves }: { leaves: { id: string; getSize: () => number }
 }
 // A project's tickets, its planning view, or My work: the open tickets assigned to you across one
 // workspace.
+function renderViewOption(view: SavedView) {
+  return (
+    <DropdownMenuRadioItem
+      key={view.id}
+      value={view.id}
+      aria-label={view.name}
+      data-pinned={view.pinned || undefined}
+      data-default={view.isDefault || undefined}
+      closeOnClick
+    >
+      <span className="truncate">{view.name}</span>
+      {(view.pinned || view.isDefault) && (
+        <span aria-hidden="true" className="ml-auto flex shrink-0 items-center gap-1 text-primary">
+          {view.pinned && <Pin className="size-3" />}
+          {view.isDefault && <Star className="size-3 fill-current" />}
+        </span>
+      )}
+    </DropdownMenuRadioItem>
+  );
+}
 export type TicketListScope = { project: Project; planning?: boolean } | { workspaceId: string };
 export function TicketList({
   scope,
@@ -538,13 +571,13 @@ export function TicketList({
   onSearch,
 }: {
   scope: TicketListScope;
-  search: TicketSearch;
+  search: WorkRouteSearch;
   // Filter changes replace the current history entry.
-  onSearch: (next: TicketSearch) => void;
+  onSearch: (next: WorkRouteSearch) => void;
 }) {
   // The previewed ticket and the calendar or timeline period ride in the URL beside the filters;
   // neither is part of a saved view.
-  const { peek, peekProject: _peekProject, period, ...filters } = route;
+  const { peek, peekProject, period, projectId: routeProjectId, ...filters } = route;
   const filterRoute = JSON.stringify(filters);
   const [delay] = useState(createSearchDelay);
   const [loadPage] = useState(() => createPageQueue(6));
@@ -561,18 +594,45 @@ export function TicketList({
     return parsed;
   }, [filterRoute]);
   const project = "project" in scope ? scope.project : undefined;
+  const workProjectId = !project ? routeProjectId : undefined;
+  const listSearch: WorkSearch = workProjectId ? { ...search, projectId: workProjectId } : search;
   const projectAccess = useProjectAccess(project?.id ?? "", !!project);
   // My work spans projects: rows edit inline through their own project's access, and
   // selection, bulk edits, saved views, and creation stay with a single project.
   const canWrite = !!project && projectAccess.canWrite;
   const projects = useProjects();
   const identity = useIdentity();
+  const location = useLocation();
   const navigate = useNavigate();
   const [projectGrouping] = usePreference(preferences.grouping),
     [workGrouping] = usePreference(preferences.workGrouping),
     [layout] = usePreference(preferences.layout),
     [backgrounds] = usePreference(preferences.backgrounds);
   const planning = "project" in scope && !!scope.planning;
+  // Saved views load alongside the workflow so a bare project URL can apply a personal default.
+  const views = useQuery({
+    ...api.query("list_views", { projectId: project?.id ?? "" }),
+    enabled: !!project,
+  });
+  const explicitFilter = hasExplicitTicketFilter(location.searchStr);
+  const defaultView = project && !planning ? views.data?.find((view) => view.isDefault) : undefined;
+  const waitingForDefault =
+    !!project &&
+    !planning &&
+    !explicitFilter &&
+    (views.isPending || (views.isFetching && !views.isFetchedAfterMount));
+  const applyingDefault = !waitingForDefault && !!defaultView && !explicitFilter;
+  useEffect(() => {
+    if (!applyingDefault || !defaultView) return;
+    onSearch({
+      ...searchSchema.parse(defaultView.filters),
+      view: defaultView.id,
+      offset: 0,
+      period,
+      peek,
+      peekProject,
+    });
+  }, [applyingDefault, defaultView, onSearch, period, peek, peekProject]);
   // The board shows a project's active work in status lanes; planning and My work stay lists.
   const board = !!project && !planning && layout === "board";
   // A project's active work can show as a calendar or timeline of one ungrouped, date-bounded fetch.
@@ -595,7 +655,14 @@ export function TicketList({
   const [labelDisplay] = usePreference(preferences.labelDisplay),
     [density] = usePreference(preferences.density),
     [visibility, setVisibility] = usePreference(preferences.columns);
-  const filterKey = JSON.stringify({ ...search, offset: 0, grouping, range });
+  const queryFilters = useMemo(() => ticketFilterOf(search), [search]);
+  const filterKey = JSON.stringify({
+    ...queryFilters,
+    projectId: workProjectId,
+    offset: 0,
+    grouping,
+    range,
+  });
   const [paging, setPaging] = useState<{ filterKey: string; pages: Record<string, number> }>({
     filterKey,
     pages: {},
@@ -611,16 +678,17 @@ export function TicketList({
     workflow = workflowQuery.data ?? emptyWorkflow,
     // Sections wait for the workflow rather than fetching by category first.
     workflowPending = !!project && grouping === "status" && workflowQuery.isPending;
+  const deferFetch = workflowPending || waitingForDefault || applyingDefault;
   // Status sections and planning groups fetch one series of pages each; other lists fetch one
   // series and group it here.
   const fetches: Fetch[] = useMemo(
     () =>
-      grouping === "planning"
-        ? planningGroups().filter(
-            (entry) => !entry.status || matchesFilter(search, "status", entry.status),
-          )
-        : workflowPending
-          ? []
+      deferFetch
+        ? []
+        : grouping === "planning"
+          ? planningGroups().filter(
+              (entry) => !entry.status || matchesFilter(search, "status", entry.status),
+            )
           : grouping === "status" && project && workflow.length
             ? workflow
                 .filter((state) => matchesFilter(search, "status", state.category))
@@ -649,7 +717,7 @@ export function TicketList({
                     has: (ticket: TicketListRow) => ticket.status === status,
                   }))
               : [allTickets()],
-    [grouping, search, workflowPending, project, workflow],
+    [deferFetch, grouping, search, project, workflow],
   );
   const pageQueries = useMemo(
     () =>
@@ -668,7 +736,7 @@ export function TicketList({
       const query = project
         ? api.ticketRows("list_tickets", {
             projectId: project.id,
-            ...search,
+            ...queryFilters,
             ...(entry.status ? { status: entry.status, statusNot: undefined } : {}),
             ...(entry.stateId ? { stateId: entry.stateId } : {}),
             ...(range
@@ -685,6 +753,7 @@ export function TicketList({
           })
         : api.ticketRows("list_my_work", {
             workspaceId: "workspaceId" in scope ? scope.workspaceId : undefined,
+            projectId: workProjectId,
             q: search.q,
             sort: search.sort,
             order: search.order,
@@ -763,7 +832,7 @@ export function TicketList({
   const resize = fetches.some((entry) => (pages[entry.id] ?? 1) !== requiredPages[entry.id]);
   // Keep page indexes in server order even when the network completes them out of order.
   if (resize) setPaging({ filterKey, pages: requiredPages });
-  const loading = workflowPending || resize || pending;
+  const loading = deferFetch || resize || pending;
   const incomplete = loading || failed;
   const groups = useMemo(
     () =>
@@ -884,22 +953,58 @@ export function TicketList({
       total,
     },
   };
-  const views = useQuery({
-    ...api.query("list_views", { projectId: project?.id ?? "" }),
-    enabled: !!project,
-  });
   const saveView = useOperation("save_view"),
+    updateView = useOperation("update_view"),
     deleteView = useOperation("delete_view");
   const [creating, setCreating] = useState(false);
   const [bulkActive, setBulkActive] = useState(false);
+  const [viewModal, setViewModal] = useState<
+    { mode: "create" } | { mode: "edit"; view: SavedView; canUpdateFilters: boolean } | null
+  >(null);
   const [viewName, setViewName] = useState(""),
-    [savingView, setSavingView] = useState(false);
-  const [deletingView, setDeletingView] = useState<Output<"list_views">[number] | null>(null);
+    [viewPinned, setViewPinned] = useState(false),
+    [viewDefault, setViewDefault] = useState(false),
+    [viewUpdateFilters, setViewUpdateFilters] = useState(false);
+  const [managingViews, setManagingViews] = useState(false);
+  const [deletingView, setDeletingView] = useState<SavedView | null>(null);
   const currentFilters = filterIdentity(search),
     isDefault = currentFilters === filterIdentity({});
-  const activeView = views.data?.find((view) => filterIdentity(view.filters) === currentFilters);
+  const { activeView, modified: viewModified } = resolveActiveView(views.data, search);
   const viewLabel =
     activeView?.name ?? (isDefault ? t("ticket.list.allTickets") : t("ticket.list.customView"));
+  const pinnedViews = (views.data ?? []).filter((view) => view.pinned);
+  const unpinnedViews = (views.data ?? []).filter((view) => !view.pinned);
+  const openCreateView = () => {
+    saveView.reset();
+    setViewName("");
+    setViewPinned(false);
+    setViewDefault(false);
+    setViewUpdateFilters(false);
+    setViewModal({ mode: "create" });
+  };
+  const openEditView = (target: SavedView) => {
+    updateView.reset();
+    const canUpdateFilters = activeView?.id === target.id && viewModified;
+    setViewName(target.name);
+    setViewPinned(target.pinned);
+    setViewDefault(target.isDefault);
+    setViewUpdateFilters(canUpdateFilters);
+    setViewModal({ mode: "edit", view: target, canUpdateFilters });
+  };
+  const mutateView = (target: SavedView, patch: { pinned?: boolean; isDefault?: boolean }) => {
+    if (!project) return;
+    void updateView
+      .mutateAsync({
+        projectId: project.id,
+        viewId: target.id,
+        expectedVersion: target.version,
+        ...patch,
+      })
+      .then(() => {
+        toast.success(t("ticket.list.viewUpdated"));
+      })
+      .catch(reportError);
+  };
   const fields = useCustomFields(project?.id);
   const locale = activeLocale();
   const columns = useMemo(
@@ -1136,11 +1241,28 @@ export function TicketList({
     });
   };
   // Filter changes keep the layout and its period.
-  const changeSearch = (next: TicketSearch) => {
+  const changeSearch = (next: WorkSearch) => {
     table.resetRowSelection();
-    setPaging({ filterKey: JSON.stringify({ ...next, offset: 0, grouping, range }), pages: {} });
+    setPaging({
+      filterKey: JSON.stringify({
+        ...ticketFilterOf(next),
+        projectId: !project ? next.projectId : undefined,
+        offset: 0,
+        grouping,
+        range,
+      }),
+      pages: {},
+    });
     onSearch({ ...next, period });
   };
+  const clearFilters = () =>
+    changeSearch(
+      searchSchema.parse({
+        sort: search.sort,
+        order: search.order,
+        ...(defaultView ? { view: "all" } : {}),
+      }),
+    );
   useShortcut(
     "c",
     () => {
@@ -1338,10 +1460,11 @@ export function TicketList({
       params: { projectId: ticket.projectId, ticketId: ticket.id },
     });
   };
+  const hasFilters = !isDefault || Boolean(search.q) || Boolean(workProjectId);
   const empty = !incomplete && tickets.data.total === 0 && (
     <EmptyState
       title={
-        !isDefault || search.q
+        hasFilters
           ? t("ticket.list.emptyFiltered")
           : planning
             ? t("ticket.list.emptyPlanning")
@@ -1350,10 +1473,8 @@ export function TicketList({
               : t("ticket.list.emptyWork")
       }
     >
-      {!isDefault ? (
-        <Button onClick={() => changeSearch(searchSchema.parse({}))}>
-          {t("ticket.filter.clear")}
-        </Button>
+      {hasFilters ? (
+        <Button onClick={clearFilters}>{t("ticket.filter.clear")}</Button>
       ) : (
         canWrite && (
           <Button variant="default" onClick={() => setCreating(true)}>
@@ -1377,9 +1498,11 @@ export function TicketList({
       {project && <ArchivedNotice project={project} />}
       <TicketListControls
         projectId={project?.id}
-        archivedFilter={!planning}
-        search={search}
+        projects={!project ? projects.data : undefined}
+        archivedFilter={!!project && !planning}
+        search={listSearch}
         onSearch={changeSearch}
+        onClearFilters={clearFilters}
         delay={delay}
         view={
           !project ? null : planning ? (
@@ -1404,25 +1527,47 @@ export function TicketList({
                   />
                 }
               >
+                {activeView?.pinned && (
+                  <Pin aria-hidden="true" className="size-3 shrink-0 text-primary" />
+                )}
                 <span className="truncate">{viewLabel}</span>
+                {viewModified && (
+                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+                )}
                 <ChevronDown className="size-3 shrink-0" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-[70dvh] w-60 overflow-y-auto">
+              <DropdownMenuContent align="start" className="max-h-[70dvh] w-64 overflow-y-auto">
                 <DropdownMenuGroup>
                   <DropdownMenuRadioGroup
                     value={activeView?.id ?? (isDefault ? "all" : "custom")}
                     onValueChange={(id) => {
                       const chosen = views.data?.find((view) => view.id === id);
-                      if (id === "all") changeSearch(searchSchema.parse({}));
-                      else if (chosen) changeSearch({ ...chosen.filters, offset: 0 });
+                      if (id === "all")
+                        changeSearch(searchSchema.parse(defaultView ? { view: "all" } : {}));
+                      else if (chosen)
+                        changeSearch({
+                          ...searchSchema.parse(chosen.filters),
+                          view: chosen.id,
+                          offset: 0,
+                        });
                     }}
                   >
-                    {[{ id: "all", name: t("ticket.list.allTickets") }, ...(views.data ?? [])].map(
-                      (view) => (
-                        <DropdownMenuRadioItem key={view.id} value={view.id} closeOnClick>
-                          {view.name}
-                        </DropdownMenuRadioItem>
-                      ),
+                    <DropdownMenuRadioItem value="all" closeOnClick>
+                      {t("ticket.list.allTickets")}
+                    </DropdownMenuRadioItem>
+                    {pinnedViews.length > 0 && (
+                      <>
+                        <DropdownMenuLabel>{t("ticket.list.pinnedViews")}</DropdownMenuLabel>
+                        {pinnedViews.map(renderViewOption)}
+                      </>
+                    )}
+                    {unpinnedViews.length > 0 && (
+                      <>
+                        {pinnedViews.length > 0 && (
+                          <DropdownMenuLabel>{t("ticket.list.savedViews")}</DropdownMenuLabel>
+                        )}
+                        {unpinnedViews.map(renderViewOption)}
+                      </>
                     )}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuGroup>
@@ -1438,14 +1583,42 @@ export function TicketList({
                         : t("ticket.list.selectAll")}
                     </DropdownMenuItem>
                   )}
-                  <DropdownMenuItem onClick={() => setSavingView(true)}>
+                  {activeView && (
+                    <>
+                      <DropdownMenuItem onClick={() => openEditView(activeView)}>
+                        <Pencil />
+                        {t("ticket.list.editView", { name: activeView.name })}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => mutateView(activeView, { pinned: !activeView.pinned })}
+                      >
+                        {activeView.pinned ? <PinOff /> : <Pin />}
+                        {t(activeView.pinned ? "ticket.list.unpinView" : "ticket.list.pinView")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => mutateView(activeView, { isDefault: !activeView.isDefault })}
+                      >
+                        {activeView.isDefault ? <StarOff /> : <Star />}
+                        {t(
+                          activeView.isDefault
+                            ? "ticket.list.clearDefaultView"
+                            : "ticket.list.setDefaultView",
+                        )}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => setDeletingView(activeView)}>
+                        <Trash2 />
+                        {t("ticket.list.deleteView", { name: activeView.name })}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                  <DropdownMenuItem onClick={openCreateView}>
                     <BookmarkPlus />
                     {t("ticket.list.saveCurrentView")}
                   </DropdownMenuItem>
-                  {activeView && (
-                    <DropdownMenuItem onClick={() => setDeletingView(activeView)}>
-                      <Trash2 />
-                      {t("ticket.list.deleteView", { name: activeView.name })}
+                  {!!views.data?.length && (
+                    <DropdownMenuItem onClick={() => setManagingViews(true)}>
+                      <Settings2 />
+                      {t("ticket.list.manageViews")}
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuGroup>
@@ -1480,33 +1653,68 @@ export function TicketList({
         }
         onReset={() => {
           resetPreferences(identity.id, ticketDisplayPreferences);
-          changeSearch({ ...search, sort: "priority", order: undefined, offset: 0 });
+          changeSearch({ ...listSearch, sort: "priority", order: undefined, offset: 0 });
         }}
       />
       <Modal
-        title={t("ticket.list.saveView")}
-        open={savingView}
-        onOpenChange={setSavingView}
-        busy={saveView.isPending}
+        title={
+          viewModal?.mode === "edit"
+            ? t("ticket.list.editView", { name: viewModal.view.name })
+            : t("ticket.list.saveView")
+        }
+        open={!!viewModal}
+        onOpenChange={(open) => {
+          if (!open) setViewModal(null);
+        }}
+        busy={saveView.isPending || updateView.isPending}
       >
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (project)
+            if (!project || !viewModal) return;
+            if (viewModal.mode === "create") {
               void saveView
                 .mutateAsync({
                   projectId: project.id,
                   name: viewName,
-                  filters: ticketFilter.parse(
-                    Object.fromEntries(Object.entries(search).filter(([key]) => key !== "offset")),
-                  ),
+                  filters: ticketFilterOf(search),
+                  pinned: viewPinned,
+                  isDefault: viewDefault,
                 })
-                .then(() => {
-                  setSavingView(false);
+                .then((saved) => {
+                  setViewModal(null);
                   setViewName("");
+                  changeSearch({
+                    ...searchSchema.parse(saved.filters),
+                    view: saved.id,
+                    offset: 0,
+                  });
                   toast.success(t("ticket.list.viewSaved"));
                 })
                 .catch(() => {});
+            } else {
+              void updateView
+                .mutateAsync({
+                  projectId: project.id,
+                  viewId: viewModal.view.id,
+                  expectedVersion: viewModal.view.version,
+                  name: viewName,
+                  ...(viewUpdateFilters ? { filters: ticketFilterOf(search) } : {}),
+                  pinned: viewPinned,
+                  isDefault: viewDefault,
+                })
+                .then((updated) => {
+                  setViewModal(null);
+                  if (activeView?.id === updated.id || route.view === updated.id)
+                    changeSearch({
+                      ...searchSchema.parse(updated.filters),
+                      view: updated.id,
+                      offset: 0,
+                    });
+                  toast.success(t("ticket.list.viewUpdated"));
+                })
+                .catch(() => {});
+            }
           }}
         >
           <Input
@@ -1516,13 +1724,123 @@ export function TicketList({
             value={viewName}
             onChange={(event) => setViewName(event.target.value)}
           />
+          {viewModal?.mode === "edit" && viewModal.canUpdateFilters && (
+            <Check
+              label={t("ticket.list.updateViewFilters")}
+              checked={viewUpdateFilters}
+              onCheckedChange={setViewUpdateFilters}
+            />
+          )}
+          <Check
+            label={t("ticket.list.pinViewOption")}
+            checked={viewPinned}
+            onCheckedChange={setViewPinned}
+          />
+          <Check
+            label={t("ticket.list.defaultViewOption")}
+            checked={viewDefault}
+            onCheckedChange={setViewDefault}
+          />
           <FormActions
-            error={saveView.error}
-            pending={saveView.isPending}
-            submitLabel={t("ticket.list.saveView")}
-            onCancel={() => setSavingView(false)}
+            error={viewModal?.mode === "edit" ? updateView.error : saveView.error}
+            pending={viewModal?.mode === "edit" ? updateView.isPending : saveView.isPending}
+            submitLabel={
+              viewModal?.mode === "edit" ? t("ticket.list.updateView") : t("ticket.list.saveView")
+            }
+            onCancel={() => setViewModal(null)}
           />
         </form>
+      </Modal>
+      <Modal
+        title={t("ticket.list.manageViews")}
+        open={managingViews}
+        onOpenChange={setManagingViews}
+        busy={updateView.isPending || deleteView.isPending}
+      >
+        {views.data?.length ? (
+          <ul className="m-0 list-none border-t p-0">
+            {views.data.map((view) => (
+              <li
+                key={view.id}
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b py-2 text-sm"
+                data-view-id={view.id}
+              >
+                <button
+                  type="button"
+                  className="flex min-w-32 flex-1 items-center gap-2 rounded-sm text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => {
+                    changeSearch({
+                      ...searchSchema.parse(view.filters),
+                      view: view.id,
+                      offset: 0,
+                    });
+                    setManagingViews(false);
+                  }}
+                >
+                  {view.pinned && (
+                    <Pin aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                  )}
+                  <span className="truncate font-medium">{view.name}</span>
+                  {view.isDefault && (
+                    <Badge variant="secondary" className="shrink-0 text-[10px]">
+                      {t("ticket.list.defaultBadge")}
+                    </Badge>
+                  )}
+                </button>
+                <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                  <IconButton
+                    label={t(
+                      view.pinned ? "ticket.list.unpinViewNamed" : "ticket.list.pinViewNamed",
+                      { name: view.name },
+                    )}
+                    size="icon-sm"
+                    className={cn(view.pinned && "text-primary")}
+                    disabled={updateView.isPending}
+                    onClick={() => mutateView(view, { pinned: !view.pinned })}
+                  >
+                    {view.pinned ? <PinOff /> : <Pin />}
+                  </IconButton>
+                  <IconButton
+                    label={t(
+                      view.isDefault
+                        ? "ticket.list.clearDefaultViewNamed"
+                        : "ticket.list.setDefaultViewNamed",
+                      { name: view.name },
+                    )}
+                    size="icon-sm"
+                    className={cn(view.isDefault && "text-primary")}
+                    disabled={updateView.isPending}
+                    onClick={() => mutateView(view, { isDefault: !view.isDefault })}
+                  >
+                    {view.isDefault ? <Star className="fill-current" /> : <Star />}
+                  </IconButton>
+                  <IconButton
+                    label={t("ticket.list.editView", { name: view.name })}
+                    size="icon-sm"
+                    onClick={() => {
+                      setManagingViews(false);
+                      openEditView(view);
+                    }}
+                  >
+                    <Pencil />
+                  </IconButton>
+                  <IconButton
+                    label={t("ticket.list.deleteView", { name: view.name })}
+                    size="icon-sm"
+                    onClick={() => {
+                      setManagingViews(false);
+                      setDeletingView(view);
+                    }}
+                  >
+                    <Trash2 />
+                  </IconButton>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState title={t("ticket.list.noSavedViews")} />
+        )}
       </Modal>
       {deletingView && (
         <Confirm
@@ -1534,9 +1852,20 @@ export function TicketList({
             if (!open) setDeletingView(null);
           }}
           onConfirm={async () => {
+            const removedId = deletingView.id;
             if (project)
-              await deleteView.mutateAsync({ projectId: project.id, viewId: deletingView.id });
+              await deleteView.mutateAsync({
+                projectId: project.id,
+                viewId: removedId,
+                expectedVersion: deletingView.version,
+              });
             setDeletingView(null);
+            if (route.view === removedId)
+              changeSearch({
+                ...listSearch,
+                view: defaultView && defaultView.id !== removedId ? "all" : undefined,
+                offset: 0,
+              });
           }}
         />
       )}
@@ -1797,7 +2126,7 @@ export function TicketList({
                                 )}
                                 onClick={() =>
                                   changeSearch({
-                                    ...search,
+                                    ...listSearch,
                                     sort,
                                     order: sorted
                                       ? direction === "asc"

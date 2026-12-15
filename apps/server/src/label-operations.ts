@@ -219,7 +219,10 @@ export async function rewriteViewFilters(
         [excludedKey]: excluded?.length ? excluded : undefined,
       };
     if (JSON.stringify(next) !== JSON.stringify(filters))
-      await ctx.db.update(views).set({ filters: next }).where(eq(views.id, view.id));
+      await ctx.db
+        .update(views)
+        .set({ filters: next, version: view.version + 1 })
+        .where(eq(views.id, view.id));
   }
 }
 // A workspace label change reaches every project of the workspace in the same transaction. The

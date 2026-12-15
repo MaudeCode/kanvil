@@ -1248,3 +1248,236 @@ test("multi-batch bulk edits show progress, coalesce refresh, reconcile stale ve
     after.tickets.every((ticket) => ticket.version === (beforeVersion.get(ticket.id) ?? 0) + 1),
   ).toBe(true);
 });
+
+test("unified filter popup supports slash search, kind and difficulty Is/Is not pickers, deep links, reset, and mobile layout", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "FLTRUX", name: "Unified filters" },
+    })
+  ).json();
+  for (const data of [
+    { title: "Crash in parser", kind: "bug", difficulty: "high" },
+    { title: "Small doc fix", kind: "documentation", difficulty: "low" },
+    { title: "Medium feature", kind: "feature", difficulty: "med" },
+  ]) {
+    expect((await page.request.post(`/api/v1/projects/${project.id}/tickets`, { data })).ok()).toBe(
+      true,
+    );
+  }
+  await page.goto(`/projects/${project.id}`);
+  await expectTicketCount(page, 3);
+  // No standalone Search tickets button remains outside the unified Filters popup.
+  await expect(page.getByRole("button", { name: "Search tickets", exact: true })).toHaveCount(0);
+
+  // Slash shortcut opens the unified Filters popup and focuses Search tickets.
+  await page.keyboard.press("/");
+  const searchBox = page.getByRole("searchbox", { name: "Search tickets", exact: true });
+  await expect(searchBox).toBeVisible();
+  await expect(searchBox).toBeFocused();
+  await searchBox.fill("parser");
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
+  await expectTicketCount(page, 1);
+  await expect(ticketRows(page).first()).toContainText("Crash in parser");
+  await expect(page.getByRole("button", { name: "Filters (1)", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Search: parser", exact: true }).click();
+  await expectTicketCount(page, 3);
+
+  // Kind (Is and Is not) and Difficulty pickers live in the same popup and sync with the URL.
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await choose(page, "Kind", "Bug");
+  await expectTicketCount(page, 1);
+  await expect(ticketRows(page).first()).toContainText("Crash in parser");
+  await page.getByRole("button", { name: "Is not", exact: true }).click();
+  await expectTicketCount(page, 2);
+  await page.keyboard.press("Escape");
+  await choose(page, "Difficulty", "Medium");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expectTicketCount(page, 1);
+  await expect(ticketRows(page).first()).toContainText("Medium feature");
+  await expect(page.getByRole("button", { name: "Kind is not: Bug", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Difficulty: Medium", exact: true })).toBeVisible();
+  const deepLink = page.url();
+  expect(new URL(deepLink).searchParams.get("kindNot")).toContain("bug");
+  expect(new URL(deepLink).searchParams.get("difficulty")).toContain("med");
+
+  // Reloading preserves the deep link and both chips across desktop and 390px phone viewports.
+  await page.reload();
+  await expectTicketCount(page, 1);
+  await expect(page.getByRole("button", { name: "Kind is not: Bug", exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "Filters (2)", exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+  ).toBe(true);
+  await page.getByRole("button", { name: "Filters (2)", exact: true }).click();
+  await expect(page.getByRole("searchbox", { name: "Search tickets", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reset filters", exact: true }).click();
+  await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
+  await expectTicketCount(page, 3);
+});
+
+test("saved views update in place with conflict checks, pin ordering, personal defaults, explicit empty override, deletion fallback, and user isolation", async ({
+  page,
+  browser,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "VIEWUX", name: "Saved views UX", visibility: "workspace" },
+    })
+  ).json();
+  for (const data of [
+    { title: "Hard bug", kind: "bug", difficulty: "high" },
+    { title: "Easy bug", kind: "bug", difficulty: "low" },
+    { title: "Feature work", kind: "feature", difficulty: "med" },
+  ]) {
+    expect((await page.request.post(`/api/v1/projects/${project.id}/tickets`, { data })).ok()).toBe(
+      true,
+    );
+  }
+  const email = "views-teammate@example.test",
+    password = "Views teammate password 345!";
+  expect(
+    (
+      await page.request.post("/api/auth/admin/create-user", {
+        headers: { Origin: new URL(page.url()).origin },
+        data: { email, password, name: "Views teammate", role: "user" },
+      })
+    ).ok(),
+  ).toBe(true);
+  expect(
+    (
+      await page.request.post(`/api/v1/projects/${project.id}/members`, {
+        data: { email, role: "reader" },
+      })
+    ).ok(),
+  ).toBe(true);
+
+  await page.goto(`/projects/${project.id}?kind=bug`);
+  await expectTicketCount(page, 2);
+  await openSaveView(page);
+  await page.getByLabel("View name", { exact: true }).fill("Zeta bugs");
+  await page.getByRole("checkbox", { name: "Pin to top of views", exact: true }).check();
+  await page.getByRole("button", { name: "Save view", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.goto(`/projects/${project.id}?kind=feature`);
+  await openSaveView(page);
+  await page.getByLabel("View name", { exact: true }).fill("Alpha features");
+  await page.getByRole("button", { name: "Save view", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Pinned views appear before unpinned views in the Ticket views menu.
+  await page.getByRole("button", { name: "Ticket views", exact: true }).click();
+  await expect(page.getByRole("menuitemradio")).toHaveText([
+    "All tickets",
+    "Zeta bugs",
+    "Alpha features",
+  ]);
+  await page.getByRole("menuitemradio", { name: "Zeta bugs", exact: true }).click();
+  await expectTicketCount(page, 2);
+
+  const viewsBefore = await (await page.request.get(`/api/v1/projects/${project.id}/views`)).json();
+  const zetaId: string = viewsBefore.find((view: { name: string }) => view.name === "Zeta bugs").id;
+
+  // Modify filters while on Zeta bugs and update it in place without creating a duplicate.
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
+  await choose(page, "Difficulty", "High");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expectTicketCount(page, 1);
+
+  await page.getByRole("button", { name: "Ticket views", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit view Zeta bugs", exact: true }).click();
+  const editDialog = page.getByRole("dialog", { name: "Edit view Zeta bugs", exact: true });
+  await expect(
+    editDialog.getByRole("checkbox", {
+      name: "Update filters to match the current list",
+      exact: true,
+    }),
+  ).toBeChecked();
+  await editDialog.getByLabel("View name", { exact: true }).fill("Zeta critical");
+  await editDialog
+    .getByRole("checkbox", { name: "Use as default view for this project", exact: true })
+    .check();
+  await editDialog.getByRole("button", { name: "Update view", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  const viewsAfterUpdate = await (
+    await page.request.get(`/api/v1/projects/${project.id}/views`)
+  ).json();
+  expect(viewsAfterUpdate).toHaveLength(2);
+  const updatedZeta = viewsAfterUpdate.find((view: { id: string }) => view.id === zetaId);
+  expect(updatedZeta).toMatchObject({
+    id: zetaId,
+    name: "Zeta critical",
+    pinned: true,
+    isDefault: true,
+    version: 2,
+  });
+
+  // Stale edit is rejected with a version conflict notice in the edit dialog.
+  await page.getByRole("button", { name: "Ticket views", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit view Zeta critical", exact: true }).click();
+  const staleDialog = page.getByRole("dialog", { name: "Edit view Zeta critical", exact: true });
+  const concurrent = await page.request.patch(`/api/v1/projects/${project.id}/views/${zetaId}`, {
+    data: { expectedVersion: 2, name: "Zeta concurrent" },
+  });
+  expect(concurrent.ok()).toBe(true);
+  await staleDialog.getByLabel("View name", { exact: true }).fill("Stale overwrite");
+  await staleDialog.getByRole("button", { name: "Update view", exact: true }).click();
+  await expect(staleDialog.getByRole("alert")).toBeVisible();
+  await staleDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // Bare project URL applies the user's personal default view.
+  await page.goto(`/projects/${project.id}`);
+  await expectTicketCount(page, 1);
+  await expect(ticketRows(page).first()).toContainText("Hard bug");
+
+  // Explicit filter URL and explicit empty filter URL override the personal default.
+  await page.goto(`/projects/${project.id}?kind=feature`);
+  await expectTicketCount(page, 1);
+  await expect(ticketRows(page).first()).toContainText("Feature work");
+  await page.goto(`/projects/${project.id}?view=all`);
+  await expectTicketCount(page, 3);
+  await chooseTicketView(page, "All tickets");
+  await page.reload();
+  await expectTicketCount(page, 3);
+
+  // A second user does not see or inherit the first user's views or default.
+  const otherContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const teammate = await otherContext.newPage();
+    await teammate.goto("/login");
+    await useEmailLogin(teammate);
+    await teammate.getByLabel("Email", { exact: true }).fill(email);
+    await teammate.getByLabel("Password", { exact: true }).fill(password);
+    await teammate.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(teammate.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await teammate.goto(`/projects/${project.id}`);
+    await expectTicketCount(teammate, 3);
+    await teammate.getByRole("button", { name: "Ticket views", exact: true }).click();
+    await expect(teammate.getByRole("menuitemradio")).toHaveText(["All tickets"]);
+  } finally {
+    await otherContext.close();
+  }
+
+  // Deleting the default view falls back safely to All tickets on bare project navigation.
+  await page.getByRole("button", { name: "Ticket views", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Manage views", exact: true }).click();
+  const manager = page.getByRole("dialog", { name: "Manage views", exact: true });
+  await manager.getByRole("button", { name: "Delete view Zeta concurrent", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Delete view Zeta concurrent", exact: true })
+    .click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await page.goto(`/projects/${project.id}`);
+  await expectTicketCount(page, 3);
+});

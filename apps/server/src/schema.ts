@@ -1107,14 +1107,26 @@ export const importRecords = pgTable(
     index("import_record_pending").on(table.runId, table.status, table.seq),
   ],
 );
-export const views = pgTable("saved_views", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  projectId: uuid("project_id")
-    .notNull()
-    .references(() => projects.id, { onDelete: "cascade" }),
-  userId: text("user_id")
-    .notNull()
-    .references(() => user.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  filters: jsonb("filters").notNull(),
-});
+export const views = pgTable(
+  "saved_views",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    filters: jsonb("filters").notNull(),
+    pinned: boolean("pinned").notNull().default(false),
+    isDefault: boolean("is_default").notNull().default(false),
+    version: integer("version").notNull().default(1),
+  },
+  (table) => [
+    index("saved_views_project_user").on(table.projectId, table.userId),
+    uniqueIndex("saved_views_one_default")
+      .on(table.projectId, table.userId)
+      .where(sql`${table.isDefault} = true`),
+  ],
+);

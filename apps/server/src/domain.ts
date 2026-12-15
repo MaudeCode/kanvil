@@ -1077,6 +1077,8 @@ export function createDomain(
     "search_workspace",
     "suggest_workspace",
   ]);
+  // Operations where `projectId` narrows a cross-project listing instead of naming one project context.
+  const projectIsFilter: ReadonlySet<Operation> = new Set(["list_my_work"]);
   // Reads another tracker and writes nothing here, so it runs outside the write lock like a read
   // and a slow source holds up no one.
   const remoteReads: ReadonlySet<Operation> = new Set(["list_import_source_projects"]);
@@ -1124,7 +1126,8 @@ export function createDomain(
   ): Promise<OutputOf<K, I>> {
     const spec = operations[name];
     const input = spec.input.parse(value);
-    const projectId = "projectId" in input ? input.projectId : undefined;
+    const projectId =
+      "projectId" in input && !projectIsFilter.has(name) ? input.projectId : undefined;
     const workspaceId =
       "workspaceId" in input && !workspaceIsFilter.has(name) ? input.workspaceId : undefined;
     if (intakeOnly(actor)) requireScope(actor, spec.scope, name);

@@ -271,7 +271,7 @@ const settledBy: Record<string, string[]> = {
   list_custom_fields: ["custom_field.", "project.", "ticket."],
   list_calendar_feeds: ["calendar_feed.", "label.", "membership.", "project."],
   list_label_colors: ["label."],
-  list_views: ["label.", "custom_field.", "project."],
+  list_views: ["label.", "custom_field.", "project.", "view."],
   get_project: ["project.", "label."],
   list_project_destinations: ["destination.", "project."],
   // Personal; writes invalidate it and pending sends poll it.
@@ -727,6 +727,18 @@ export function mutationChanges(
       },
     ];
   if (
+    (name === "save_view" || name === "update_view" || name === "delete_view") &&
+    typeof input.projectId === "string"
+  )
+    return [
+      {
+        type: "view.updated",
+        projectId: input.projectId,
+        ticketId: null,
+        data: {},
+      },
+    ];
+  if (
     name === "set_subscription" &&
     typeof input.projectId === "string" &&
     typeof input.ticketId === "string"
@@ -802,12 +814,22 @@ export function cachedAction<K extends Operation>(
     ...api.action(name),
     // A rejected batch or optimistic edit needs current versions before the user retries.
     onError: async (_error: unknown, input: Input<K>) => {
+      if (!("projectId" in input) || typeof input.projectId !== "string") return;
+      if (name === "update_view" || name === "delete_view") {
+        await refreshCache(cache, [
+          {
+            projectId: input.projectId,
+            ticketId: null,
+            type: "view.updated",
+            data: {},
+          },
+        ]);
+        return;
+      }
       if (
         !["update_ticket", "bulk_update_tickets", "bulk_delete_tickets", "move_ticket"].includes(
           name,
-        ) ||
-        !("projectId" in input) ||
-        typeof input.projectId !== "string"
+        )
       )
         return;
       await refreshCache(cache, [
@@ -821,6 +843,27 @@ export function cachedAction<K extends Operation>(
       ]);
     },
     onSuccess: async (saved: OutputOf<K, Input<K>>, input: Input<K>) => {
+      if (
+        name === "delete_view" &&
+        "projectId" in input &&
+        "viewId" in input &&
+        typeof input.projectId === "string" &&
+        typeof input.viewId === "string"
+      ) {
+        const { projectId, viewId } = input;
+        for (const query of cache.getQueryCache().findAll({ queryKey: ["kanvil"] })) {
+          const [, , queryName, queryInput] = query.queryKey;
+          if (
+            queryName !== "list_views" ||
+            !record(queryInput) ||
+            queryInput.projectId !== projectId
+          )
+            continue;
+          cache.setQueryData<Output<"list_views">>(query.queryKey, (current) =>
+            current?.filter((view) => view.id !== viewId),
+          );
+        }
+      }
       await before?.(saved);
       await refreshCache(cache, mutationChanges(name, input, saved));
     },

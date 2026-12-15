@@ -1496,11 +1496,12 @@ export const ticketHandlers: Pick<
   },
   async list_my_work(ctx, input) {
     const allowed = await accessibleProjectRows(ctx.db, ctx.actor, input.workspaceId, "exclude");
-    if (!allowed.length) {
+    const visible = input.projectId ? allowed.filter((row) => row.id === input.projectId) : allowed;
+    if (!visible.length) {
       if (ctx.collection?.after) return staleContinuation();
       return { items: [], total: 0, activity: [], ...(ctx.collection && { continuations: [] }) };
     }
-    const ids = allowed.map((row) => row.id),
+    const ids = visible.map((row) => row.id),
       search = await listQuery(ctx, ids, input);
     const where = and(
       inArray(tickets.projectId, ids),

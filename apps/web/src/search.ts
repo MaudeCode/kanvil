@@ -15,6 +15,7 @@ import {
   ticketFilter,
   ticketPredicates,
   type FilterField,
+  type SavedView,
 } from "@kanvil/contracts";
 import { labelTable, t } from "@kanvil/contracts/i18n";
 // The ticket open in a preview sheet, and its project on pages that span projects.
@@ -33,28 +34,72 @@ const periodFields = {
     .optional()
     .catch(undefined),
 };
+// The active saved view ID, or "all" for an explicit empty filter that overrides a personal default.
+const viewFields = {
+  view: z
+    .union([z.literal("all"), z.uuid()])
+    .optional()
+    .catch(undefined),
+};
 export const searchSchema = ticketFilter.extend({
   offset: z.coerce.number().int().min(0).catch(0).default(0),
   ...previewFields,
   ...periodFields,
+  ...viewFields,
 });
 export type TicketSearch = z.output<typeof searchSchema>;
+// Route search schema for project lists: leaves defaults omitted from bare URLs so bare
+// `/projects/$id` stays distinguishable from explicit filters (including explicit empty filters).
+export const projectSearchSchema = z
+  .object({
+    ...ticketFilter.shape,
+    archived: ticketFilter.shape.archived.unwrap().optional().catch(undefined),
+    sort: ticketFilter.shape.sort.unwrap().optional().catch(undefined),
+    offset: z.coerce.number().int().min(0).optional().catch(undefined),
+    ...previewFields,
+    ...periodFields,
+    ...viewFields,
+  })
+  .strict();
+export type ProjectRouteSearch = z.output<typeof projectSearchSchema>;
+const filterKeys = new Set(Object.keys(ticketFilter.shape));
+// Strips route-only fields (offset, preview, period, view, projectId) down to the saved filter contract.
+export function ticketFilterOf(input: unknown) {
+  const raw = z.record(z.string(), z.unknown()).parse(input);
+  return ticketFilter.parse(
+    Object.fromEntries(Object.entries(raw).filter(([key]) => filterKeys.has(key))),
+  );
+}
+// Whether a raw URL query string explicitly specifies any filter, sort, or view choice.
+// Bare project URLs (or ones carrying only preview/period/offset) let a personal default apply.
+export function hasExplicitTicketFilter(searchStr: string) {
+  const params = new URLSearchParams(searchStr);
+  if (params.has("view")) return true;
+  for (const key of params.keys()) if (filterKeys.has(key)) return true;
+  return false;
+}
 // Two filters mean the same thing when their normalized predicates and options match, so a view
 // saved with a single value still matches the same filter chosen as a one-item list.
 export function filterIdentity(input: unknown) {
-  const { q, parentId, archived, due, sort, order, ...values } = ticketFilter.parse(
-    Object.fromEntries(
-      Object.entries(z.record(z.string(), z.unknown()).parse(input)).filter(
-        ([key]) => key !== "offset",
-      ),
-    ),
-  );
+  const { q, parentId, archived, due, sort, order, ...values } = ticketFilterOf(input);
   // Values within a predicate are a set: order of selection does not change the filter.
   const predicates = ticketPredicates(values).map((predicate) => ({
     ...predicate,
     values: predicate.values.toSorted(),
   }));
   return JSON.stringify([predicates, q, parentId, archived, due, sort, order]);
+}
+// Resolves the active saved view by stable ID first (even after filters diverge), falling back to
+// normalized filter matching for deep links without a `view` parameter.
+export function resolveActiveView(views: readonly SavedView[] | undefined, search: TicketSearch) {
+  if (!views?.length || search.view === "all") return { activeView: undefined, modified: false };
+  const current = filterIdentity(search);
+  if (search.view) {
+    const byId = views.find((view) => view.id === search.view);
+    if (byId) return { activeView: byId, modified: filterIdentity(byId.filters) !== current };
+  }
+  const byFilters = views.find((view) => filterIdentity(view.filters) === current);
+  return { activeView: byFilters, modified: false };
 }
 // Whether a value passes one field's include and exclude lists.
 export function matchesFilter(search: TicketSearch, field: FilterField, value: string) {
@@ -67,11 +112,21 @@ export const resultsSearchSchema = z.object({
   type: z.enum(searchResultTypes).optional().catch(undefined),
   offset: z.coerce.number().int().min(0).max(1000).catch(0).default(0),
 });
-// My work spans projects, so only search and ordering apply; project filters are dropped.
-export const workSearchSchema = searchSchema.transform(
-  ({ q, sort, order, peek, peekProject }): TicketSearch =>
-    searchSchema.parse({ q, sort, order, peek, peekProject }),
-);
+// My work spans projects, so search, project, and ordering apply; project-only filters are dropped.
+export const workSearchSchema = projectSearchSchema
+  .extend({
+    projectId: z.uuid().optional().catch(undefined),
+  })
+  .transform(({ q, sort, order, peek, peekProject, projectId }): WorkRouteSearch => ({
+    ...(q !== undefined ? { q } : {}),
+    ...(sort !== undefined ? { sort } : {}),
+    ...(order !== undefined ? { order } : {}),
+    ...(peek !== undefined ? { peek } : {}),
+    ...(peekProject !== undefined ? { peekProject } : {}),
+    ...(projectId !== undefined ? { projectId } : {}),
+  }));
+export type WorkRouteSearch = ProjectRouteSearch & { projectId?: string | undefined };
+export type WorkSearch = TicketSearch & { projectId?: string | undefined };
 // Inbox: which entries show, active filters, and the ticket open in its preview sheet.
 export const inboxSearchSchema = z.object({
   ...previewFields,

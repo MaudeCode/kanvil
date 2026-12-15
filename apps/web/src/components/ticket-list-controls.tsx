@@ -1,15 +1,12 @@
 import type { createSearchDelay } from "@kanvil/client";
-import { useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronsUpDown, Columns3, SlidersHorizontal, X } from "lucide-react";
+import { ChevronsUpDown, Columns3, Search, SlidersHorizontal, X } from "lucide-react";
 import {
   automationFilterLabels,
-  automationFilters,
   eligibilityFilterLabels,
-  eligibilityFilters,
+  fixedFilterChoices,
   ticketFilter,
-  states,
-  priorities,
   stateLabels,
   priorityLabels,
   dueFilterLabels,
@@ -29,19 +26,11 @@ import {
   type CustomField,
   type FilterField,
   type FilterOperator,
+  type Project,
 } from "@kanvil/contracts";
 import { labelTable, t, formatList } from "@kanvil/contracts/i18n";
 import { api, ActorName, useIdentity } from "../data.tsx";
-import {
-  Button,
-  Check,
-  ErrorNotice,
-  Select,
-  SelectItem,
-  SearchField,
-  fieldClass,
-  IconButton,
-} from "../ui.tsx";
+import { Button, Check, ErrorNotice, Select, SelectItem, fieldClass, IconButton } from "../ui.tsx";
 import {
   searchSchema,
   ticketColumnLabels,
@@ -52,8 +41,10 @@ import {
   workGroupingSchema,
   customFieldColumn,
   type TicketSearch,
+  type WorkSearch,
 } from "../search.ts";
 import { preferences, usePreference } from "../hooks/use-preference.ts";
+import { useShortcut } from "../hooks/use-shortcut.ts";
 import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "@/components/ui/popover";
 import {
   Command,
@@ -69,29 +60,47 @@ import { TicketTag } from "./ticket-tags.tsx";
 import { FieldValue, PropertyValue, useCustomFields } from "./ticket-property.tsx";
 import { cn } from "@/lib/utils";
 
-// Extends the list's existing filter popover with personal display preferences.
+// Extends the list's unified filter popover with personal display preferences.
 export function TicketListControls({
   projectId,
+  projects,
   search,
   onSearch,
   delay,
   onReset,
+  onClearFilters,
   view,
   actions,
   archivedFilter = true,
 }: {
-  // Without a project (My work), the project-scoped filters are hidden.
+  // Without a project (My work), project-scoped filters are hidden and the project selector shows.
   projectId: string | undefined;
+  // Accessible projects in the active workspace for My work's project filter.
+  projects?: readonly Pick<Project, "id" | "name">[] | undefined;
   // Planning shows archived tickets as their own group, so it has no Archived filter.
   archivedFilter?: boolean;
-  search: TicketSearch;
-  onSearch: (search: TicketSearch) => void;
+  search: WorkSearch;
+  onSearch: (search: WorkSearch) => void;
   delay: ReturnType<typeof createSearchDelay>;
   onReset: () => void;
+  onClearFilters?: () => void;
   view: ReactNode;
   actions: ReactNode;
 }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const searchInputId = useId();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  // Keep a local draft so typing spaces mid-query is preserved while URL trimming stays canonical.
+  const [queryDraft, setQueryDraft] = useState(search.q ?? "");
+  const [lastQuery, setLastQuery] = useState(search.q ?? "");
+  if ((search.q ?? "") !== lastQuery) {
+    setLastQuery(search.q ?? "");
+    if (queryDraft.trim() !== (search.q ?? "")) setQueryDraft(search.q ?? "");
+  }
+  useShortcut("/", () => {
+    setFiltersOpen(true);
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  });
   const identity = useIdentity();
   const members = useQuery({
     ...api.query("list_members", { projectId: projectId ?? "" }),
@@ -105,16 +114,35 @@ export function TicketListControls({
     enabled: filtersOpen && !!projectId,
   });
   const fields = useCustomFields(projectId);
+  const workProjectId = !projectId ? search.projectId : undefined;
   const predicates = ticketPredicates(search);
   const activeFilters =
     predicates.length +
-    [search.due, archivedFilter && search.archived !== "exclude"].filter(Boolean).length;
-  const filter = (patch: Partial<TicketSearch>) => onSearch({ ...search, ...patch, offset: 0 });
+    [
+      Boolean(search.q),
+      Boolean(workProjectId),
+      Boolean(search.due),
+      archivedFilter && search.archived !== "exclude",
+    ].filter(Boolean).length;
+  const filter = (patch: Partial<WorkSearch>) => {
+    const nextView = search.view === "all" ? undefined : search.view;
+    onSearch({ ...search, view: nextView, ...patch, offset: 0 });
+  };
+  const applyQuery = delay.onChange((value) => filter({ q: value || undefined }));
+  const clearFilters = () => {
+    setQueryDraft("");
+    if (onClearFilters) {
+      onClearFilters();
+      return;
+    }
+    onSearch(searchSchema.parse({ sort: search.sort, order: search.order }));
+  };
   // Replaces one field's predicate; both operators clear first so a value is never in both.
   const setPredicate = (field: FilterField, operator: FilterOperator, values: string[]) =>
     onSearch(
       searchSchema.parse({
         ...search,
+        view: search.view === "all" ? undefined : search.view,
         [field]: undefined,
         [filterKey(field, "none")]: undefined,
         ...(values.length ? { [filterKey(field, operator)]: values } : {}),
@@ -122,28 +150,30 @@ export function TicketListControls({
       }),
     );
   const projectKey = projectId ?? "";
-  const choices: Record<
-    "status" | "priority" | "automation" | "eligibility" | "label" | "assigneeId" | "customField",
-    FilterChoice[]
-  > = {
-    automation: automationFilters.map((value) => ({
+  const fixed = fixedFilterChoices();
+  const choices: Record<FilterField, FilterChoice[]> = {
+    status: fixed.status.map(({ value, label }) => ({
       value,
-      text: automationFilterLabels[value],
+      text: label,
+      node: <PropertyValue property="status" value={value} projectId={projectKey} />,
     })),
-    eligibility: eligibilityFilters.map((value) => ({
+    priority: fixed.priority.map(({ value, label }) => ({
       value,
-      text: eligibilityFilterLabels[value],
+      text: label,
+      node: <PropertyValue property="priority" value={value} projectId={projectKey} />,
     })),
-    status: states.map((status) => ({
-      value: status,
-      text: stateLabels[status],
-      node: <PropertyValue property="status" value={status} projectId={projectKey} />,
+    kind: fixed.kind.map(({ value, label }) => ({
+      value,
+      text: label,
+      node: <PropertyValue property="kind" value={value} projectId={projectKey} />,
     })),
-    priority: priorities.map((priority) => ({
-      value: priority,
-      text: priorityLabels[priority],
-      node: <PropertyValue property="priority" value={priority} projectId={projectKey} />,
+    difficulty: fixed.difficulty.map(({ value, label }) => ({
+      value,
+      text: label,
+      node: <PropertyValue property="difficulty" value={value} projectId={projectKey} />,
     })),
+    automation: fixed.automation.map(({ value, label }) => ({ value, text: label })),
+    eligibility: fixed.eligibility.map(({ value, label }) => ({ value, text: label })),
     label: (labels.data ?? []).map((label) => ({
       value: label.name,
       text: label.name,
@@ -179,7 +209,6 @@ export function TicketListControls({
       }),
     ),
   };
-  // Kind and difficulty have no picker here, but links and the API can still set them.
   const valueNames: Record<FilterField, Record<string, string>> = {
     status: stateLabels,
     priority: priorityLabels,
@@ -193,6 +222,10 @@ export function TicketListControls({
       choices.customField.map((choice) => [choice.value, choice.text]),
     ),
   };
+  const workProjectName = workProjectId
+    ? (projects?.find((item) => item.id === workProjectId)?.name ??
+      t("ticket.filter.unknownProject"))
+    : undefined;
   const chipValue = (field: FilterField, value: string) =>
     field === "label" ? (
       <TicketTag tag={value} />
@@ -205,121 +238,179 @@ export function TicketListControls({
     <>
       <div className="ticket-list-controls mb-0 flex min-h-12 min-w-0 items-center gap-1 border-b py-1 @max-[850px]:[&>[data-slot]]:px-2">
         <div className="mr-auto min-w-0 flex-1">{view}</div>
-        <SearchField
-          label={t("ticket.filter.searchTickets")}
-          placeholder={t("ticket.filter.searchTicketsPlaceholder")}
-          shortcut="/"
-          value={search.q ?? ""}
-          onChange={delay.onChange((value) => filter({ q: value }))}
-          onSubmit={delay.flush}
-          className={cn("shrink-0", search.q && "[&_[data-slot=button]]:text-primary")}
-        />
-        {projectId && (
-          <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
-            <PopoverTrigger
-              render={
-                <IconButton
-                  label={
-                    activeFilters
-                      ? t("ticket.filter.filtersActive", { active: activeFilters })
-                      : t("ticket.filter.filters")
-                  }
-                  className={cn("relative", activeFilters > 0 && "text-primary")}
-                />
-              }
-            >
-              <SlidersHorizontal />
-              {activeFilters > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none text-primary-foreground tabular-nums"
-                >
-                  {activeFilters}
-                </span>
-              )}
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-[min(20rem,calc(100vw-2rem))] p-4">
-              <PopoverTitle>{t("ticket.filter.filters")}</PopoverTitle>
-              <div className="grid grid-cols-1">
-                {(["status", "priority", "label"] as const).map((field) => (
-                  <FilterPicker
-                    key={field}
-                    field={field}
-                    search={search}
-                    choices={choices[field]}
-                    onChange={setPredicate}
-                    loading={field === "label" && labels.isPending}
-                    error={field === "label" ? labels.error : null}
+        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+          <PopoverTrigger
+            render={
+              <IconButton
+                label={
+                  activeFilters
+                    ? t("ticket.filter.filtersActive", { active: activeFilters })
+                    : t("ticket.filter.filters")
+                }
+                className={cn("relative", activeFilters > 0 && "text-primary")}
+              />
+            }
+          >
+            <SlidersHorizontal />
+            {activeFilters > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none text-primary-foreground tabular-nums"
+              >
+                {activeFilters}
+              </span>
+            )}
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            initialFocus={searchInputRef}
+            className="w-[min(20rem,calc(100vw-2rem))] p-4"
+          >
+            <PopoverTitle>{t("ticket.filter.filters")}</PopoverTitle>
+            <div className="grid grid-cols-1">
+              <Field className={fieldClass}>
+                <FieldLabel htmlFor={searchInputId}>{t("ticket.filter.searchTickets")}</FieldLabel>
+                <div className="relative flex items-center">
+                  <Search
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
                   />
-                ))}
+                  <input
+                    id={searchInputId}
+                    ref={searchInputRef}
+                    type="search"
+                    aria-label={t("ticket.filter.searchTickets")}
+                    placeholder={t("ticket.filter.searchTicketsPlaceholder")}
+                    value={queryDraft}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setQueryDraft(next);
+                      applyQuery(next);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        delay.flush();
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        setFiltersOpen(false);
+                      }
+                    }}
+                    className="h-8 w-full rounded-md border border-input bg-transparent pr-8 pl-8 text-sm transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
+                  />
+                  {queryDraft && (
+                    <IconButton
+                      label={t("shell.ui.clearValue", {
+                        label: t("ticket.filter.searchTickets"),
+                      })}
+                      size="icon-xs"
+                      className="absolute right-1"
+                      onClick={() => {
+                        setQueryDraft("");
+                        applyQuery("");
+                        searchInputRef.current?.focus();
+                      }}
+                    >
+                      <X />
+                    </IconButton>
+                  )}
+                </div>
+              </Field>
+              {projectId ? (
+                <>
+                  {(["status", "priority", "kind", "difficulty", "label"] as const).map((field) => (
+                    <FilterPicker
+                      key={field}
+                      field={field}
+                      search={search}
+                      choices={choices[field]}
+                      onChange={setPredicate}
+                      loading={field === "label" && labels.isPending}
+                      error={field === "label" ? labels.error : null}
+                    />
+                  ))}
+                  <Select
+                    label={t("ticket.filter.due")}
+                    value={search.due ?? ""}
+                    onValueChange={(value) =>
+                      filter({
+                        due: value ? ticketFilter.shape.due.unwrap().parse(value) : undefined,
+                      })
+                    }
+                  >
+                    <SelectItem value="">{t("ticket.filter.anyDue")}</SelectItem>
+                    {Object.entries(dueFilterLabels).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </Select>
+                  <FilterPicker
+                    field="assigneeId"
+                    search={search}
+                    choices={choices.assigneeId}
+                    onChange={setPredicate}
+                  />
+                  <FilterPicker
+                    field="automation"
+                    search={search}
+                    choices={choices.automation}
+                    onChange={setPredicate}
+                  />
+                  <FilterPicker
+                    field="eligibility"
+                    search={search}
+                    choices={choices.eligibility}
+                    onChange={setPredicate}
+                  />
+                  {!!choices.customField.length && (
+                    <FilterPicker
+                      field="customField"
+                      search={search}
+                      choices={choices.customField}
+                      onChange={setPredicate}
+                    />
+                  )}
+                  {archivedFilter && (
+                    <Select
+                      label={t("ticket.filter.archived")}
+                      value={search.archived}
+                      onValueChange={(value) =>
+                        filter({ archived: ticketFilter.shape.archived.parse(value) })
+                      }
+                    >
+                      <SelectItem value="exclude">{t("ticket.filter.hideArchived")}</SelectItem>
+                      <SelectItem value="include">{t("ticket.filter.includeArchived")}</SelectItem>
+                      <SelectItem value="only">{t("ticket.filter.archivedOnly")}</SelectItem>
+                    </Select>
+                  )}
+                </>
+              ) : (
                 <Select
-                  label={t("ticket.filter.due")}
-                  value={search.due ?? ""}
-                  onValueChange={(value) =>
-                    filter({
-                      due: value ? ticketFilter.shape.due.unwrap().parse(value) : undefined,
-                    })
-                  }
+                  label={t("ticket.project.label")}
+                  value={workProjectId ?? ""}
+                  onValueChange={(value) => filter({ projectId: value || undefined })}
                 >
-                  <SelectItem value="">{t("ticket.filter.anyDue")}</SelectItem>
-                  {Object.entries(dueFilterLabels).map(([value, label]) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
+                  <SelectItem value="">{t("shell.inbox.allProjects")}</SelectItem>
+                  {(projects ?? []).map((item) => (
+                    <SelectItem key={item.id} value={item.id}>
+                      {item.name}
                     </SelectItem>
                   ))}
                 </Select>
-                <FilterPicker
-                  field="assigneeId"
-                  search={search}
-                  choices={choices.assigneeId}
-                  onChange={setPredicate}
-                />
-                <FilterPicker
-                  field="automation"
-                  search={search}
-                  choices={choices.automation}
-                  onChange={setPredicate}
-                />
-                <FilterPicker
-                  field="eligibility"
-                  search={search}
-                  choices={choices.eligibility}
-                  onChange={setPredicate}
-                />
-                {!!choices.customField.length && (
-                  <FilterPicker
-                    field="customField"
-                    search={search}
-                    choices={choices.customField}
-                    onChange={setPredicate}
-                  />
-                )}
-                {archivedFilter && (
-                  <Select
-                    label={t("ticket.filter.archived")}
-                    value={search.archived}
-                    onValueChange={(value) =>
-                      filter({ archived: ticketFilter.shape.archived.parse(value) })
-                    }
-                  >
-                    <SelectItem value="exclude">{t("ticket.filter.hideArchived")}</SelectItem>
-                    <SelectItem value="include">{t("ticket.filter.includeArchived")}</SelectItem>
-                    <SelectItem value="only">{t("ticket.filter.archivedOnly")}</SelectItem>
-                  </Select>
-                )}
-              </div>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  onSearch(searchSchema.parse({ sort: search.sort }));
-                  setFiltersOpen(false);
-                }}
-              >
-                {t("ticket.filter.reset")}
-              </Button>
-            </PopoverContent>
-          </Popover>
-        )}
+              )}
+            </div>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                clearFilters();
+                setFiltersOpen(false);
+              }}
+            >
+              {t("ticket.filter.reset")}
+            </Button>
+          </PopoverContent>
+        </Popover>
         <Popover>
           <PopoverTrigger render={<IconButton label={t("ticket.display.title")} />}>
             <Columns3 />
@@ -360,14 +451,27 @@ export function TicketListControls({
         </Popover>
         {actions}
       </div>
-      {(search.q || activeFilters > 0) && (
+      {activeFilters > 0 && (
         <div
           className="active-filters mb-4 flex flex-wrap items-center gap-2 animate-in fade-in-0 slide-in-from-top-1 duration-150 [&_[data-slot=button]]:h-7 [&_[data-slot=button]]:text-xs"
           aria-label={t("ticket.filter.active")}
         >
           {search.q && (
-            <Button variant="secondary" size="sm" onClick={() => filter({ q: undefined })}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setQueryDraft("");
+                filter({ q: undefined });
+              }}
+            >
               {t("ticket.filter.searchChip", { query: search.q })}
+              <X className="size-3" />
+            </Button>
+          )}
+          {workProjectId && workProjectName && (
+            <Button variant="secondary" size="sm" onClick={() => filter({ projectId: undefined })}>
+              {t("ticket.filter.projectChip", { name: workProjectName })}
               <X className="size-3" />
             </Button>
           )}
@@ -405,11 +509,7 @@ export function TicketListControls({
               <X className="size-3" />
             </Button>
           )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => onSearch(searchSchema.parse({ sort: search.sort }))}
-          >
+          <Button variant="ghost" size="sm" onClick={clearFilters}>
             {t("ticket.filter.clear")}
           </Button>
         </div>
