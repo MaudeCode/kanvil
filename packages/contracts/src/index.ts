@@ -3471,6 +3471,19 @@ export const operations = {
     "admin",
     "Delete a custom field and remove its values from tickets and saved-view filters atomically.",
   ),
+  get_intake_receipt: op(
+    ticketInput,
+    ticketSchema
+      .pick({ id: true, projectId: true, key: true })
+      .extend({
+        descriptionSha256: z.string().regex(/^[0-9a-f]{64}$/),
+      })
+      .strict(),
+    "GET",
+    "/projects/{projectId}/tickets/{ticketId}/intake-receipt",
+    "intake",
+    "Verify delivery of your intake credential's own held report by its identifiers and current UTF-8 description digest.",
+  ),
   get_ticket: op(
     ticketInput,
     z.object({

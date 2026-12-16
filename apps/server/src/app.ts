@@ -458,7 +458,7 @@ async function initializeApplication(
   const intakeRoutes = [
     ["POST", /^\/api\/v1\/projects\/[^/]+\/tickets$/],
     ["POST", /^\/api\/v1\/projects\/[^/]+\/tickets\/[^/]+\/attachments$/],
-    ["GET", /^\/api\/v1\/projects\/[^/]+\/tickets\/[^/]+\/attachments$/],
+    ["GET", /^\/api\/v1\/projects\/[^/]+\/tickets\/[^/]+\/(?:attachments|intake-receipt)$/],
   ] as const;
   app.use("/api/v1/*", async (c, next) => {
     access.checkOrigin(c.req.raw);
@@ -470,7 +470,7 @@ async function initializeApplication(
       fail(
         403,
         "insufficient_scope",
-        "Intake credentials can only create tickets and attach files to them",
+        "Intake credentials can only submit reports, upload and list their attachments and verify delivery",
       );
     c.set("actor", actor);
     if (!actor.machine && !["GET", "HEAD", "OPTIONS"].includes(c.req.method))

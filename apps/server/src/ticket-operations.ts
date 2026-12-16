@@ -1589,6 +1589,7 @@ export const ticketHandlers: Pick<
   | "list_tickets"
   | "list_my_work"
   | "list_ticket_labels"
+  | "get_intake_receipt"
   | "get_ticket"
   | "create_ticket"
   | "create_tickets"
@@ -1690,6 +1691,26 @@ export const ticketHandlers: Pick<
     return {
       ...(await collectionPage(ctx, where, [...search.order, { value: tickets.id }], input)),
       activity,
+    };
+  },
+  async get_intake_receipt(ctx, input) {
+    if (!intakeOnly(ctx.actor)) fail(403, "insufficient_scope", "An intake credential is required");
+    // getTicket enforces the original credential and active intake hold.
+    const ticket = await getTicket(ctx, input.ticketId);
+    // A relocation leaves aliases even if the report later returns to this project.
+    const [moved] = await ctx.db
+      .select({ key: ticketAliases.key })
+      .from(ticketAliases)
+      .where(eq(ticketAliases.ticketId, ticket.id))
+      .limit(1);
+    const { id, key, projectId, description } = requireRow(
+      ticket.archived || moved ? undefined : ticket,
+    );
+    return {
+      id,
+      key,
+      projectId,
+      descriptionSha256: createHash("sha256").update(description).digest("hex"),
     };
   },
   async get_ticket(ctx, input) {
