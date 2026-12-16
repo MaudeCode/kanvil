@@ -15,12 +15,13 @@ import { user } from "./auth-schema.ts";
 import type { Actor, Context } from "./domain.ts";
 export const intakeOnly = (actor: Actor) =>
   actor.scopes.length > 0 && actor.scopes.every((scope) => scope === "intake");
-// Beyond creating tickets, an intake credential may attach files to the quarantined tickets it
+// Beyond creating tickets, an intake credential may verify and attach files to the quarantined tickets it
 // created; `getTicket` hides every other ticket from it.
 const intakeOperations = new Set<Operation>([
   "create_ticket",
   "upload_attachment",
   "list_attachments",
+  "get_intake_receipt",
 ]);
 const operationalScopes = new Set<(typeof scopes)[number]>(["read", "write", "claim", "admin"]);
 export const hasScope = (actor: Actor, scope: (typeof scopes)[number], operation?: Operation) =>

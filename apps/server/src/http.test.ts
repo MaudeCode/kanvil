@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   afterAll,
   afterEach,
@@ -726,6 +727,72 @@ describe("HTTP, realtime, and MCP", () => {
     } finally {
       await sdk.close();
     }
+  });
+  it("returns a current delivery receipt only to the submitting intake key while held", async () => {
+    const project = await newProject(),
+      other = await newProject(),
+      human = client();
+    const token = await credential(null, ["intake"]),
+      api = client(token.key);
+    const report = { projectId: project.id, title: "Web image", description: "Photos 📷" };
+    const created = await api.call("create_ticket", report);
+    const ticket = { projectId: project.id, ticketId: created.id };
+    const receipt = (id: string, projectId = project.id, key = token.key) =>
+      request(`/api/v1/projects/${projectId}/tickets/${id}/intake-receipt`, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
+    const verify = async (description: string) => {
+      const response = await receipt(created.id);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        id: created.id,
+        projectId: project.id,
+        key: created.key,
+        descriptionSha256: createHash("sha256").update(description).digest("hex"),
+      });
+    };
+    await verify(report.description);
+    const changed = await human.call("update_ticket", {
+      ...ticket,
+      expectedVersion: created.version,
+      changes: { description: "Updated report" },
+    });
+    await verify("Updated report");
+    const hidden = async (...args: Parameters<typeof receipt>) =>
+      expect(await failure(await receipt(...args))).toEqual({ status: 404, code: "not_found" });
+    await hidden(created.id, project.id, (await credential(null, ["intake"])).key);
+    await hidden((await human.call("create_ticket", report)).id);
+    await hidden(crypto.randomUUID());
+    await hidden(created.id, other.id);
+    await human.call("update_ticket", {
+      ...ticket,
+      expectedVersion: changed.version,
+      changes: { holdReason: null },
+    });
+    await hidden(created.id);
+    const archived = await api.call("create_ticket", report);
+    await human.call("update_ticket", {
+      projectId: project.id,
+      ticketId: archived.id,
+      expectedVersion: archived.version,
+      changes: { archived: true },
+    });
+    await hidden(archived.id);
+    const relocated = await api.call("create_ticket", report);
+    const moved = await human.call("relocate_ticket", {
+      projectId: project.id,
+      ticketId: relocated.id,
+      expectedVersion: relocated.version,
+      destinationProjectId: other.id,
+    });
+    await hidden(moved.id, other.id);
+    const deleted = await api.call("create_ticket", report);
+    await human.call("delete_ticket", {
+      projectId: project.id,
+      ticketId: deleted.id,
+      expectedVersion: deleted.version,
+    });
+    await hidden(deleted.id);
   });
   it.each([false, true])(
     "lets an intake key attach files only to its own quarantined tickets over MCP=%s",
