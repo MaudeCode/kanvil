@@ -62,4 +62,122 @@ describe("community request detail discussion presentation", () => {
       ),
     ).not.toThrow();
   });
+
+  it("renders bounded screenshot upload controls in the reply composer for signed-in participants", () => {
+    const board = exampleBoards[0]!;
+    const item = exampleFeedbackItems[0]!;
+    const html = renderToStaticMarkup(
+      <FeedbackDetailPage
+        board={board}
+        item={item}
+        onVote={() => {}}
+        onNavigate={() => {}}
+        viewer={{
+          authenticated: true,
+          participant: {
+            handle: "alice",
+            displayName: "Alice",
+          },
+          email: "alice@example.test",
+          emailCodeEnabled: true,
+          linkedProviders: [],
+          access: {
+            isOwner: false,
+            suspended: false,
+            maintainerBoardIds: [],
+            hasOwner: true,
+            canClaimBootstrap: false,
+          },
+        }}
+        discussion={{
+          loading: false,
+          comments: [],
+          commentCount: 0,
+          discussionsEnabled: true,
+          canComment: true,
+          hasOlder: false,
+          loadingOlder: false,
+          onLoadOlder: async () => {},
+          hasNewer: false,
+          loadingNewer: false,
+          onLoadNewer: async () => {},
+          onJumpToLatest: () => {},
+          onCreateComment: async () => {
+            throw new Error("not used in static render");
+          },
+          onEditComment: async () => {
+            throw new Error("not used in static render");
+          },
+          onWithdrawComment: async () => {},
+        }}
+      />,
+    );
+
+    expect(html).toContain('type="file"');
+    expect(html).toContain('accept="image/png,image/jpeg,image/webp"');
+  });
+
+  it("renders sanitized submission and comment screenshots via the visibility-checked attachment endpoint with accessible alt text", () => {
+    const board = exampleBoards[0]!;
+    const baseItem = exampleFeedbackItems[0]!;
+    const item: FeedbackItem = {
+      ...baseItem,
+      attachments: [
+        {
+          id: "att-sub-1",
+          filename: "panel.png",
+          altText: "Collapsed pane at 390px width",
+          contentType: "image/png",
+          width: 390,
+          height: 220,
+          sizeBytes: 4200,
+          url: "/api/community-attachments/att-sub-1",
+          createdAt: baseItem.createdAt,
+        },
+      ],
+      comments: [
+        {
+          id: "c-att-1",
+          authorName: "Claire Morales",
+          authorRole: "team",
+          body: "Reproduced on nightly.",
+          createdAt: baseItem.createdAt + 60_000,
+          attachments: [
+            {
+              id: "att-cmt-1",
+              filename: "trace.webp",
+              altText: "Frame timing screenshot",
+              contentType: "image/webp",
+              width: 320,
+              height: 180,
+              sizeBytes: 3100,
+              url: "/api/community-attachments/att-cmt-1",
+              createdAt: baseItem.createdAt + 60_000,
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      <FeedbackDetailPage
+        board={board}
+        item={item}
+        convexSiteUrl="https://community.convex.site"
+        onVote={() => {}}
+        onNavigate={() => {}}
+      />,
+    );
+
+    expect(html).toContain(
+      'src="https://community.convex.site/api/community-attachments/att-sub-1"',
+    );
+    expect(html).toContain('alt="Collapsed pane at 390px width"');
+    expect(html).toContain(
+      'src="https://community.convex.site/api/community-attachments/att-cmt-1"',
+    );
+    expect(html).toContain('alt="Frame timing screenshot"');
+    expect(html).toContain('aria-label="Open screenshot Collapsed pane at 390px width"');
+    expect(html).toContain('aria-label="Open screenshot Frame timing screenshot"');
+  });
 });

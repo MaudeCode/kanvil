@@ -53,12 +53,51 @@ export const feedbackStatusValidator = v.union(
 
 export type FeedbackStatus = "under_review" | "planned" | "in_progress" | "shipped";
 
+export const attachmentContentTypes = ["image/png", "image/jpeg", "image/webp"] as const;
+export type AttachmentContentType = (typeof attachmentContentTypes)[number];
+
+export const attachmentContentTypeValidator = v.union(
+  v.literal("image/png"),
+  v.literal("image/jpeg"),
+  v.literal("image/webp"),
+);
+
+export const attachmentParentKinds = ["submission", "comment"] as const;
+export type AttachmentParentKind = (typeof attachmentParentKinds)[number];
+
+export const attachmentParentKindValidator = v.union(v.literal("submission"), v.literal("comment"));
+
+export const publicAttachmentValidator = v.object({
+  id: v.string(),
+  filename: v.string(),
+  altText: v.string(),
+  contentType: attachmentContentTypeValidator,
+  width: v.number(),
+  height: v.number(),
+  sizeBytes: v.number(),
+  url: v.string(),
+  createdAt: v.number(),
+});
+
+export interface PublicAttachment {
+  readonly id: string;
+  readonly filename: string;
+  readonly altText: string;
+  readonly contentType: AttachmentContentType;
+  readonly width: number;
+  readonly height: number;
+  readonly sizeBytes: number;
+  readonly url: string;
+  readonly createdAt: number;
+}
+
 export const feedbackCommentValidator = v.object({
   id: v.string(),
   authorName: v.string(),
   authorRole: v.optional(v.literal("team")),
   body: v.string(),
   createdAt: v.number(),
+  attachments: v.optional(v.array(publicAttachmentValidator)),
 });
 
 export interface FeedbackComment {
@@ -67,6 +106,7 @@ export interface FeedbackComment {
   authorRole?: "team";
   body: string;
   createdAt: number;
+  attachments?: PublicAttachment[];
 }
 
 export const boardValidator = v.object({
@@ -115,6 +155,7 @@ export const feedbackItemValidator = v.object({
   createdAt: v.number(),
   updatedAt: v.number(),
   releaseTag: v.optional(v.string()),
+  attachments: v.optional(v.array(publicAttachmentValidator)),
   comments: v.array(feedbackCommentValidator),
 });
 
@@ -142,6 +183,7 @@ export interface FeedbackItem {
   createdAt: number;
   updatedAt: number;
   releaseTag?: string;
+  attachments?: PublicAttachment[];
   comments: readonly FeedbackComment[];
 }
 

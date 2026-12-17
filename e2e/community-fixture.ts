@@ -18,20 +18,27 @@ import { z } from "zod";
 import {
   exampleBoards,
   exampleFeedbackItems,
+  type AttachmentContentType,
+  type AttachmentParentKind,
   type BoardVotingMode,
   type FeedbackItem,
   type FeedbackKind,
   type FeedbackSort,
   type FeedbackStatus,
   type FeedbackVisibility,
+  type PublicAttachment,
   type ViewerVote,
   type VoteDirection,
 } from "../apps/community/convex/exampleContent.ts";
+import { sanitizeUploadedImageBytes } from "../apps/community/convex/imageSanitizer.ts";
 import {
   assertBoardVersion,
   assertCommentVersion,
   assertNoUnsupportedMarkup,
+  attachmentDeliveryPath,
   canReadComment,
+  COMMUNITY_ATTACHMENT_LIMITS,
+  COMMUNITY_ATTACHMENTS_BASE_PATH,
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_QUERY_LIMITS,
   COMMUNITY_VOTING_LIMITS,
@@ -40,13 +47,19 @@ import {
   getBoardVotingMode,
   getCommentVisibility,
   getEffectiveVoteDirection,
+  isAttachmentParentReadable,
   isCommentWithdrawn,
   matchesSearchTokens,
   normalizeSearchQuery,
   resolveNextVotingPolicy,
+  sanitizeAttachmentFilename,
   scoreSimilarFeedback,
   slugifyFeedbackTitle,
+  stagedAttachmentDeliveryPath,
   tokenizeSearchText,
+  validateAttachmentAltText,
+  validateAttachmentByteSize,
+  validateAttachmentContentType,
   validateBoardAccentColor,
   validateBoardCategories,
   validateBoardSlug,
@@ -307,6 +320,45 @@ interface FixtureComment {
   editedAt?: number;
 }
 
+interface FixtureStagedUpload {
+  id: string;
+  boardId: string;
+  ownerUserId: string;
+  targetKind: AttachmentParentKind;
+  status: "pending_upload" | "ready" | "consumed" | "discarded";
+  rawStorageId?: string;
+  sanitizedStorageId?: string;
+  contentType?: AttachmentContentType;
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
+  sha256?: string;
+  filename: string;
+  altText: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface FixtureAttachment {
+  id: string;
+  boardId: string;
+  parentKind: AttachmentParentKind;
+  feedbackItemId: string;
+  commentId?: string;
+  ownerUserId: string;
+  stagedUploadId: string;
+  storageId: string;
+  contentType: AttachmentContentType;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  sha256: string;
+  filename: string;
+  altText: string;
+  position: number;
+  createdAt: number;
+}
+
 function compareCommentsAsc(a: FixtureComment, b: FixtureComment): number {
   if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
   if (a.id === b.id) return 0;
@@ -390,6 +442,9 @@ export interface CommunityFixture {
   setBoardVotingMode: (slug: string, mode: BoardVotingMode) => void;
   advanceClock: (ms: number) => void;
   setBoardDiscussionsEnabled: (slug: string, enabled: boolean) => void;
+  setItemVisibility: (boardSlug: string, itemSlug: string, visibility: FeedbackVisibility) => void;
+  failNextUploadOnce: () => void;
+  getStorageBlobCount: () => number;
   seedFeedbackItem: (input: {
     boardSlug: string;
     slug?: string;
@@ -566,6 +621,14 @@ export async function startCommunityFixture(
   const commentReceipts = new Map<string, { requestHash: string; commentId: string }>();
   let itemSeq = 0;
   let commentSeq = 0;
+  let storageSeq = 0;
+  let stagedSeq = 0;
+  let attachmentSeq = 0;
+  let failNextUpload = false;
+  const storageBlobs = new Map<string, { bytes: Uint8Array; contentType: string }>();
+  const uploadTokens = new Map<string, string>();
+  const stagedUploads = new Map<string, FixtureStagedUpload>();
+  const fixtureAttachments = new Map<string, FixtureAttachment>();
   let nextCommentError: { code: string; message: string } | null = null;
   const ownerIds = new Set<string>();
   const ownerGrantedAt = new Map<string, number>();
@@ -915,6 +978,169 @@ export async function startCommunityFixture(
     }
   }
 
+  function toPublicFixtureAttachment(att: FixtureAttachment): PublicAttachment {
+    return {
+      id: att.id,
+      filename: att.filename,
+      altText: att.altText,
+      contentType: att.contentType,
+      width: att.width,
+      height: att.height,
+      sizeBytes: att.sizeBytes,
+      url: attachmentDeliveryPath(att.id),
+      createdAt: att.createdAt,
+    };
+  }
+
+  function reclaimFixtureStorageIfUnreferenced(storageId: string) {
+    for (const att of fixtureAttachments.values()) {
+      if (att.storageId === storageId) return;
+    }
+    for (const staged of stagedUploads.values()) {
+      if (
+        (staged.status === "ready" || staged.status === "pending_upload") &&
+        (staged.sanitizedStorageId === storageId || staged.rawStorageId === storageId)
+      ) {
+        return;
+      }
+    }
+    storageBlobs.delete(storageId);
+  }
+
+  function bindFixtureAttachments(input: {
+    user: FixtureUser;
+    board: FixtureBoard;
+    parentKind: AttachmentParentKind;
+    feedbackItemId: string;
+    commentId?: string;
+    rawAttachments: readonly { stagedUploadId: string; altText?: string | undefined }[] | undefined;
+    now: number;
+  }): PublicAttachment[] {
+    const raw = input.rawAttachments ?? [];
+    if (raw.length === 0) return [];
+    const maxCount =
+      input.parentKind === "submission"
+        ? COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerSubmission
+        : COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerComment;
+    if (raw.length > maxCount) {
+      throw {
+        data: {
+          code: "attachment_limit_reached",
+          message: `You can attach at most ${maxCount} screenshots.`,
+          field: "attachments",
+        },
+      };
+    }
+    const resolvedEntries: { staged: FixtureStagedUpload; altText: string }[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+      const id = entry.stagedUploadId.trim();
+      if (!id || seen.has(id)) {
+        throw {
+          data: {
+            code: "invalid_input",
+            message: "Each staged screenshot can only be attached once.",
+            field: "attachments",
+          },
+        };
+      }
+      seen.add(id);
+      const staged = stagedUploads.get(id);
+      if (!staged) {
+        throw {
+          data: {
+            code: "not_found",
+            message: "Staged screenshot not found.",
+            field: "attachments",
+          },
+        };
+      }
+      if (staged.ownerUserId !== input.user.id || staged.boardId !== input.board.id) {
+        throw {
+          data: {
+            code: "forbidden",
+            message: "You can only attach your own uploaded screenshots.",
+            field: "attachments",
+          },
+        };
+      }
+      if (staged.targetKind !== input.parentKind) {
+        throw {
+          data: {
+            code: "invalid_input",
+            message: "This upload was prepared for a different composer.",
+            field: "attachments",
+          },
+        };
+      }
+      if (
+        staged.status !== "ready" ||
+        staged.expiresAt <= input.now ||
+        !staged.sanitizedStorageId ||
+        !staged.contentType ||
+        staged.width === undefined ||
+        staged.height === undefined ||
+        staged.sizeBytes === undefined ||
+        !staged.sha256
+      ) {
+        throw {
+          data: {
+            code: "conflict",
+            message: "This uploaded screenshot expired or has already been attached.",
+            field: "attachments",
+          },
+        };
+      }
+      const altText =
+        entry.altText !== undefined ? validateAttachmentAltText(entry.altText) : staged.altText;
+      resolvedEntries.push({ staged, altText });
+    }
+
+    const created: PublicAttachment[] = [];
+    for (let position = 0; position < resolvedEntries.length; position += 1) {
+      const { staged, altText } = resolvedEntries[position]!;
+      staged.status = "consumed";
+      staged.altText = altText;
+      attachmentSeq += 1;
+      const att: FixtureAttachment = {
+        id: `att_${attachmentSeq}`,
+        boardId: input.board.id,
+        parentKind: input.parentKind,
+        feedbackItemId: input.feedbackItemId,
+        ...(input.commentId !== undefined ? { commentId: input.commentId } : {}),
+        ownerUserId: input.user.id,
+        stagedUploadId: staged.id,
+        storageId: staged.sanitizedStorageId!,
+        contentType: staged.contentType!,
+        width: staged.width!,
+        height: staged.height!,
+        sizeBytes: staged.sizeBytes!,
+        sha256: staged.sha256!,
+        filename: staged.filename,
+        altText,
+        position,
+        createdAt: input.now,
+      };
+      fixtureAttachments.set(att.id, att);
+      created.push(toPublicFixtureAttachment(att));
+    }
+    return created;
+  }
+
+  function listFixtureAttachmentsForItem(feedbackItemId: string): PublicAttachment[] {
+    return [...fixtureAttachments.values()]
+      .filter((att) => att.parentKind === "submission" && att.feedbackItemId === feedbackItemId)
+      .toSorted((a, b) => a.position - b.position || a.createdAt - b.createdAt)
+      .map(toPublicFixtureAttachment);
+  }
+
+  function listFixtureAttachmentsForComment(commentId: string): PublicAttachment[] {
+    return [...fixtureAttachments.values()]
+      .filter((att) => att.parentKind === "comment" && att.commentId === commentId)
+      .toSorted((a, b) => a.position - b.position || a.createdAt - b.createdAt)
+      .map(toPublicFixtureAttachment);
+  }
+
   function projectItemForViewer(
     item: FixtureItem,
     board: FixtureBoard,
@@ -923,6 +1149,7 @@ export async function startCommunityFixture(
     const counts = computeEffectiveVoteCounts(item, board);
     const vote = viewerUserId !== null ? votesByKey.get(`${item.id}:${viewerUserId}`) : undefined;
     const viewerVote = getEffectiveVoteDirection(vote, board, item.kind);
+    const itemAttachments = listFixtureAttachmentsForItem(item.id);
     return {
       id: item.id,
       ...(item.boardId !== undefined ? { boardId: item.boardId } : {}),
@@ -947,6 +1174,7 @@ export async function startCommunityFixture(
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       ...(item.releaseTag !== undefined ? { releaseTag: item.releaseTag } : {}),
+      ...(itemAttachments.length > 0 ? { attachments: itemAttachments } : {}),
       comments: item.comments.map((comment) => ({ ...comment })),
     };
   }
@@ -980,6 +1208,7 @@ export async function startCommunityFixture(
       : Boolean(comment.staticTeam);
     const isAuthor = Boolean(viewer && comment.authorUserId && viewer.id === comment.authorUserId);
     const canAct = isAuthor && canAuthorMutate && visibility === "public";
+    const commentAttachments = listFixtureAttachmentsForComment(comment.id);
     return {
       id: comment.id,
       boardId: comment.boardId,
@@ -993,6 +1222,7 @@ export async function startCommunityFixture(
       createdAt: comment.createdAt,
       updatedAt: comment.updatedAt,
       ...(comment.editedAt !== undefined ? { editedAt: comment.editedAt } : {}),
+      ...(commentAttachments.length > 0 ? { attachments: commentAttachments } : {}),
       canEdit: canAct,
       canWithdraw: canAct,
     };
@@ -1809,6 +2039,109 @@ export async function startCommunityFixture(
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
 
+    if (pathname === "/api/community-storage/upload" && req.method === "POST") {
+      const token = url.searchParams.get("token") ?? "";
+      if (!token || !uploadTokens.has(token)) {
+        sendJson(req, res, 404, { error: "Unknown upload URL" });
+        return;
+      }
+      if (failNextUpload) {
+        failNextUpload = false;
+        sendJson(req, res, 503, { error: "Transient storage upload failure" });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const rawBytes = new Uint8Array(Buffer.concat(chunks));
+      storageSeq += 1;
+      const storageId = `storage_${storageSeq}`;
+      const contentType =
+        typeof req.headers["content-type"] === "string"
+          ? req.headers["content-type"]
+          : "application/octet-stream";
+      storageBlobs.set(storageId, { bytes: rawBytes, contentType });
+      sendJson(req, res, 200, { storageId });
+      return;
+    }
+
+    if (pathname.startsWith(`${COMMUNITY_ATTACHMENTS_BASE_PATH}/`) && req.method === "GET") {
+      const securityHeaders: Record<string, string> = {
+        ...corsHeaders(req, true),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+      };
+      const rest = pathname.slice(`${COMMUNITY_ATTACHMENTS_BASE_PATH}/`.length);
+      const resolvedAuth = resolveSessionByToken(extractSessionTokenFromHeaders(req));
+      if (rest.startsWith("staged/")) {
+        const stagedId = decodeURIComponent(rest.slice("staged/".length));
+        if (!resolvedAuth) {
+          res.writeHead(401, securityHeaders);
+          res.end("Unauthorized");
+          return;
+        }
+        const staged = stagedUploads.get(stagedId);
+        const blob =
+          staged &&
+          !resolvedAuth.user.suspended &&
+          staged.ownerUserId === resolvedAuth.user.id &&
+          staged.status === "ready" &&
+          staged.expiresAt > fixtureNow() &&
+          staged.sanitizedStorageId
+            ? storageBlobs.get(staged.sanitizedStorageId)
+            : undefined;
+        if (!staged || !blob || !staged.contentType) {
+          res.writeHead(404, securityHeaders);
+          res.end("Not found");
+          return;
+        }
+        res.writeHead(200, {
+          ...securityHeaders,
+          "Content-Type": staged.contentType,
+          "Content-Length": String(blob.bytes.byteLength),
+        });
+        res.end(Buffer.from(blob.bytes));
+        return;
+      }
+
+      const attachmentId = decodeURIComponent(rest);
+      const att = fixtureAttachments.get(attachmentId);
+      const board = att ? boards.find((b) => b.id === att.boardId) : undefined;
+      const item = att ? items.find((i) => i.id === att.feedbackItemId) : undefined;
+      const comment =
+        att && att.parentKind === "comment"
+          ? (fixtureComments.find((c) => c.id === att.commentId) ?? null)
+          : undefined;
+      const actor = {
+        authenticated: resolvedAuth !== null,
+        suspended: resolvedAuth?.user.suspended ?? false,
+        isOwner: resolvedAuth ? isUserOwner(resolvedAuth.user) : false,
+        maintainerBoardIds: new Set(resolvedAuth ? maintainerBoardIdsFor(resolvedAuth.user) : []),
+      };
+      const blob =
+        att &&
+        board &&
+        item &&
+        isAttachmentParentReadable(actor, { ...board, _id: board.id }, item, comment)
+          ? storageBlobs.get(att.storageId)
+          : undefined;
+      if (!att || !blob) {
+        res.writeHead(404, securityHeaders);
+        res.end("Not found");
+        return;
+      }
+      res.writeHead(200, {
+        ...securityHeaders,
+        "Content-Type": att.contentType,
+        "Content-Length": String(blob.bytes.byteLength),
+      });
+      res.end(Buffer.from(blob.bytes));
+      return;
+    }
+
     if (pathname === "/api/community-auth/get-session") {
       const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
       if (!resolved) {
@@ -2303,6 +2636,14 @@ export async function startCommunityFixture(
                 kind: z.enum(["bug", "feature", "suggestion"]),
                 category: z.string(),
                 requestId: z.string().optional(),
+                attachments: z
+                  .array(
+                    z.object({
+                      stagedUploadId: z.string(),
+                      altText: z.string().optional(),
+                    }),
+                  )
+                  .optional(),
               })
               .safeParse(message.args?.[0]);
             if (!arg.success) {
@@ -2427,6 +2768,14 @@ export async function startCommunityFixture(
                 comments: [],
               };
               items.unshift(created);
+              bindFixtureAttachments({
+                user: resolved.user,
+                board: targetBoard,
+                parentKind: "submission",
+                feedbackItemId: created.id,
+                rawAttachments: arg.data.attachments,
+                now,
+              });
               if (initialVote) {
                 votesByKey.set(`${created.id}:${resolved.user.id}`, {
                   boardId: targetBoard.id,
@@ -3083,6 +3432,14 @@ export async function startCommunityFixture(
                 feedbackItemId: z.string(),
                 body: z.string(),
                 requestId: z.string().optional(),
+                attachments: z
+                  .array(
+                    z.object({
+                      stagedUploadId: z.string(),
+                      altText: z.string().optional(),
+                    }),
+                  )
+                  .optional(),
               })
               .safeParse(message.args?.[0]);
             if (!arg.success) {
@@ -3190,6 +3547,15 @@ export async function startCommunityFixture(
                 updatedAt: now,
               };
               fixtureComments.push(created);
+              const boundCommentAttachments = bindFixtureAttachments({
+                user: resolved.user,
+                board: targetBoard,
+                parentKind: "comment",
+                feedbackItemId: targetItem.id,
+                commentId: created.id,
+                rawAttachments: arg.data.attachments,
+                now,
+              });
               targetItem.commentCount += 1;
               targetItem.updatedAt = now;
               if (normalizedReqId !== undefined && requestHash !== undefined) {
@@ -3214,6 +3580,9 @@ export async function startCommunityFixture(
                 version: 1,
                 createdAt: now,
                 updatedAt: now,
+                ...(boundCommentAttachments.length > 0
+                  ? { attachments: boundCommentAttachments }
+                  : {}),
                 canEdit: true,
                 canWithdraw: true,
               });
@@ -3396,6 +3765,12 @@ export async function startCommunityFixture(
               target.visibility = hasLaterVisible ? "public" : "removed";
               target.version = currentVersion + 1;
               target.updatedAt = now;
+              for (const [attId, att] of fixtureAttachments.entries()) {
+                if (att.commentId === target.id) {
+                  fixtureAttachments.delete(attId);
+                  reclaimFixtureStorageIfUnreferenced(att.storageId);
+                }
+              }
               item.commentCount = Math.max(0, item.commentCount - 1);
               item.updatedAt = now;
               finishMutation({
@@ -3417,6 +3792,134 @@ export async function startCommunityFixture(
               );
               return;
             }
+          }
+
+          if (message.udfPath === "attachments:beginUpload") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "unauthenticated",
+                "Sign in to perform this action.",
+              );
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                targetKind: z.enum(["submission", "comment"]),
+                filename: z.string(),
+                contentType: z.string(),
+                sizeBytes: z.number(),
+                altText: z.string().optional(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid upload input.");
+              return;
+            }
+            const board = boards.find((b) => b.id === arg.data.boardId);
+            const enabled =
+              board &&
+              board.published &&
+              !board.archived &&
+              (arg.data.targetKind === "submission"
+                ? board.submissionsEnabled
+                : board.discussionsEnabled);
+            if (!board || !enabled) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "participation_disabled",
+                "Participation is disabled on this board.",
+              );
+              return;
+            }
+            try {
+              const contentType = validateAttachmentContentType(arg.data.contentType);
+              validateAttachmentByteSize(arg.data.sizeBytes);
+              const filename = sanitizeAttachmentFilename(arg.data.filename, contentType);
+              const altText = validateAttachmentAltText(arg.data.altText);
+              const now = fixtureNow();
+              stagedSeq += 1;
+              const stagedUploadId = `staged_${stagedSeq}`;
+              const token = randomBytes(12).toString("hex");
+              uploadTokens.set(token, stagedUploadId);
+              const expiresAt = now + COMMUNITY_ATTACHMENT_LIMITS.stagingTtlMs;
+              stagedUploads.set(stagedUploadId, {
+                id: stagedUploadId,
+                boardId: board.id,
+                ownerUserId: resolved.user.id,
+                targetKind: arg.data.targetKind,
+                status: "pending_upload",
+                contentType,
+                filename,
+                altText,
+                createdAt: now,
+                expiresAt,
+              });
+              finishMutation({
+                stagedUploadId,
+                uploadUrl: `${convexUrl}/api/community-storage/upload?token=${token}`,
+                expiresAt,
+                maxFileBytes: COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes,
+                maxDimensionPx: COMMUNITY_ATTACHMENT_LIMITS.maxDimensionPx,
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Invalid screenshot upload.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "attachments:discardStagedUpload") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            const arg = z.object({ stagedUploadId: z.string() }).safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid input.");
+              return;
+            }
+            const staged = stagedUploads.get(arg.data.stagedUploadId);
+            if (!staged) {
+              finishMutation({ discarded: false });
+              return;
+            }
+            if (staged.ownerUserId !== resolved.user.id) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (staged.status === "consumed") {
+              mutationFailure(socket, message.requestId, "conflict", "Already attached.");
+              return;
+            }
+            stagedUploads.delete(staged.id);
+            if (staged.rawStorageId) reclaimFixtureStorageIfUnreferenced(staged.rawStorageId);
+            if (staged.sanitizedStorageId) {
+              reclaimFixtureStorageIfUnreferenced(staged.sanitizedStorageId);
+            }
+            finishMutation({ discarded: true });
+            return;
           }
 
           if (message.udfPath === "access:setParticipantSuspension") {
@@ -3473,6 +3976,125 @@ export async function startCommunityFixture(
             ts: null,
             logLines: [],
           });
+          return;
+        }
+
+        if (message.type === "Action" && message.requestId !== undefined) {
+          const actionRequestId = message.requestId;
+          const failAction = (code: string, msg: string, extra: Record<string, unknown> = {}) => {
+            sendWsText(socket, {
+              type: "ActionResponse",
+              requestId: actionRequestId,
+              success: false,
+              result: msg,
+              errorData: { code, message: msg, ...extra },
+              logLines: [],
+            });
+          };
+
+          if (message.udfPath === "attachmentActions:finalizeUpload") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              failAction("unauthenticated", "Sign in to perform this action.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              failAction("account_suspended", "This account is suspended.");
+              return;
+            }
+            const arg = z
+              .object({
+                stagedUploadId: z.string(),
+                rawStorageId: z.string(),
+                claimedContentType: z.string(),
+                altText: z.string().optional(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              failAction("invalid_input", "Invalid finalize payload.");
+              return;
+            }
+            const staged = stagedUploads.get(arg.data.stagedUploadId);
+            if (!staged) {
+              failAction("not_found", "Staged screenshot upload was not found.", {
+                field: "attachments",
+              });
+              return;
+            }
+            if (staged.ownerUserId !== resolved.user.id) {
+              failAction("forbidden", "You can only finalize your own screenshot uploads.", {
+                field: "attachments",
+              });
+              return;
+            }
+            if (staged.status !== "pending_upload" || staged.expiresAt <= fixtureNow()) {
+              failAction("conflict", "This screenshot upload expired or was already processed.", {
+                field: "attachments",
+              });
+              return;
+            }
+            const rawBlob = storageBlobs.get(arg.data.rawStorageId);
+            if (!rawBlob) {
+              staged.status = "discarded";
+              failAction("invalid_image", "Uploaded screenshot bytes could not be found.", {
+                field: "file",
+              });
+              return;
+            }
+            void sanitizeUploadedImageBytes(rawBlob.bytes, arg.data.claimedContentType)
+              .then((sanitized) => {
+                storageBlobs.delete(arg.data.rawStorageId);
+                storageSeq += 1;
+                const sanitizedStorageId = `storage_${storageSeq}`;
+                storageBlobs.set(sanitizedStorageId, {
+                  bytes: sanitized.bytes,
+                  contentType: sanitized.contentType,
+                });
+                const altText =
+                  arg.data.altText !== undefined
+                    ? validateAttachmentAltText(arg.data.altText)
+                    : staged.altText;
+                staged.status = "ready";
+                delete staged.rawStorageId;
+                staged.sanitizedStorageId = sanitizedStorageId;
+                staged.contentType = sanitized.contentType;
+                staged.width = sanitized.width;
+                staged.height = sanitized.height;
+                staged.sizeBytes = sanitized.sizeBytes;
+                staged.sha256 = sanitized.sha256;
+                staged.altText = altText;
+                sendWsText(socket, {
+                  type: "ActionResponse",
+                  requestId: actionRequestId,
+                  success: true,
+                  result: {
+                    id: staged.id,
+                    filename: staged.filename,
+                    altText,
+                    contentType: sanitized.contentType,
+                    width: sanitized.width,
+                    height: sanitized.height,
+                    sizeBytes: sanitized.sizeBytes,
+                    expiresAt: staged.expiresAt,
+                    previewUrl: stagedAttachmentDeliveryPath(staged.id),
+                  },
+                  logLines: [],
+                });
+              })
+              .catch((error: unknown) => {
+                staged.status = "discarded";
+                storageBlobs.delete(arg.data.rawStorageId);
+                const parsedErr = parseFixtureError(error, "Invalid screenshot image.");
+                failAction(
+                  parsedErr.code,
+                  parsedErr.message,
+                  parsedErr.field ? { field: parsedErr.field } : {},
+                );
+              });
+            return;
+          }
+
+          failAction("not_found", `Unknown action ${message.udfPath ?? ""}`);
           return;
         }
 
@@ -3715,6 +4337,29 @@ export async function startCommunityFixture(
     },
     setNextCommentError(error: { code: string; message: string } | null) {
       nextCommentError = error;
+    },
+    setItemVisibility(boardSlug: string, itemSlug: string, visibility: FeedbackVisibility) {
+      const target = items.find(
+        (candidate) => candidate.projectSlug === boardSlug && candidate.slug === itemSlug,
+      );
+      if (target) {
+        target.visibility = visibility;
+        if (visibility === "removed") {
+          for (const [attId, att] of fixtureAttachments.entries()) {
+            if (att.feedbackItemId === target.id) {
+              fixtureAttachments.delete(attId);
+              reclaimFixtureStorageIfUnreferenced(att.storageId);
+            }
+          }
+        }
+        if (!outage && !held) pushAllSessions();
+      }
+    },
+    failNextUploadOnce() {
+      failNextUpload = true;
+    },
+    getStorageBlobCount() {
+      return storageBlobs.size;
     },
     grantBoardMaintainerLive(boardSlug: string, handle: string) {
       const board = boards.find((candidate) => candidate.slug === boardSlug);

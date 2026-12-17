@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Page } from "@playwright/test";
+import sharp from "sharp";
 import { expect, test } from "./test.ts";
 import {
   buildCommunityStatic,
@@ -1539,6 +1540,213 @@ test("supports chronological discussion with live two-browser replies, board-sco
   } finally {
     await contextA.close();
     await contextB.close();
+    await fixture.close();
+  }
+});
+
+test("attaches sanitized screenshots in request and reply composers with preview, alt text, retry, removal, guest lightbox, stale URL withdrawal, and foldable viewports", async ({
+  browser,
+}) => {
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const tinyPng = await sharp({
+    create: { width: 32, height: 24, channels: 4, background: { r: 79, g: 70, b: 229, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const tinyWebp = await sharp({
+    create: { width: 28, height: 20, channels: 4, background: { r: 13, g: 148, b: 136, alpha: 1 } },
+  })
+    .webp({ quality: 85 })
+    .toBuffer();
+  const tinyJpeg = await sharp({
+    create: { width: 24, height: 18, channels: 3, background: { r: 217, g: 119, b: 6 } },
+  })
+    .jpeg({ quality: 85 })
+    .toBuffer();
+
+  const authorCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const guestCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const authorPage = await authorCtx.newPage();
+  const guestPage = await guestCtx.newPage();
+
+  const privateRequests: string[] = [];
+  for (const p of [authorPage, guestPage]) {
+    p.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/v1/") || pathname.startsWith("/api/auth/")) {
+        privateRequests.push(pathname);
+      }
+    });
+  }
+
+  async function signInEmail(page: Page, email: string) {
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  try {
+    // 1. Author opens filtered board URL (preserving URL filters), signs in, and opens Submit request composer.
+    await authorPage.goto(`${fixture.url}xenon?category=Sync`);
+    await signInEmail(authorPage, "shots-author@example.test");
+    await expect(authorPage).toHaveURL(/\/xenon\?category=Sync$/);
+    await authorPage.getByRole("button", { name: "Submit request", exact: true }).click();
+    const submitDialog = authorPage.getByRole("dialog");
+    await submitDialog.getByLabel("Title").fill("Toolbar clips icons on narrow pane");
+    await submitDialog
+      .getByLabel("Description")
+      .fill("Reproduced on folded display with a sanitized screenshot attached.");
+
+    const submitFileInput = submitDialog.locator('input[type="file"]');
+
+    // Mismatched format (JPEG bytes uploaded with image/png MIME) is rejected cleanly by server sanitization.
+    await submitFileInput.setInputFiles({
+      name: "mismatched.png",
+      mimeType: "image/png",
+      buffer: tinyJpeg,
+    });
+    await expect(submitDialog.getByRole("alert")).toContainText(
+      "Use a PNG, JPEG, or WebP screenshot.",
+    );
+    // Remove failed upload clears the blocker.
+    await submitDialog.getByRole("button", { name: "Remove mismatched.png", exact: true }).click();
+
+    // Scripted transient upload failure -> Retry recovers cleanly -> edit accessible alt text.
+    fixture.failNextUploadOnce();
+    await submitFileInput.setInputFiles({
+      name: "toolbar-clip.png",
+      mimeType: "image/png",
+      buffer: tinyPng,
+    });
+    await expect(submitDialog.getByRole("alert")).toContainText("Upload failed. Try again.");
+    await submitDialog.getByRole("button", { name: "Retry toolbar-clip.png", exact: true }).click();
+    const altInput = submitDialog.getByLabel("Alternative text for toolbar-clip.png", {
+      exact: true,
+    });
+    await expect(altInput).toBeVisible();
+    await altInput.fill("Clipped toolbar buttons at 390px");
+
+    // Upload a second screenshot and remove it before submit -> discarded from staging.
+    await submitFileInput.setInputFiles({
+      name: "discard-me.webp",
+      mimeType: "image/webp",
+      buffer: tinyWebp,
+    });
+    await expect(
+      submitDialog.getByLabel("Alternative text for discard-me.webp", { exact: true }),
+    ).toBeVisible();
+    await submitDialog.getByRole("button", { name: "Remove discard-me.webp", exact: true }).click();
+    await expect(submitDialog.getByText("1 / 4", { exact: true })).toBeVisible();
+
+    await submitDialog.getByRole("button", { name: "Submit request", exact: true }).click();
+    await expect(submitDialog).toHaveCount(0);
+    await expect(authorPage).toHaveURL(/\/xenon\/p\/toolbar-clips-icons-on-narrow-pane-/);
+    const itemUrl = authorPage.url();
+    const itemSlug = new URL(itemUrl).pathname.split("/").at(-1) ?? "";
+
+    // 2. Author attaches a WebP screenshot to a comment reply with alt text.
+    const replyBox = authorPage.getByRole("textbox", { name: "Add a comment", exact: true });
+    await replyBox.fill("Attached a dark-mode capture as well.");
+    const replyFileInput = authorPage.locator('form input[type="file"]');
+    await replyFileInput.setInputFiles({
+      name: "dark-capture.webp",
+      mimeType: "image/webp",
+      buffer: tinyWebp,
+    });
+    const replyAlt = authorPage.getByLabel("Alternative text for dark-capture.webp", {
+      exact: true,
+    });
+    await expect(replyAlt).toBeVisible();
+    await replyAlt.fill("Dark mode contrast check");
+    await authorPage.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(replyBox).toHaveValue("");
+
+    // 3. Guest views both sanitized screenshots via visibility-checked endpoint (no permanent storage URLs) and uses keyboard lightbox.
+    await guestPage.goto(itemUrl);
+    const submissionImg = guestPage.getByRole("img", {
+      name: "Clipped toolbar buttons at 390px",
+      exact: true,
+    });
+    const commentImg = guestPage.getByRole("img", {
+      name: "Dark mode contrast check",
+      exact: true,
+    });
+    await expect(submissionImg).toBeVisible();
+    await expect(commentImg).toBeVisible();
+
+    const subSrc = (await submissionImg.getAttribute("src")) ?? "";
+    const commentSrc = (await commentImg.getAttribute("src")) ?? "";
+    expect(subSrc).toContain("/api/community-attachments/");
+    expect(subSrc).not.toContain("/api/storage/");
+    expect(commentSrc).toContain("/api/community-attachments/");
+
+    // Open lightbox via keyboard Enter and close via Escape.
+    const openThumbBtn = guestPage.getByRole("button", {
+      name: "Open screenshot Clipped toolbar buttons at 390px",
+      exact: true,
+    });
+    await openThumbBtn.focus();
+    await guestPage.keyboard.press("Enter");
+    const lightbox = guestPage.getByRole("dialog");
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox.getByText("toolbar-clip.png", { exact: true })).toBeVisible();
+    await guestPage.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+
+    // 4. Verify light/dark mode and desktop, 390px, and foldable-web matrix have zero horizontal overflow.
+    for (const mode of ["light", "dark"] as const) {
+      await guestPage.getByRole("button", { name: "Appearance", exact: true }).click();
+      await guestPage
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await guestPage.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(guestPage)).toBe(true);
+      }
+    }
+
+    // 5. Withdrawing the comment immediately invalidates its stale attachment URL (HTTP 404).
+    const beforeCommentRes = await guestPage.request.get(commentSrc);
+    expect(beforeCommentRes.status()).toBe(200);
+    expect(beforeCommentRes.headers()["cache-control"]).toBe("no-store");
+    expect(beforeCommentRes.headers()["x-content-type-options"]).toBe("nosniff");
+
+    await authorPage.getByRole("button", { name: "Withdraw comment", exact: true }).click();
+    const withdrawDialog = authorPage.getByRole("dialog");
+    await withdrawDialog.getByRole("button", { name: "Withdraw", exact: true }).click();
+    await expect(withdrawDialog).toHaveCount(0);
+
+    const staleCommentRes = await guestPage.request.get(commentSrc);
+    expect(staleCommentRes.status()).toBe(404);
+
+    // 6. Hiding or removing the parent submission immediately invalidates its stale attachment URL (HTTP 404).
+    const beforeSubRes = await guestPage.request.get(subSrc);
+    expect(beforeSubRes.status()).toBe(200);
+    fixture.setItemVisibility("xenon", itemSlug, "hidden");
+    expect((await guestPage.request.get(subSrc)).status()).toBe(404);
+    fixture.setItemVisibility("xenon", itemSlug, "removed");
+    expect((await guestPage.request.get(subSrc)).status()).toBe(404);
+    expect(fixture.getStorageBlobCount()).toBe(0);
+
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await authorCtx.close();
+    await guestCtx.close();
     await fixture.close();
   }
 });

@@ -4,6 +4,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./_generated/server";
 import {
+  attachmentBindingInputValidator,
+  bindStagedUploadsToParent,
+  deleteAttachmentsForFeedbackItem,
+  loadAttachmentsForFeedbackItem,
+  normalizeAttachmentBindings,
+} from "./attachments";
+import {
   enforceWriteRateLimit,
   ensureParticipantRecord,
   recordAuditLog,
@@ -27,6 +34,7 @@ import {
   type FeedbackKind,
   type FeedbackSort,
   type FeedbackStatus,
+  type PublicAttachment,
   type ViewerVote,
 } from "./exampleContent";
 import { convexId } from "./participantsHelpers";
@@ -85,6 +93,7 @@ function toPublicFeedbackItem(
   item: Doc<"feedbackItems">,
   board: VisibilityBoardLike,
   viewerVote: ViewerVote = null,
+  attachments?: readonly PublicAttachment[],
 ) {
   const counts = computeEffectiveVoteCounts(item, board);
   return {
@@ -111,6 +120,7 @@ function toPublicFeedbackItem(
     createdAt: item.createdAt,
     updatedAt: item.updatedAt ?? item.createdAt,
     ...(item.releaseTag !== undefined ? { releaseTag: item.releaseTag } : {}),
+    ...(attachments !== undefined ? { attachments: [...attachments] } : {}),
     comments: item.comments.map((comment) => ({ ...comment })),
   };
 }
@@ -858,13 +868,11 @@ export const getItem = query({
     if (!item || !canReadFeedbackItem(actor, board, item)) {
       return null;
     }
-    const viewerVotes = await resolveViewerVotesForItems(
-      ctx,
-      actor,
-      new Map([[board.slug, board]]),
-      [item],
-    );
-    return toPublicFeedbackItem(item, board, viewerVotes.get(convexId(item)) ?? null);
+    const [viewerVotes, attachments] = await Promise.all([
+      resolveViewerVotesForItems(ctx, actor, new Map([[board.slug, board]]), [item]),
+      loadAttachmentsForFeedbackItem(ctx, convexId(item)),
+    ]);
+    return toPublicFeedbackItem(item, board, viewerVotes.get(convexId(item)) ?? null, attachments);
   },
 });
 
@@ -876,6 +884,7 @@ export const submitFeedback = mutation({
     kind: feedbackKindValidator,
     category: v.string(),
     requestId: v.optional(v.string()),
+    attachments: v.optional(v.array(attachmentBindingInputValidator)),
   },
   returns: feedbackItemValidator,
   handler: async (ctx, args) => {
@@ -900,6 +909,7 @@ export const submitFeedback = mutation({
     assertNoUnsupportedMarkup(summary, "summary");
 
     const category = validateFeedbackCategoryForBoard(args.category, board.categories);
+    const attachmentBindings = normalizeAttachmentBindings(args.attachments, "submission");
     const requestId = args.requestId !== undefined ? validateRequestId(args.requestId) : undefined;
     const requestHash =
       requestId !== undefined
@@ -910,6 +920,7 @@ export const submitFeedback = mutation({
               summary,
               kind: args.kind,
               category,
+              attachments: attachmentBindings,
             }),
           )
         : undefined;
@@ -940,16 +951,20 @@ export const submitFeedback = mutation({
             { field: "requestId" },
           );
         }
-        const existingVote = await ctx.db
-          .query("feedbackVotes")
-          .withIndex("by_item_and_user", (q) =>
-            q.eq("feedbackItemId", convexId(existingItem)).eq("authUserId", actor.authUserId),
-          )
-          .unique();
+        const [existingVote, existingAttachments] = await Promise.all([
+          ctx.db
+            .query("feedbackVotes")
+            .withIndex("by_item_and_user", (q) =>
+              q.eq("feedbackItemId", convexId(existingItem)).eq("authUserId", actor.authUserId),
+            )
+            .unique(),
+          loadAttachmentsForFeedbackItem(ctx, convexId(existingItem)),
+        ]);
         return toPublicFeedbackItem(
           existingItem,
           board,
           getEffectiveVoteDirection(existingVote, board, existingItem.kind ?? "feature"),
+          existingAttachments,
         );
       }
     }
@@ -1032,6 +1047,15 @@ export const submitFeedback = mutation({
       comments: [],
     });
 
+    const boundAttachments = await bindStagedUploadsToParent(ctx, {
+      actor,
+      board,
+      parentKind: "submission",
+      feedbackItemId: insertedId,
+      bindings: attachmentBindings,
+      nowMs: now,
+    });
+
     if (initialPositiveVote) {
       const trendingExpiresAt = now + COMMUNITY_VOTING_LIMITS.trendingWindowMs;
       const voteId = await ctx.db.insert("feedbackVotes", {
@@ -1084,7 +1108,12 @@ export const submitFeedback = mutation({
     if (!created) {
       throw communityError("not_found", "Feedback item could not be loaded after creation.");
     }
-    return toPublicFeedbackItem(created, board, initialPositiveVote ? "up" : null);
+    return toPublicFeedbackItem(
+      created,
+      board,
+      initialPositiveVote ? "up" : null,
+      boundAttachments,
+    );
   },
 });
 
@@ -1132,6 +1161,7 @@ export const deleteFeedbackItem = mutation({
     for (const receipt of itemCommentReceipts) {
       await ctx.db.delete(convexId(receipt));
     }
+    await deleteAttachmentsForFeedbackItem(ctx, itemId);
     await ctx.db.delete(itemId);
 
     // Clean up associated vote records in bounded batches so deleted requests leave no dangling rows or jobs.
