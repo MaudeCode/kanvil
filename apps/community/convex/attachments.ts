@@ -339,6 +339,41 @@ export const beginUpload = mutation({
   },
 });
 
+async function reclaimUnreferencedRawCandidate(
+  ctx: MutationCtx,
+  stagedId: Id<"stagedUploads">,
+  rawStorageId: string,
+): Promise<void> {
+  const normalizedRawStorageId = ctx.db.system.normalizeId("_storage", rawStorageId);
+  if (!normalizedRawStorageId) return;
+  const storageMeta = await ctx.db.system.get(normalizedRawStorageId);
+  if (!storageMeta) return;
+  const [existingAttachmentRef, existingSanitizedRef, existingRawRef] = await Promise.all([
+    ctx.db
+      .query("feedbackAttachments")
+      .withIndex("by_storage_id", (q) => q.eq("storageId", normalizedRawStorageId))
+      .take(1),
+    ctx.db
+      .query("stagedUploads")
+      .withIndex("by_sanitized_storage_id", (q) =>
+        q.eq("sanitizedStorageId", normalizedRawStorageId),
+      )
+      .take(1),
+    ctx.db
+      .query("stagedUploads")
+      .withIndex("by_raw_storage_id", (q) => q.eq("rawStorageId", normalizedRawStorageId))
+      .take(1),
+  ]);
+  if (
+    existingAttachmentRef.length > 0 ||
+    existingSanitizedRef.length > 0 ||
+    existingRawRef.some((row) => convexId(row) !== stagedId)
+  ) {
+    return;
+  }
+  await reclaimStorageIfUnreferenced(ctx, normalizedRawStorageId);
+}
+
 export const prepareFinalization = internalMutation({
   args: {
     stagedUploadId: v.string(),
@@ -354,8 +389,13 @@ export const prepareFinalization = internalMutation({
     }),
     v.object({
       ok: v.literal(false),
-      errorCode: v.literal("file_too_large"),
+      errorCode: v.union(
+        v.literal("file_too_large"),
+        v.literal("conflict"),
+        v.literal("participation_disabled"),
+      ),
       errorMessage: v.string(),
+      field: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, args) => {
@@ -383,16 +423,27 @@ export const prepareFinalization = internalMutation({
       );
     }
     if (staged.expiresAt <= now) {
+      // Return a rejection payload instead of throwing so the expired status and raw upload reclamation commit.
       await ctx.db.patch(stagedId!, { status: "expired", updatedAt: now });
-      throw communityError("conflict", "This screenshot upload expired. Upload it again.", {
+      await reclaimUnreferencedRawCandidate(ctx, stagedId!, args.rawStorageId);
+      return {
+        ok: false as const,
+        errorCode: "conflict" as const,
+        errorMessage: "This screenshot upload expired. Upload it again.",
         field: "attachments",
-      });
+      };
     }
 
     const board = await ctx.db.get(staged.boardId);
     const participationKind = staged.targetKind === "submission" ? "submission" : "discussion";
     if (!board || !isParticipationEnabled(board, participationKind)) {
-      throw communityError("participation_disabled", "Participation is disabled on this board.");
+      await ctx.db.patch(stagedId!, { status: "discarded", updatedAt: now });
+      await reclaimUnreferencedRawCandidate(ctx, stagedId!, args.rawStorageId);
+      return {
+        ok: false as const,
+        errorCode: "participation_disabled" as const,
+        errorMessage: "Participation is disabled on this board.",
+      };
     }
 
     const normalizedRawStorageId = ctx.db.system.normalizeId("_storage", args.rawStorageId);
@@ -439,6 +490,7 @@ export const prepareFinalization = internalMutation({
         ok: false as const,
         errorCode: "file_too_large" as const,
         errorMessage: `Screenshots must be at most ${Math.round(COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes / (1024 * 1024))} MB.`,
+        field: "file",
       };
     }
 

@@ -893,5 +893,39 @@ describe("community screenshot attachments", () => {
     expect(await t.run(async (ctx) => (await ctx.storage.get(sharedStorageId!)) !== null)).toBe(
       true,
     );
+
+    // Late finalization after staging TTL expiry commits both expired status and raw blob reclamation.
+    const lateBegin = await alice.client.mutation(api.attachments.beginUpload, {
+      boardId: xenon.boardId,
+      targetKind: "submission",
+      filename: "late-raw.png",
+      contentType: "image/png",
+      sizeBytes: 64,
+    });
+    const lateRawId = await t.run(async (ctx) => {
+      const tiny = await createTinyPng(4, 4);
+      const buf = new ArrayBuffer(tiny.byteLength);
+      new Uint8Array(buf).set(tiny);
+      return await ctx.storage.store(new Blob([buf], { type: "image/png" }));
+    });
+    const afterLateExpiry = afterExpiry + COMMUNITY_ATTACHMENT_LIMITS.stagingTtlMs + 60_000;
+    vi.setSystemTime(afterLateExpiry);
+    const lateErr = await captureCommunityError(() =>
+      alice.client.action(api.attachmentActions.finalizeUpload, {
+        stagedUploadId: lateBegin.stagedUploadId,
+        rawStorageId: lateRawId,
+        claimedContentType: "image/png",
+      }),
+    );
+    expect(lateErr.code).toBe("conflict");
+    expect(await t.run(async (ctx) => (await ctx.storage.get(lateRawId)) !== null)).toBe(false);
+    expect(
+      await t.run(async (ctx) => {
+        const row = await ctx.db.get(
+          ctx.db.normalizeId("stagedUploads", lateBegin.stagedUploadId)!,
+        );
+        return row?.status ?? null;
+      }),
+    ).toBe("expired");
   });
 });
