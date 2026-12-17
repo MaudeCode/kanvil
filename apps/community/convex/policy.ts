@@ -33,7 +33,11 @@ export type CommunityErrorCode =
   | "bootstrap_not_configured"
   | "bootstrap_token_expired"
   | "invalid_bootstrap_token"
-  | "last_owner_required";
+  | "last_owner_required"
+  | "unsubscribe_token_invalid"
+  | "unsubscribe_token_expired"
+  | "delivery_not_retryable"
+  | "subscription_limit_reached";
 
 export type CommunityRateLimitScope = "account" | "board";
 
@@ -189,14 +193,37 @@ export const COMMUNITY_MODERATION_LIMITS = {
   cleanupBatchSize: 100,
 } as const;
 
+export const COMMUNITY_NOTIFICATIONS_BASE_PATH = "/api/community-notifications";
+
+export const COMMUNITY_NOTIFICATION_LIMITS = {
+  maxSubscriptionsPerAccount: 500,
+  fanoutBatchSize: 50,
+  deliveryBatchSize: 25,
+  maxDeliveryAttempts: 5,
+  retryBaseDelayMs: 60_000,
+  retryMaxDelayMs: 30 * 60_000,
+  sendingLeaseMs: 2 * 60_000,
+  mailTimeoutMs: 15_000,
+  unsubscribeTokenTtlMs: 30 * 24 * 60 * 60 * 1000,
+  summaryExcerptMax: 280,
+  defaultListLimit: 25,
+  maxListLimit: 100,
+  cleanupBatchSize: 64,
+  cronSweepIntervalMinutes: 5,
+  unsubscribeRateLimitMax: 20,
+  unsubscribeRateLimitWindowMs: 10 * 60 * 1000,
+} as const;
+
 export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([
   "admin",
   "api",
   "auth",
+  "following",
   "manage",
   "settings",
   "system",
   "unconfigured",
+  "unsubscribe",
 ]);
 
 const boardSlugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -221,6 +248,7 @@ export const communityAuditActions = [
   "moderation.discussion_unlock",
   "moderation.board_suspend",
   "moderation.board_reinstate",
+  "notification.delivery_retry",
 ] as const;
 
 export type CommunityAuditAction = (typeof communityAuditActions)[number];
@@ -245,6 +273,7 @@ export const communityAuditActionValidator = v.union(
   v.literal("moderation.discussion_unlock"),
   v.literal("moderation.board_suspend"),
   v.literal("moderation.board_reinstate"),
+  v.literal("notification.delivery_retry"),
 );
 
 export type ParticipationKind = "submission" | "discussion" | "vote";
@@ -1119,4 +1148,38 @@ export function isAttachmentParentReadable(
     return canReadComment(actor, board, item, comment);
   }
   return canReadFeedbackItem(actor, board, item);
+}
+
+export function buildSafeNotificationSummary(
+  raw: string,
+  maxLength: number = COMMUNITY_NOTIFICATION_LIMITS.summaryExcerptMax,
+): string {
+  const withoutLinks = raw.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  let clean = "";
+  for (let i = 0; i < withoutLinks.length; i += 1) {
+    const code = withoutLinks.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += withoutLinks[i] ?? "";
+    } else if (code === 0x0a || code === 0x0d || code === 0x09) {
+      clean += " ";
+    }
+  }
+  const collapsed = clean
+    .replace(/[*_`~]+/g, "")
+    .replace(/(?:^|\s)[>#]+\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length <= maxLength) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
+export function computeNotificationRetryDelayMs(attemptCount: number): number {
+  const safeAttempt = Math.max(1, attemptCount);
+  const multiplier = 2 ** (safeAttempt - 1);
+  return Math.min(
+    COMMUNITY_NOTIFICATION_LIMITS.retryMaxDelayMs,
+    COMMUNITY_NOTIFICATION_LIMITS.retryBaseDelayMs * multiplier,
+  );
 }

@@ -56,6 +56,11 @@ export function convexId<T extends { readonly _id: unknown }>(doc: T): T["_id"] 
   return id;
 }
 
+export function convexCreationTime(doc: { readonly _creationTime: number }): number {
+  const { _creationTime: creationTime } = doc;
+  return creationTime;
+}
+
 export function toPublicParticipant(doc: {
   handle: string;
   displayName: string;

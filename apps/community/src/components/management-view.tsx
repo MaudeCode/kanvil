@@ -2,7 +2,6 @@ import { Component, useState, type ErrorInfo, type FormEvent, type ReactNode } f
 import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   Inbox,
   LogIn,
@@ -46,13 +45,15 @@ import {
   boardPath,
   moderationDispositions,
   moderationQueueFilterTypes,
+  notificationDeliveryStatuses,
   type ManageFilterState,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
 import { ModerationReasonDialog, type ModerationActionRequest } from "./moderation-dialogs.tsx";
 import { ModerationQueueSection } from "./moderation-queue-section.tsx";
-import { BrandAvatar } from "./portal-shell.tsx";
+import { NotificationDeliveriesSection } from "./notification-deliveries-section.tsx";
+import { BackToDirectoryLink, BrandAvatar } from "./portal-shell.tsx";
 
 function labelAuditAction(action: string): string {
   switch (action) {
@@ -94,6 +95,8 @@ function labelAuditAction(action: string): string {
       return t("community.manage.auditAction.moderationBoardSuspend");
     case "moderation.board_reinstate":
       return t("community.manage.auditAction.moderationBoardReinstate");
+    case "notification.delivery_retry":
+      return t("community.manage.auditAction.notificationDeliveryRetry");
     default:
       return action;
   }
@@ -148,6 +151,8 @@ function formatAuditSummary(entry: {
       return t("community.manage.auditSummary.moderationBoardSuspend", { board, target });
     case "moderation.board_reinstate":
       return t("community.manage.auditSummary.moderationBoardReinstate", { board, target });
+    case "notification.delivery_retry":
+      return t("community.manage.auditSummary.notificationDeliveryRetry", { board });
     default:
       return entry.summary;
   }
@@ -415,24 +420,6 @@ class ManagementErrorBoundary extends Component<
   }
 }
 
-function BackToDirectoryLink({ onNavigate }: { onNavigate: (path: string) => void }) {
-  return (
-    <a
-      href="/"
-      onClick={(event) => {
-        if (isPlainLeftClick(event)) {
-          event.preventDefault();
-          onNavigate("/");
-        }
-      }}
-      className="inline-flex w-fit items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <ArrowLeft className="size-3.5" aria-hidden="true" />
-      <span>{t("community.directory.backToDirectory")}</span>
-    </a>
-  );
-}
-
 function OwnerBootstrapSection({ onClaimed }: { onClaimed: () => void }) {
   const claimOwnerBootstrap = useMutation(api.access.claimOwnerBootstrap);
   const [token, setToken] = useState("");
@@ -625,6 +612,35 @@ function ManagementFilterPopover({
                 }
               >
                 {t(`community.moderation.dispositions.${dispositionOption}`)}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+            {t("community.notifications.deliveryStatusFilterLabel")}
+          </span>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              size="xs"
+              variant={filter.deliveryStatus === null ? "secondary" : "ghost"}
+              onClick={() => onChange({ ...filter, deliveryStatus: null })}
+            >
+              {t("community.notifications.allDeliveryStatuses")}
+            </Button>
+            {notificationDeliveryStatuses.map((statusOption) => (
+              <Button
+                key={statusOption}
+                size="xs"
+                variant={filter.deliveryStatus === statusOption ? "secondary" : "ghost"}
+                onClick={() =>
+                  onChange({
+                    ...filter,
+                    deliveryStatus: filter.deliveryStatus === statusOption ? null : statusOption,
+                  })
+                }
+              >
+                {t(`community.notifications.deliveryStatus.${statusOption}`)}
               </Button>
             ))}
           </div>
@@ -1438,7 +1454,12 @@ function AuthorizedManagementContent({
   const isOwner = overview.viewerRole === "owner";
   const needle = filter.q.trim().toLowerCase();
   const hasActiveFilters = Boolean(
-    filter.q || filter.board || filter.action || filter.type || filter.disposition,
+    filter.q ||
+    filter.board ||
+    filter.action ||
+    filter.type ||
+    filter.disposition ||
+    filter.deliveryStatus,
   );
 
   const filteredBoards = overview.boards.filter((board) => {
@@ -1633,6 +1654,21 @@ function AuthorizedManagementContent({
                 </button>
               </Badge>
             )}
+            {filter.deliveryStatus && (
+              <Badge variant="secondary" className="gap-1 pr-1">
+                <span>{t(`community.notifications.deliveryStatus.${filter.deliveryStatus}`)}</span>
+                <button
+                  type="button"
+                  aria-label={t("community.feedback.removeFilter", {
+                    label: t("community.notifications.deliveryStatusFilterLabel"),
+                  })}
+                  onClick={() => onChangeFilter({ ...filter, deliveryStatus: null })}
+                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </Badge>
+            )}
             {filter.action && (
               <Badge variant="secondary" className="gap-1 pr-1">
                 <span>{labelAuditAction(filter.action)}</span>
@@ -1667,7 +1703,14 @@ function AuthorizedManagementContent({
               size="icon-xs"
               label={t("community.feedback.clearFilters")}
               onClick={() =>
-                onChangeFilter({ q: "", board: null, action: null, type: null, disposition: null })
+                onChangeFilter({
+                  q: "",
+                  board: null,
+                  action: null,
+                  type: null,
+                  disposition: null,
+                  deliveryStatus: null,
+                })
               }
             >
               <X />
@@ -2186,6 +2229,16 @@ function AuthorizedManagementContent({
           </section>
         </>
       )}
+
+      <Separator />
+
+      {/* Notification Delivery Status & Retries */}
+      <NotificationDeliveriesSection
+        boardSlug={filter.board ?? undefined}
+        status={filter.deliveryStatus}
+        needle={needle}
+        onNavigate={onNavigate}
+      />
 
       <Separator />
 

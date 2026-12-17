@@ -132,7 +132,7 @@ describe("community multi-board routing and filters", () => {
     expect(
       parsePortalLocation(
         "/manage",
-        "?board=xenon&action=board_grant.grant&type=suspected_spam&disposition=open&q=alex",
+        "?board=xenon&action=board_grant.grant&type=suspected_spam&disposition=open&deliveryStatus=failed&q=alex",
       ),
     ).toEqual({
       kind: "manage",
@@ -141,9 +141,13 @@ describe("community multi-board routing and filters", () => {
       action: "board_grant.grant",
       type: "suspected_spam",
       disposition: "open",
+      deliveryStatus: "failed",
     });
     expect(
-      parsePortalLocation("/manage", "?action=bogus&type=invalid&disposition=nope&q=   "),
+      parsePortalLocation(
+        "/manage",
+        "?action=bogus&type=invalid&disposition=nope&deliveryStatus=bogus&q=   ",
+      ),
     ).toEqual({
       kind: "manage",
       q: "",
@@ -151,6 +155,7 @@ describe("community multi-board routing and filters", () => {
       action: null,
       type: null,
       disposition: null,
+      deliveryStatus: null,
     });
     expect(
       serializePortalLocation({
@@ -160,8 +165,11 @@ describe("community multi-board routing and filters", () => {
         action: "owner.bootstrap",
         type: "comment",
         disposition: "actioned",
+        deliveryStatus: "retry_scheduled",
       }),
-    ).toBe("/manage?q=owner&board=alpha&action=owner.bootstrap&type=comment&disposition=actioned");
+    ).toBe(
+      "/manage?q=owner&board=alpha&action=owner.bootstrap&type=comment&disposition=actioned&deliveryStatus=retry_scheduled",
+    );
     expect(
       serializePortalLocation({
         kind: "manage",
@@ -170,8 +178,40 @@ describe("community multi-board routing and filters", () => {
         action: null,
         type: null,
         disposition: null,
+        deliveryStatus: null,
       }),
     ).toBe("/manage");
+
+    expect(parsePortalLocation("/following", "?board=xenon&q=sync")).toEqual({
+      kind: "following",
+      q: "sync",
+      board: "xenon",
+    });
+    expect(
+      serializePortalLocation({
+        kind: "following",
+        q: " sync ",
+        board: "xenon",
+      }),
+    ).toBe("/following?q=sync&board=xenon");
+    expect(
+      serializePortalLocation({
+        kind: "following",
+        q: "",
+        board: null,
+      }),
+    ).toBe("/following");
+
+    expect(parsePortalLocation("/unsubscribe", "?token=abc123")).toEqual({
+      kind: "unsubscribe",
+      token: "abc123",
+    });
+    expect(
+      serializePortalLocation({
+        kind: "unsubscribe",
+        token: "abc123",
+      }),
+    ).toBe("/unsubscribe?token=abc123");
   });
 
   it("filters boards and feedback items by query, status, kind, category, and sort order with stable tie-breaking", () => {

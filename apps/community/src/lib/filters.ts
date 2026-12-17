@@ -3,6 +3,7 @@ import {
   feedbackSorts,
   moderationDispositions,
   moderationQueueFilterTypes,
+  notificationDeliveryStatuses,
   type BoardVotingMode,
   type FeedbackItem,
   type FeedbackKind,
@@ -10,6 +11,7 @@ import {
   type FeedbackStatus,
   type ModerationDisposition,
   type ModerationQueueFilterType,
+  type NotificationDeliveryStatus,
   type PortalBoard,
   type ViewerVote,
 } from "../../convex/exampleContent.ts";
@@ -26,9 +28,11 @@ export {
   feedbackSorts,
   moderationDispositions,
   moderationQueueFilterTypes,
+  notificationDeliveryStatuses,
   type FeedbackSort,
   type ModerationDisposition,
   type ModerationQueueFilterType,
+  type NotificationDeliveryStatus,
 };
 
 export const feedbackStatuses: readonly FeedbackStatus[] = [
@@ -55,11 +59,19 @@ export interface ManageFilterState {
   action: CommunityAuditAction | null;
   type: ModerationQueueFilterType | null;
   disposition: ModerationDisposition | null;
+  deliveryStatus: NotificationDeliveryStatus | null;
+}
+
+export interface FollowingFilterState {
+  q: string;
+  board: string | null;
 }
 
 export type PortalRouteState =
   | { kind: "directory"; q: string }
   | ({ kind: "manage" } & ManageFilterState)
+  | ({ kind: "following" } & FollowingFilterState)
+  | { kind: "unsubscribe"; token: string }
   | ({ kind: "board"; boardSlug: string; view: PortalView } & BoardFilterState)
   | { kind: "item"; boardSlug: string; itemSlug: string };
 
@@ -81,7 +93,12 @@ const isModerationFilterType = (value: string | null): value is ModerationQueueF
 const isModerationDisposition = (value: string | null): value is ModerationDisposition =>
   moderationDispositions.some((candidate) => candidate === value);
 
+const isNotificationDeliveryStatus = (value: string | null): value is NotificationDeliveryStatus =>
+  notificationDeliveryStatuses.some((candidate) => candidate === value);
+
 export const managePath = "/manage";
+export const followingPath = "/following";
+export const unsubscribePath = "/unsubscribe";
 
 function decodeSegment(segment: string): string {
   try {
@@ -159,6 +176,7 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
     const rawAction = params.get("action");
     const rawType = params.get("type");
     const rawDisposition = params.get("disposition");
+    const rawDeliveryStatus = params.get("deliveryStatus");
     return {
       kind: "manage",
       q,
@@ -166,6 +184,24 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
       action: isAuditAction(rawAction) ? rawAction : null,
       type: isModerationFilterType(rawType) ? rawType : null,
       disposition: isModerationDisposition(rawDisposition) ? rawDisposition : null,
+      deliveryStatus: isNotificationDeliveryStatus(rawDeliveryStatus) ? rawDeliveryStatus : null,
+    };
+  }
+
+  if (segments[0] === "following") {
+    const rawBoard = params.get("board")?.trim() ?? "";
+    return {
+      kind: "following",
+      q,
+      board: rawBoard.length > 0 ? rawBoard : null,
+    };
+  }
+
+  if (segments[0] === "unsubscribe") {
+    const token = (params.get("token") ?? "").trim();
+    return {
+      kind: "unsubscribe",
+      token,
     };
   }
 
@@ -208,8 +244,22 @@ export function serializePortalLocation(state: PortalRouteState): string {
     if (state.action) params.set("action", state.action);
     if (state.type) params.set("type", state.type);
     if (state.disposition) params.set("disposition", state.disposition);
+    if (state.deliveryStatus) params.set("deliveryStatus", state.deliveryStatus);
     const query = params.toString();
     return query ? `${managePath}?${query}` : managePath;
+  }
+
+  if (state.kind === "following") {
+    if (state.q.trim()) params.set("q", state.q.trim());
+    if (state.board) params.set("board", state.board);
+    const query = params.toString();
+    return query ? `${followingPath}?${query}` : followingPath;
+  }
+
+  if (state.kind === "unsubscribe") {
+    if (state.token.trim()) params.set("token", state.token.trim());
+    const query = params.toString();
+    return query ? `${unsubscribePath}?${query}` : unsubscribePath;
   }
 
   if (state.kind === "item") {

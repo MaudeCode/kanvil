@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { AlertCircle, Check, Link2, LogIn, LogOut, Mail, Shield, User } from "lucide-react";
+import { AlertCircle, Bell, Check, Link2, LogIn, LogOut, Mail, Shield, User } from "lucide-react";
 import { signInMethodLabels } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertDescription } from "@kanvil/ui/alert";
@@ -78,6 +78,7 @@ export function AuthHeaderControls({
   viewer,
   onOpenSignIn,
   onOpenAccount,
+  onOpenFollowing,
   onOpenManage,
   onSignOut,
   signingOut,
@@ -86,6 +87,7 @@ export function AuthHeaderControls({
   viewer: PortalViewer | undefined;
   onOpenSignIn: () => void;
   onOpenAccount: () => void;
+  onOpenFollowing?: () => void;
   onOpenManage?: () => void;
   onSignOut: () => void;
   signingOut: boolean;
@@ -122,6 +124,12 @@ export function AuthHeaderControls({
             <User className="size-4 text-muted-foreground" aria-hidden="true" />
             <span>{t("community.auth.accountSettings")}</span>
           </DropdownMenuItem>
+          {onOpenFollowing && !access?.suspended && (
+            <DropdownMenuItem onClick={onOpenFollowing} className="gap-2">
+              <Bell className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span>{t("community.notifications.menuItem")}</span>
+            </DropdownMenuItem>
+          )}
           {showManage && onOpenManage && (
             <DropdownMenuItem onClick={onOpenManage} className="gap-2">
               <Shield className="size-4 text-muted-foreground" aria-hidden="true" />
@@ -465,6 +473,7 @@ export function AccountDialog({
   methods,
   authClient,
   onUpdateDisplayName,
+  onOpenFollowing,
   initialError,
   onClearInitialError,
 }: {
@@ -474,6 +483,7 @@ export function AccountDialog({
   methods: CommunityAuthMethods;
   authClient: CommunityAuthClient;
   onUpdateDisplayName: (displayName: string) => Promise<void>;
+  onOpenFollowing?: () => void;
   initialError: string | null;
   onClearInitialError: () => void;
 }) {
@@ -742,6 +752,25 @@ export function AccountDialog({
                 )}
               </div>
             </section>
+          </>
+        )}
+        {onOpenFollowing && !viewer.access?.suspended && (
+          <>
+            <Separator />
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium text-foreground">
+                {t("community.notifications.preferencesHeading")}
+              </span>
+              <IconButton
+                label={t("community.notifications.manageSubscriptions")}
+                onClick={() => {
+                  onOpenChange(false);
+                  onOpenFollowing();
+                }}
+              >
+                <Bell />
+              </IconButton>
+            </div>
           </>
         )}
       </DialogContent>

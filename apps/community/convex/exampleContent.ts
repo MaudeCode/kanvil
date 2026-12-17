@@ -135,6 +135,69 @@ export type AttachmentParentKind = (typeof attachmentParentKinds)[number];
 
 export const attachmentParentKindValidator = v.union(v.literal("submission"), v.literal("comment"));
 
+export const notificationEventKinds = [
+  "comment_created",
+  "status_changed",
+  "release_published",
+] as const;
+export type NotificationEventKind = (typeof notificationEventKinds)[number];
+
+export const notificationEventKindValidator = v.union(
+  v.literal("comment_created"),
+  v.literal("status_changed"),
+  v.literal("release_published"),
+);
+
+export const notificationDeliveryStatuses = [
+  "queued",
+  "sending",
+  "sent",
+  "retry_scheduled",
+  "failed",
+  "suppressed",
+] as const;
+export type NotificationDeliveryStatus = (typeof notificationDeliveryStatuses)[number];
+
+export const notificationDeliveryStatusValidator = v.union(
+  v.literal("queued"),
+  v.literal("sending"),
+  v.literal("sent"),
+  v.literal("retry_scheduled"),
+  v.literal("failed"),
+  v.literal("suppressed"),
+);
+
+export const notificationUnsubscribeScopes = ["request", "all_activity"] as const;
+export type NotificationUnsubscribeScope = (typeof notificationUnsubscribeScopes)[number];
+
+export const notificationUnsubscribeScopeValidator = v.union(
+  v.literal("request"),
+  v.literal("all_activity"),
+);
+
+export const notificationSuppressionReasons = [
+  "unsubscribed",
+  "preferences_disabled",
+  "self_action",
+  "account_suspended",
+  "board_suspended",
+  "content_unavailable",
+  "email_unverified",
+  "missing_email",
+] as const;
+export type NotificationSuppressionReason = (typeof notificationSuppressionReasons)[number];
+
+export const notificationSuppressionReasonValidator = v.union(
+  v.literal("unsubscribed"),
+  v.literal("preferences_disabled"),
+  v.literal("self_action"),
+  v.literal("account_suspended"),
+  v.literal("board_suspended"),
+  v.literal("content_unavailable"),
+  v.literal("email_unverified"),
+  v.literal("missing_email"),
+);
+
 export const publicAttachmentValidator = v.object({
   id: v.string(),
   filename: v.string(),

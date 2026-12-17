@@ -105,6 +105,9 @@ export function mapCommunityAuthError(
     normalized === "expired" ||
     normalized.includes("expired")
   ) {
+    if (normalized === "unsubscribe_token_expired") {
+      return t("community.notifications.error.unsubscribeExpired");
+    }
     if (normalized === "bootstrap_token_expired") {
       return t("community.manage.error.bootstrapExpired");
     }
@@ -226,6 +229,15 @@ export function mapCommunityAuthError(
     return context === "comment"
       ? t("community.discussion.error.capacityReached")
       : t("community.manage.error.boardCapacityReached");
+  }
+  if (normalized === "unsubscribe_token_invalid") {
+    return t("community.notifications.error.unsubscribeInvalid");
+  }
+  if (normalized === "delivery_not_retryable") {
+    return t("community.notifications.error.deliveryNotRetryable");
+  }
+  if (normalized === "subscription_limit_reached") {
+    return t("community.notifications.error.subscriptionLimitReached");
   }
   if (normalized === "bootstrap_already_completed") {
     return t("community.manage.error.bootstrapCompleted");
