@@ -12,10 +12,10 @@ export default defineConfig({
     reporters: ["default", "./scripts/testing/vitest-reporter.ts"],
   },
   fmt: {
-    ignorePatterns: ["pnpm-lock.yaml", "**/drizzle/**", "**/auth-schema.ts"],
+    ignorePatterns: ["pnpm-lock.yaml", "**/drizzle/**", "**/auth-schema.ts", "**/_generated/**"],
   },
   lint: {
-    ignorePatterns: ["**/drizzle/**", "**/auth-schema.ts"],
+    ignorePatterns: ["**/drizzle/**", "**/auth-schema.ts", "**/_generated/**"],
     plugins: ["eslint", "typescript", "react", "unicorn", "oxc"],
     rules: { "react/react-in-jsx-scope": "off" },
     categories: {

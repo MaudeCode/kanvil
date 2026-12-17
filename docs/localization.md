@@ -10,7 +10,7 @@ The server, MCP tools, notifications it sends, and the API documentation stay in
 
 ## Catalogs
 
-`packages/contracts/src/i18n` holds the locale list (`locales`, `localeDetails`), the i18next instance, `applyLocale`, the formatters (`formatDate`, `dateFormat`, `formatNumber`, `formatRelativeTime`, `firstWeekday`), and one directory per locale. Each directory has the same sections: `common` (contract values and generic actions shared by web and native), `shell`, `ticket`, `detail`, `settings`, and `admin` for the web, and `native` for the native app. English (`en-US`) is the source and the fallback for any missing key; other catalogs load only when chosen.
+`packages/contracts/src/i18n` holds the locale list (`locales`, `localeDetails`), the i18next instance, `applyLocale`, the formatters (`formatDate`, `dateFormat`, `formatNumber`, `formatRelativeTime`, `firstWeekday`), and one directory per locale. Each directory has the same sections: `common` (contract values and generic actions shared across apps), `shell`, `ticket`, `detail`, `settings`, and `admin` for the web, `native` for the native app, and `community` for the standalone Community portal. English (`en-US`) is the source and the fallback for any missing key; other catalogs load only when chosen.
 
 Contract label tables such as `stateLabels`, `priorityLabels`, `kindLabels`, `difficultyLabels`, `roleLabels`, `permissionLabels`, `relationChoices`, and `eventLabels` read the active language each time an entry is read, so web and native share one wording and the server keeps English. `apps/web/src/lib/locale.tsx` and `apps/mobile/src/locale.tsx` save the choice, load the catalog (and on the web the calendar wording), and remount the app below `LocaleRoot` when the language changes.
 

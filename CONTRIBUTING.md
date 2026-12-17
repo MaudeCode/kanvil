@@ -64,6 +64,17 @@ Native setup, session storage, deep links, and validation commands are in [docs/
 
 `pnpm test:docker` builds and verifies an isolated self-hosting image, including database restoration and attachment bytes. Operator instructions are in [docs/self-hosting.md](docs/self-hosting.md).
 
+## Community (`apps/community`)
+
+`apps/community` is a standalone React, Vite+, Tailwind v4, shadcn/ui, and Convex application in the same workspace. It shares only platform-neutral localization and tokens from `@kanvil/contracts` and reusable web primitives, tokens, theme, and locale wrappers from `@kanvil/ui`. It must never import the private Kanvil web router, data provider, auth bootstrap, `@kanvil/client`, `@kanvil/server`, or PostgreSQL dependencies; all Community authorization stays in Convex.
+
+- `pnpm community:dev`: start the Community Vite dev server on `http://127.0.0.1:5174` (set `VITE_CONVEX_URL` to connect to a Convex backend; no private Kanvil settings or credentials are required).
+- `pnpm community:codegen`: regenerate `apps/community/convex/_generated/*` offline with `convex codegen --system-udfs --typecheck=disable` (no `CONVEX_DEPLOYMENT` or cloud credentials required; commit regenerated files so typechecking works everywhere).
+- `pnpm community:typecheck`: typecheck both the React app (`apps/community/tsconfig.json`) and Convex functions (`apps/community/convex/tsconfig.json`). Included in `pnpm typecheck` and `pnpm check`.
+- `pnpm community:build`: produce a static artifact in `apps/community/dist` using only public runtime configuration (`window.kanvilCommunityConfig`, `<meta name="kanvil-community-convex-url">` / `community-portal-name` / `community-brand-mark-url`, or `VITE_CONVEX_URL` / `VITE_PORTAL_NAME` / `VITE_PORTAL_BRAND_MARK_URL`). Root `pnpm build`, `pnpm package`, `pnpm test:package`, `Dockerfile`, and release workflows remain independent of Community and Convex credentials.
+- `pnpm community:test`: run in-process `convex-test` and unit tests under the root Vite+ test guard (`apps/community/convex/portal.test.ts`, `apps/community/src/lib/config.test.ts`, `apps/community/src/lib/convex-client.test.ts`, and `apps/community/src/lib/filters.test.ts`). Each `convexTest` instance owns isolated synthetic data with zero real network or database boundaries. Included in `pnpm test` and `pnpm check`.
+- Browser coverage (`e2e/community.spec.ts` + `e2e/community-fixture.ts`, registered in `scripts/testing/policy.ts`) runs inside `pnpm test:e2e`. It builds a clean static artifact into a disposable temporary directory with private Kanvil, PostgreSQL, Vercel, and Convex credentials stripped, serves it against a disposable loopback Convex sync fixture, and verifies loading, the multi-project directory, per-project branding and switching, dedicated individual discussion pages, Roadmap and Changelog routes, URL-synced filters, controlled outage/recovery, unconfigured fallback, keyboard navigation, localization, and responsive light/dark viewports.
+
 ## Write concurrency
 
 PostgreSQL coordinates writers through transaction-scoped advisory locks. Parse input, prepare remote source reads and compute request hashes before entering the transaction. Inside it, take locks in this order.
