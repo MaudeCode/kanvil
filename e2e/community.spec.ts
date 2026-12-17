@@ -1394,6 +1394,12 @@ test("supports chronological discussion with live two-browser replies, board-sco
       pageA.getByRole("button", { name: "Load older replies", exact: true }),
     ).toHaveCount(0);
 
+    // Older paginated comments remain live-subscribed to remote edits without reload.
+    fixture.editCommentExternally("seed-older-1", "Live-updated older reply 1.");
+    await expect(pageA.locator("#comment-seed-older-1")).toContainText(
+      "Live-updated older reply 1.",
+    );
+
     // 2. Context A signs in as Alice; Context B opens the same item and signs in as board maintainer.
     await signInEmail(pageA, "alice-discuss@example.test");
     await pageB.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);

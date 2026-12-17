@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { PublicComment } from "../../convex/comments.ts";
-import { mergeChronologicalComments, retainScrolledOffOlderComments } from "./discussion-merge.ts";
+import { compareCommentsChronological, mergeChronologicalComments } from "./discussion-merge.ts";
 
 function makeComment(
   id: string,
@@ -45,18 +45,12 @@ describe("community discussion merge helpers", () => {
     expect(merged[4]?.body).toBe("Body c5");
   });
 
-  it("drops comments removed from within the live window while retaining scrolled-off older comments when new live replies arrive", () => {
-    const prevLive = [makeComment("c2", 2000), makeComment("c3", 3000), makeComment("c4", 4000)];
-    const nextLive = [makeComment("c3", 3000), makeComment("c4", 4000), makeComment("c5", 5000)];
-
-    const scrolled = retainScrolledOffOlderComments([makeComment("c1", 1000)], prevLive, nextLive);
-    expect(scrolled.map((c) => c.id)).toEqual(["c1", "c2"]);
-
-    // If c4 is later withdrawn (removed without placeholder) inside the live window, it disappears cleanly.
-    const afterRemoval = mergeChronologicalComments(scrolled, [
-      makeComment("c3", 3000),
-      makeComment("c5", 5000),
-    ]);
-    expect(afterRemoval.map((c) => c.id)).toEqual(["c1", "c2", "c3", "c5"]);
+  it("orders equal-timestamp comments deterministically and drops entries removed from subscribed windows", () => {
+    expect(compareCommentsChronological(makeComment("a", 1000), makeComment("b", 1000))).toBe(-1);
+    const merged = mergeChronologicalComments(
+      [makeComment("c1", 1000), makeComment("c2", 2000)],
+      [makeComment("c3", 3000), makeComment("c5", 5000)],
+    );
+    expect(merged.map((c) => c.id)).toEqual(["c1", "c2", "c3", "c5"]);
   });
 });

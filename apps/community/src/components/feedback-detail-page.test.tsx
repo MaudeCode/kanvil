@@ -28,13 +28,7 @@ describe("community request detail discussion presentation", () => {
     };
 
     const html = renderToStaticMarkup(
-      <FeedbackDetailPage
-        board={board}
-        item={item}
-        voted={false}
-        onToggleVote={() => {}}
-        onNavigate={() => {}}
-      />,
+      <FeedbackDetailPage board={board} item={item} onVote={() => {}} onNavigate={() => {}} />,
     );
 
     // Safe Markdown renders structured emphasis, inline code, and safe external links.
