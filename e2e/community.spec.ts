@@ -1363,7 +1363,10 @@ test("supports chronological discussion with live two-browser replies, board-sco
   }
 
   async function signInEmail(page: Page, email: string) {
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Portal controls" })
+      .getByRole("button", { name: "Sign in", exact: true })
+      .click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Email").fill(email);
     await dialog.getByRole("button", { name: "Send code" }).click();
@@ -1582,7 +1585,10 @@ test("attaches sanitized screenshots in request and reply composers with preview
   }
 
   async function signInEmail(page: Page, email: string) {
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Portal controls" })
+      .getByRole("button", { name: "Sign in", exact: true })
+      .click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Email").fill(email);
     await dialog.getByRole("button", { name: "Send code" }).click();
@@ -2058,6 +2064,212 @@ test("reports abuse with duplicate suppression, moderates queue across isolated 
   } finally {
     await memberCtx.close();
     await modCtx.close();
+    await fixture.close();
+  }
+});
+
+test("follows requests explicitly across boards, manages preferences with URL filters, redeems scoped unsubscribe links without account access, retries failed deliveries as operator, and fits foldable viewports", async ({
+  browser,
+}) => {
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const ownerCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const followerCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const guestCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const ownerPage = await ownerCtx.newPage();
+  const followerPage = await followerCtx.newPage();
+  const guestPage = await guestCtx.newPage();
+
+  const privateRequests: string[] = [];
+  for (const p of [ownerPage, followerPage, guestPage]) {
+    p.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/v1/") || pathname.startsWith("/api/auth/")) {
+        privateRequests.push(pathname);
+      }
+    });
+  }
+
+  async function signInEmail(page: Page, email: string) {
+    await page
+      .getByRole("navigation", { name: "Portal controls" })
+      .getByRole("button", { name: "Sign in", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  try {
+    // 1. Owner claims installation ownership.
+    const bootstrapToken = fixture.issueBootstrapToken();
+    await ownerPage.goto(`${fixture.url}manage`);
+    await signInEmail(ownerPage, "notif-owner@example.test");
+    await ownerPage.getByLabel("Bootstrap token").fill(bootstrapToken);
+    await ownerPage.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(ownerPage.getByText("Notification deliveries", { exact: true })).toBeVisible();
+
+    // 2. Follower opens Xenon request, votes (must NOT auto-follow!), then explicitly follows across two boards.
+    await followerPage.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
+    await signInEmail(followerPage, "notif-follower@example.test");
+
+    await followerPage
+      .getByRole("button", { name: "Upvote Sync vertical tab groups across devices", exact: true })
+      .click();
+    const followButton = followerPage.getByRole("button", { name: "Follow request", exact: true });
+    await expect(followButton).toBeVisible();
+    await expect(followButton).toHaveAttribute("aria-pressed", "false");
+
+    await followButton.click();
+    const unfollowButton = followerPage.getByRole("button", {
+      name: "Unfollow request",
+      exact: true,
+    });
+    await expect(unfollowButton).toBeVisible();
+    await expect(unfollowButton).toHaveAttribute("aria-pressed", "true");
+
+    // Also follow a request on a second board (Talaria).
+    await followerPage.goto(`${fixture.url}talaria/p/hinge-aware-split-reader`);
+    await followerPage.getByRole("button", { name: "Follow request", exact: true }).click();
+    await expect(
+      followerPage.getByRole("button", { name: "Unfollow request", exact: true }),
+    ).toBeVisible();
+
+    // 3. Navigate via Account menu to /following, filter by board & search in URL, toggle preferences via keyboard.
+    await followerPage.getByRole("button", { name: "Account", exact: true }).click();
+    await followerPage.getByRole("menuitem", { name: "Following", exact: true }).click();
+    await expect(followerPage).toHaveURL(/\/following$/);
+    await expect(followerPage.getByText("Sync vertical tab groups across devices")).toBeVisible();
+    await expect(
+      followerPage.getByText("Snap article and references across the fold hinge"),
+    ).toBeVisible();
+
+    // Filter to Xenon via unified filter popover -> synced in URL -> removable chip restores both.
+    await followerPage.getByRole("button", { name: "Filters", exact: true }).click();
+    await followerPage.getByRole("button", { name: "Xenon", exact: true }).click();
+    await expect(followerPage).toHaveURL(/\/following\?board=xenon$/);
+    await expect(followerPage.getByText("Sync vertical tab groups across devices")).toBeVisible();
+    await expect(
+      followerPage.getByText("Snap article and references across the fold hinge"),
+    ).toHaveCount(0);
+    await followerPage.keyboard.press("Escape");
+    await followerPage.getByRole("button", { name: "Remove Board filter", exact: true }).click();
+    await expect(followerPage).toHaveURL(/\/following$/);
+    await expect(
+      followerPage.getByText("Snap article and references across the fold hinge"),
+    ).toBeVisible();
+
+    // Toggle Release updates switch with keyboard Space and verify aria-checked updates.
+    const releaseSwitch = followerPage.getByRole("switch", {
+      name: "Release updates",
+      exact: true,
+    });
+    await expect(releaseSwitch).toHaveAttribute("aria-checked", "true");
+    await releaseSwitch.focus();
+    await followerPage.keyboard.press("Space");
+    await expect(releaseSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Verify light/dark appearance and desktop, 390px, and full foldable-web matrix on /following.
+    for (const mode of ["light", "dark"] as const) {
+      await followerPage.getByRole("button", { name: "Appearance", exact: true }).click();
+      await followerPage
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 669, height: 867 },
+        { width: 951, height: 585 },
+        { width: 385, height: 571 },
+      ]) {
+        await followerPage.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(followerPage)).toBe(true);
+      }
+    }
+    await followerPage.setViewportSize({ width: 1280, height: 800 });
+
+    // 4. Owner posts a reply while mail fails -> public reply succeeds; operator sees retryable failure in /manage (URL-filtered, no recipient email) and retries it cleanly.
+    fixture.setFailNextNotificationMail(true);
+    await ownerPage.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
+    const replyBox = ownerPage.getByRole("textbox", { name: "Add a comment", exact: true });
+    await replyBox.fill("Planned for the upcoming release cycle.");
+    await ownerPage.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(ownerPage.getByText("Planned for the upcoming release cycle.")).toBeVisible();
+    expect(fixture.getNotificationEmails()).toHaveLength(0);
+
+    await ownerPage.goto(`${fixture.url}manage?board=xenon&deliveryStatus=failed`);
+    const deliverySection = ownerPage.getByRole("region", { name: "Notification deliveries" });
+    await expect(deliverySection.getByText("Email delivery provider timed out")).toBeVisible();
+    await expect(deliverySection).not.toContainText("notif-follower@example.test");
+
+    await deliverySection.getByRole("button", { name: "Retry delivery", exact: true }).click();
+    await expect.poll(() => fixture.getNotificationEmails().length).toBe(1);
+    const capturedMail = fixture.getNotificationEmails()[0]!;
+    expect(capturedMail.to).toBe("notif-follower@example.test");
+    expect(capturedMail.text).toContain("Planned for the upcoming release cycle.");
+
+    // Clear deliveryStatus filter to verify Sent badge appears.
+    await ownerPage
+      .getByRole("button", { name: "Remove Delivery status filter", exact: true })
+      .click();
+    await expect(deliverySection.getByText("Sent", { exact: true }).first()).toBeVisible();
+
+    // 5. Unauthenticated guest redeems scoped request unsubscribe token -> grants NO account access and removes ONLY the Xenon subscription.
+    await guestPage.goto(
+      `${fixture.url}unsubscribe?token=${encodeURIComponent(capturedMail.requestUnsubscribeToken)}`,
+    );
+    await expect(
+      guestPage.getByText('Stop email updates for "Sync vertical tab groups across devices".', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      guestPage
+        .getByRole("navigation", { name: "Portal controls" })
+        .getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await guestPage.getByRole("button", { name: "Unsubscribe", exact: true }).click();
+    await expect(
+      guestPage.getByText("Unsubscribed from this request.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      guestPage
+        .getByRole("navigation", { name: "Portal controls" })
+        .getByRole("button", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+
+    // Follower's /following list live-updates: Xenon item removed, Talaria item still followed!
+    await expect(followerPage.getByText("Sync vertical tab groups across devices")).toHaveCount(0);
+    await expect(
+      followerPage.getByText("Snap article and references across the fold hinge"),
+    ).toBeVisible();
+
+    // 6. Expired unsubscribe token is rejected cleanly in unauthenticated guest context.
+    const expiredToken = fixture.seedExpiredUnsubscribeToken({
+      email: "notif-follower@example.test",
+      scope: "all_activity",
+    });
+    await guestPage.goto(`${fixture.url}unsubscribe?token=${encodeURIComponent(expiredToken)}`);
+    await expect(
+      guestPage.getByText(
+        "This unsubscribe link has expired. Sign in to manage email preferences.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await ownerCtx.close();
+    await followerCtx.close();
+    await guestCtx.close();
     await fixture.close();
   }
 });

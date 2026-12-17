@@ -12,6 +12,10 @@ import {
   moderationOutcomeValidator,
   moderationQueueSourceValidator,
   moderationTargetKindValidator,
+  notificationDeliveryStatusValidator,
+  notificationEventKindValidator,
+  notificationSuppressionReasonValidator,
+  notificationUnsubscribeScopeValidator,
   reportReasonCategoryValidator,
   voteDirectionValidator,
 } from "./exampleContent";
@@ -418,4 +422,100 @@ export default defineSchema({
     .index("by_action_and_created_at", ["action", "createdAt"])
     .index("by_board_and_created_at", ["boardId", "createdAt"])
     .index("by_board_action_and_created_at", ["boardId", "action", "createdAt"]),
+  // Explicit per-participant request subscriptions. Never created silently on votes.
+  feedbackSubscriptions: defineTable({
+    boardId: v.id("boards"),
+    feedbackItemId: v.id("feedbackItems"),
+    authUserId: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_item_and_user", ["feedbackItemId", "authUserId"])
+    .index("by_item_and_created_at", ["feedbackItemId", "createdAt"])
+    .index("by_user_and_created_at", ["authUserId", "createdAt"])
+    .index("by_user_board_and_created_at", ["authUserId", "boardId", "createdAt"])
+    .index("by_board_and_user", ["boardId", "authUserId"]),
+  // Per-account activity notification consent and preferences. Independent from sign-in OTP mail.
+  notificationPreferences: defineTable({
+    authUserId: v.string(),
+    emailEnabled: v.boolean(),
+    newReplyEnabled: v.boolean(),
+    statusChangeEnabled: v.boolean(),
+    releasePublishedEnabled: v.boolean(),
+    updatedAt: v.number(),
+  }).index("by_auth_user_id", ["authUserId"]),
+  // Durable notification intent written atomically with the triggering change.
+  notificationEvents: defineTable({
+    eventKey: v.string(),
+    eventKind: notificationEventKindValidator,
+    boardId: v.id("boards"),
+    feedbackItemId: v.id("feedbackItems"),
+    commentId: v.optional(v.id("feedbackComments")),
+    actorAuthUserId: v.string(),
+    actorDisplayName: v.string(),
+    summaryExcerpt: v.string(),
+    fromStatus: v.optional(feedbackStatusValidator),
+    toStatus: v.optional(feedbackStatusValidator),
+    releaseTag: v.optional(v.string()),
+    fanoutStatus: v.union(v.literal("pending"), v.literal("completed")),
+    fanoutCursorCreatedAt: v.optional(v.number()),
+    fanoutCursorId: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_event_key", ["eventKey"])
+    .index("by_fanout_status_and_created_at", ["fanoutStatus", "createdAt"])
+    .index("by_feedback_item", ["feedbackItemId", "createdAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"]),
+  // Per-event, per-recipient delivery tracking. Never stores raw email addresses or tokens.
+  notificationDeliveries: defineTable({
+    dedupeKey: v.string(),
+    idempotencyKey: v.string(),
+    eventId: v.id("notificationEvents"),
+    eventKind: notificationEventKindValidator,
+    boardId: v.id("boards"),
+    boardSlug: v.string(),
+    boardName: v.string(),
+    feedbackItemId: v.id("feedbackItems"),
+    itemSlug: v.string(),
+    itemTitle: v.string(),
+    commentId: v.optional(v.id("feedbackComments")),
+    recipientAuthUserId: v.string(),
+    status: notificationDeliveryStatusValidator,
+    suppressionReason: v.optional(notificationSuppressionReasonValidator),
+    attemptCount: v.number(),
+    maxAttempts: v.number(),
+    retryable: v.boolean(),
+    nextAttemptAt: v.optional(v.number()),
+    leaseExpiresAt: v.optional(v.number()),
+    lastAttemptAt: v.optional(v.number()),
+    sentAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    lastHttpStatus: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_dedupe_key", ["dedupeKey"])
+    .index("by_event_id", ["eventId"])
+    .index("by_status_and_next_attempt_at", ["status", "nextAttemptAt"])
+    .index("by_status_and_lease_expires_at", ["status", "leaseExpiresAt"])
+    .index("by_created_at", ["createdAt"])
+    .index("by_status_and_created_at", ["status", "createdAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"])
+    .index("by_board_status_and_created_at", ["boardId", "status", "createdAt"])
+    .index("by_feedback_item", ["feedbackItemId"]),
+  // Hashed opaque scoped unsubscribe tokens with expiry. Never grants session or account access.
+  notificationUnsubscribeTokens: defineTable({
+    tokenHash: v.string(),
+    authUserId: v.string(),
+    scope: notificationUnsubscribeScopeValidator,
+    boardId: v.optional(v.id("boards")),
+    feedbackItemId: v.optional(v.id("feedbackItems")),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    redeemedAt: v.optional(v.number()),
+  })
+    .index("by_token_hash", ["tokenHash"])
+    .index("by_expires_at", ["expiresAt"])
+    .index("by_feedback_item", ["feedbackItemId"]),
 });

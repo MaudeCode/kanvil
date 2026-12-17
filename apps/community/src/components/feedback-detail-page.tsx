@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
+  BellRing,
   Check,
   Eye,
   EyeOff,
@@ -462,6 +464,10 @@ export function FeedbackDetailPage({
   boardId,
   canModerate = false,
   boardSuspended = false,
+  following = false,
+  canFollow = false,
+  busyFollow = false,
+  onToggleFollow,
   onReportContent,
   onModerateContent,
 }: {
@@ -483,6 +489,10 @@ export function FeedbackDetailPage({
   boardId?: string | null | undefined;
   canModerate?: boolean;
   boardSuspended?: boolean;
+  following?: boolean;
+  canFollow?: boolean;
+  busyFollow?: boolean;
+  onToggleFollow?: ((nextFollowing: boolean) => void) | undefined;
   onReportContent?:
     | ((input: {
         boardId: string;
@@ -785,8 +795,28 @@ export function FeedbackDetailPage({
                 >
                   {item.title}
                 </h1>
-                {(canMemberReport || (canModerate && resolvedBoardId && onModerateContent)) && (
+                {(onToggleFollow ||
+                  canMemberReport ||
+                  (canModerate && resolvedBoardId && onModerateContent)) && (
                   <div className="flex shrink-0 items-center gap-0.5">
+                    {onToggleFollow &&
+                      !isItemHidden &&
+                      (canFollow || following || (!viewer?.authenticated && canSignIn)) && (
+                        <IconButton
+                          size="icon-xs"
+                          aria-pressed={following}
+                          disabled={busyFollow}
+                          className={following ? "text-primary" : undefined}
+                          label={
+                            following
+                              ? t("community.notifications.unfollow")
+                              : t("community.notifications.follow")
+                          }
+                          onClick={() => onToggleFollow(!following)}
+                        >
+                          {busyFollow ? <Spinner /> : following ? <BellRing /> : <Bell />}
+                        </IconButton>
+                      )}
                     {canMemberReport && !isItemHidden && resolvedBoardId && (
                       <IconButton
                         size="icon-xs"

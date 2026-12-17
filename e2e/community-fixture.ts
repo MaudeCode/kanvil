@@ -30,6 +30,10 @@ import {
   type ModerationOutcome,
   type ModerationQueueSource,
   type ModerationTargetKind,
+  type NotificationDeliveryStatus,
+  type NotificationEventKind,
+  type NotificationSuppressionReason,
+  type NotificationUnsubscribeScope,
   type PublicAttachment,
   type ReportReasonCategory,
   type ViewerVote,
@@ -43,11 +47,13 @@ import {
   assertModerationQueueVersion,
   assertNoUnsupportedMarkup,
   attachmentDeliveryPath,
+  buildSafeNotificationSummary,
   canReadComment,
   COMMUNITY_ATTACHMENT_LIMITS,
   COMMUNITY_ATTACHMENTS_BASE_PATH,
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_MODERATION_LIMITS,
+  COMMUNITY_NOTIFICATION_LIMITS,
   COMMUNITY_QUERY_LIMITS,
   COMMUNITY_VOTING_LIMITS,
   computeEffectiveVoteCounts,
@@ -549,6 +555,21 @@ export interface CommunityFixture {
   getBoardItems: (boardSlug: string) => readonly FeedbackItem[];
   setNextOAuthOutcome: (outcome: ScriptedOAuthOutcome) => void;
   getEmailCodes: () => readonly { email: string; purpose: string; code: string }[];
+  getNotificationEmails: () => readonly {
+    to: string;
+    subject: string;
+    text: string;
+    requestUnsubscribeToken: string;
+    allUnsubscribeToken: string;
+    idempotencyKey: string;
+  }[];
+  setFailNextNotificationMail: (fail: boolean) => void;
+  seedExpiredUnsubscribeToken: (input: {
+    email: string;
+    scope: NotificationUnsubscribeScope;
+    boardSlug?: string;
+    itemSlug?: string;
+  }) => string;
   issueBootstrapToken: () => string;
   seedParticipant: (input: { email: string; displayName: string }) => {
     id: string;
@@ -735,6 +756,237 @@ export async function startCommunityFixture(
   >();
   const linkOtpStore = new Map<string, { code: string; email: string }>();
   const emailCodes: { email: string; purpose: string; code: string }[] = [];
+  const fixtureSubscriptions: {
+    id: string;
+    boardId: string;
+    feedbackItemId: string;
+    userId: string;
+    createdAt: number;
+  }[] = [];
+  const fixturePreferences = new Map<
+    string,
+    {
+      emailEnabled: boolean;
+      newReplyEnabled: boolean;
+      statusChangeEnabled: boolean;
+      releasePublishedEnabled: boolean;
+      updatedAt: number;
+    }
+  >();
+  const fixtureDeliveries: {
+    id: string;
+    idempotencyKey: string;
+    eventKind: NotificationEventKind;
+    boardId: string;
+    boardSlug: string;
+    boardName: string;
+    feedbackItemId: string;
+    itemSlug: string;
+    itemTitle: string;
+    commentId?: string;
+    recipientUserId: string;
+    actorDisplayName: string;
+    summaryExcerpt: string;
+    status: NotificationDeliveryStatus;
+    suppressionReason?: NotificationSuppressionReason;
+    attemptCount: number;
+    maxAttempts: number;
+    retryable: boolean;
+    lastAttemptAt?: number;
+    sentAt?: number;
+    lastError?: string;
+    createdAt: number;
+    updatedAt: number;
+  }[] = [];
+  const fixtureUnsubscribeTokens = new Map<
+    string,
+    {
+      authUserId: string;
+      scope: NotificationUnsubscribeScope;
+      boardId?: string;
+      feedbackItemId?: string;
+      expiresAt: number;
+      redeemedAt?: number;
+    }
+  >();
+  const capturedNotificationEmails: {
+    to: string;
+    subject: string;
+    text: string;
+    requestUnsubscribeToken: string;
+    allUnsubscribeToken: string;
+    idempotencyKey: string;
+  }[] = [];
+  let failNextNotificationMail = false;
+  let subscriptionSeq = 0;
+  let deliverySeq = 0;
+
+  function getEffectiveFixturePrefs(userId: string) {
+    return (
+      fixturePreferences.get(userId) ?? {
+        emailEnabled: true,
+        newReplyEnabled: true,
+        statusChangeEnabled: true,
+        releasePublishedEnabled: true,
+        updatedAt: Date.now(),
+      }
+    );
+  }
+
+  function deliverFixtureNotificationRecord(
+    delivery: (typeof fixtureDeliveries)[number],
+    now: number,
+  ) {
+    const recipient = usersById.get(delivery.recipientUserId);
+    const board = boards.find((b) => b.id === delivery.boardId);
+    const item = items.find((i) => i.id === delivery.feedbackItemId);
+    const comment = delivery.commentId
+      ? fixtureComments.find((c) => c.id === delivery.commentId)
+      : undefined;
+    if (
+      !board ||
+      !item ||
+      !isFeedbackItemPublished(board, item) ||
+      (delivery.eventKind === "comment_created" &&
+        (!comment || getCommentVisibility(comment) !== "public" || isCommentWithdrawn(comment)))
+    ) {
+      delivery.status = "suppressed";
+      delivery.suppressionReason = "content_unavailable";
+      delivery.retryable = false;
+      delivery.updatedAt = now;
+      return;
+    }
+    if (!recipient || recipient.suspended) {
+      delivery.status = "suppressed";
+      delivery.suppressionReason = "account_suspended";
+      delivery.retryable = false;
+      delivery.updatedAt = now;
+      return;
+    }
+    if (!isUserOwner(recipient) && isUserSuspendedOnBoard(recipient, board.id)) {
+      delivery.status = "suppressed";
+      delivery.suppressionReason = "board_suspended";
+      delivery.retryable = false;
+      delivery.updatedAt = now;
+      return;
+    }
+    const stillFollowing = fixtureSubscriptions.some(
+      (s) => s.feedbackItemId === item.id && s.userId === recipient.id,
+    );
+    if (!stillFollowing) {
+      delivery.status = "suppressed";
+      delivery.suppressionReason = "unsubscribed";
+      delivery.retryable = false;
+      delivery.updatedAt = now;
+      return;
+    }
+    const prefs = getEffectiveFixturePrefs(recipient.id);
+    if (
+      !prefs.emailEnabled ||
+      (delivery.eventKind === "comment_created" && !prefs.newReplyEnabled)
+    ) {
+      delivery.status = "suppressed";
+      delivery.suppressionReason = "preferences_disabled";
+      delivery.retryable = false;
+      delivery.updatedAt = now;
+      return;
+    }
+
+    delivery.attemptCount += 1;
+    delivery.lastAttemptAt = now;
+    delivery.updatedAt = now;
+
+    if (failNextNotificationMail) {
+      failNextNotificationMail = false;
+      delivery.status = "failed";
+      delivery.retryable = true;
+      delivery.lastError = "Email delivery provider timed out";
+      return;
+    }
+
+    const requestUnsubscribeToken = randomBytes(24).toString("hex");
+    const allUnsubscribeToken = randomBytes(24).toString("hex");
+    const expiresAt = now + COMMUNITY_NOTIFICATION_LIMITS.unsubscribeTokenTtlMs;
+    fixtureUnsubscribeTokens.set(requestUnsubscribeToken, {
+      authUserId: recipient.id,
+      scope: "request",
+      boardId: board.id,
+      feedbackItemId: item.id,
+      expiresAt,
+    });
+    fixtureUnsubscribeTokens.set(allUnsubscribeToken, {
+      authUserId: recipient.id,
+      scope: "all_activity",
+      expiresAt,
+    });
+
+    const permalink = `${staticOrigin}/${encodeURIComponent(board.slug)}/p/${encodeURIComponent(item.slug)}${delivery.commentId ? `#comment-${encodeURIComponent(delivery.commentId)}` : ""}`;
+    const subject = `[${board.name}] New reply on "${item.title}"`;
+    const text = [
+      `${delivery.actorDisplayName} posted a reply on "${item.title}":`,
+      "",
+      delivery.summaryExcerpt,
+      "",
+      `View update: ${permalink}`,
+      "",
+      `Stop updates for this request: ${staticOrigin}/unsubscribe?token=${requestUnsubscribeToken}`,
+      `Turn off all activity emails: ${staticOrigin}/unsubscribe?token=${allUnsubscribeToken}`,
+    ].join("\n");
+
+    capturedNotificationEmails.push({
+      to: recipient.email,
+      subject,
+      text,
+      requestUnsubscribeToken,
+      allUnsubscribeToken,
+      idempotencyKey: delivery.idempotencyKey,
+    });
+    delivery.status = "sent";
+    delivery.sentAt = now;
+    delivery.retryable = false;
+    delete delivery.lastError;
+  }
+
+  function dispatchFixtureReplyNotifications(
+    board: FixtureBoard,
+    item: FixtureItem,
+    comment: FixtureComment,
+    author: FixtureUser,
+    now: number,
+  ) {
+    const subs = fixtureSubscriptions.filter((s) => s.feedbackItemId === item.id);
+    for (const sub of subs) {
+      if (sub.userId === author.id) continue;
+      deliverySeq += 1;
+      const idempotencyKey = `kanvil-community-${createHash("sha256")
+        .update(`comment_created:${comment.id}:${sub.userId}`)
+        .digest("hex")
+        .slice(0, 32)}`;
+      const delivery: (typeof fixtureDeliveries)[number] = {
+        id: `del_${deliverySeq}`,
+        idempotencyKey,
+        eventKind: "comment_created",
+        boardId: board.id,
+        boardSlug: board.slug,
+        boardName: board.name,
+        feedbackItemId: item.id,
+        itemSlug: item.slug,
+        itemTitle: item.title,
+        commentId: comment.id,
+        recipientUserId: sub.userId,
+        actorDisplayName: author.displayName,
+        summaryExcerpt: buildSafeNotificationSummary(comment.body),
+        status: "queued",
+        attemptCount: 0,
+        maxAttempts: COMMUNITY_NOTIFICATION_LIMITS.maxDeliveryAttempts,
+        retryable: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      fixtureDeliveries.push(delivery);
+      deliverFixtureNotificationRecord(delivery, now);
+    }
+  }
   let nextOAuthOutcome: ScriptedOAuthOutcome = {
     accountId: "gh-default-1",
     email: "member@example.test",
@@ -2326,6 +2578,263 @@ export async function startCommunityFixture(
             ...(moderator?.displayName ? { suspendedByDisplayName: moderator.displayName } : {}),
           };
         }),
+      };
+    }
+
+    if (udfPath === "notifications:getItemSubscription") {
+      const arg = z
+        .object({ boardSlug: z.string(), itemSlug: z.string() })
+        .safeParse(args[0] ?? {});
+      if (!arg.success) return { ok: true as const, value: { following: false, canFollow: false } };
+      const board = boards.find((b) => b.slug === arg.data.boardSlug.trim().toLowerCase());
+      const item = board
+        ? items.find((i) => i.projectSlug === board.slug && i.slug === arg.data.itemSlug.trim())
+        : undefined;
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!board || !item || !resolved) {
+        return { ok: true as const, value: { following: false, canFollow: false } };
+      }
+      const following = fixtureSubscriptions.some(
+        (s) => s.feedbackItemId === item.id && s.userId === resolved.user.id,
+      );
+      const canFollow =
+        !resolved.user.suspended &&
+        !isUserSuspendedOnBoard(resolved.user, board.id) &&
+        isFeedbackItemPublished(board, item);
+      return { ok: true as const, value: { following, canFollow } };
+    }
+
+    if (udfPath === "notifications:getPreferences") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Unauthenticated",
+          errorData: { code: "unauthenticated", message: "Sign in to perform this action." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "Account suspended",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      const prefs = getEffectiveFixturePrefs(resolved.user.id);
+      return {
+        ok: true as const,
+        value: {
+          ...prefs,
+          mailConfigured: authMethods.emailCode,
+        },
+      };
+    }
+
+    if (udfPath === "notifications:listMySubscriptions") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Unauthenticated",
+          errorData: { code: "unauthenticated", message: "Sign in to perform this action." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "Account suspended",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      const arg = z
+        .object({
+          boardSlug: z.string().optional(),
+          q: z.string().optional(),
+          limit: z.number().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      const filterBoardSlug = arg.success ? arg.data.boardSlug?.trim().toLowerCase() : undefined;
+      const needle = arg.success ? (arg.data.q?.trim().toLowerCase() ?? "") : "";
+      const limit = arg.success ? (arg.data.limit ?? 25) : 25;
+
+      const userSubs = fixtureSubscriptions
+        .filter((s) => s.userId === resolved.user.id)
+        .toSorted((a, b) => b.createdAt - a.createdAt);
+      const boardMap = new Map<string, { id: string; slug: string; name: string }>();
+      const matched: {
+        id: string;
+        boardId: string;
+        boardSlug: string;
+        boardName: string;
+        boardBrandMarkUrl?: string;
+        boardAccentColor?: string;
+        feedbackItemId: string;
+        itemSlug: string;
+        itemTitle: string;
+        itemKind: FeedbackKind;
+        itemStatus: FeedbackStatus;
+        itemCategory: string;
+        commentCount: number;
+        followedAt: number;
+      }[] = [];
+
+      for (const sub of userSubs) {
+        const board = boards.find((b) => b.id === sub.boardId);
+        const item = items.find((i) => i.id === sub.feedbackItemId);
+        if (!board || !item || !isFeedbackItemPublished(board, item)) continue;
+        if (!boardMap.has(board.id)) {
+          boardMap.set(board.id, { id: board.id, slug: board.slug, name: board.name });
+        }
+        if (filterBoardSlug && board.slug !== filterBoardSlug) continue;
+        if (
+          needle &&
+          !`${item.title} ${item.category} ${board.name} ${board.slug}`
+            .toLowerCase()
+            .includes(needle)
+        ) {
+          continue;
+        }
+        matched.push({
+          id: sub.id,
+          boardId: board.id,
+          boardSlug: board.slug,
+          boardName: board.name,
+          ...(board.brandMarkUrl ? { boardBrandMarkUrl: board.brandMarkUrl } : {}),
+          ...(board.accentColor ? { boardAccentColor: board.accentColor } : {}),
+          feedbackItemId: item.id,
+          itemSlug: item.slug,
+          itemTitle: item.title,
+          itemKind: item.kind,
+          itemStatus: item.status,
+          itemCategory: item.category,
+          commentCount: item.commentCount,
+          followedAt: sub.createdAt,
+        });
+      }
+
+      return {
+        ok: true as const,
+        value: {
+          subscriptions: matched.slice(0, limit),
+          boards: [...boardMap.values()].toSorted((a, b) => a.name.localeCompare(b.name)),
+          hasMore: matched.length > limit,
+        },
+      };
+    }
+
+    if (udfPath === "notifications:inspectUnsubscribeToken") {
+      const arg = z.object({ token: z.string() }).safeParse(args[0] ?? {});
+      const rawToken = arg.success ? arg.data.token.trim() : "";
+      const record = fixtureUnsubscribeTokens.get(rawToken);
+      if (!record) {
+        return { ok: true as const, value: { status: "invalid" as const } };
+      }
+      if (record.expiresAt <= Date.now()) {
+        return { ok: true as const, value: { status: "expired" as const } };
+      }
+      let boardSlug: string | undefined;
+      let boardName: string | undefined;
+      let itemSlug: string | undefined;
+      let itemTitle: string | undefined;
+      if (record.scope === "request" && record.boardId && record.feedbackItemId) {
+        const board = boards.find((b) => b.id === record.boardId);
+        const item = items.find((i) => i.id === record.feedbackItemId);
+        if (board && item && isFeedbackItemPublished(board, item)) {
+          boardSlug = board.slug;
+          boardName = board.name;
+          itemSlug = item.slug;
+          itemTitle = item.title;
+        }
+      }
+      return {
+        ok: true as const,
+        value: {
+          status: record.redeemedAt !== undefined ? ("already_used" as const) : ("valid" as const),
+          scope: record.scope,
+          ...(boardSlug ? { boardSlug } : {}),
+          ...(boardName ? { boardName } : {}),
+          ...(itemSlug ? { itemSlug } : {}),
+          ...(itemTitle ? { itemTitle } : {}),
+        },
+      };
+    }
+
+    if (udfPath === "notifications:listOperatorDeliveries") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Unauthenticated",
+          errorData: { code: "unauthenticated", message: "Sign in to manage boards." },
+        };
+      }
+      const isOwner = isUserOwner(resolved.user);
+      const maintainerIds = new Set(maintainerBoardIdsFor(resolved.user));
+      if (!isOwner && maintainerIds.size === 0) {
+        return {
+          ok: false as const,
+          errorMessage: "Forbidden",
+          errorData: { code: "forbidden", message: "Management access is required." },
+        };
+      }
+      const arg = z
+        .object({
+          boardSlug: z.string().optional(),
+          status: z.string().optional(),
+          limit: z.number().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      const boardSlug = arg.success ? arg.data.boardSlug?.trim().toLowerCase() : undefined;
+      const statusFilter = arg.success ? arg.data.status : undefined;
+      const limit = arg.success ? (arg.data.limit ?? 25) : 25;
+
+      const scoped = fixtureDeliveries.filter((entry) => {
+        if (!isOwner && !maintainerIds.has(entry.boardId)) return false;
+        if (boardSlug && entry.boardSlug !== boardSlug) return false;
+        return true;
+      });
+      const counts: Record<NotificationDeliveryStatus, number> = {
+        queued: 0,
+        sending: 0,
+        sent: 0,
+        retry_scheduled: 0,
+        failed: 0,
+        suppressed: 0,
+      };
+      for (const entry of scoped) counts[entry.status] += 1;
+
+      const filtered = scoped
+        .filter((entry) => !statusFilter || entry.status === statusFilter)
+        .toSorted((a, b) => b.createdAt - a.createdAt);
+
+      return {
+        ok: true as const,
+        value: {
+          mailConfigured: authMethods.emailCode,
+          counts,
+          entries: filtered.slice(0, limit).map((entry) => ({
+            id: entry.id,
+            eventKind: entry.eventKind,
+            boardId: entry.boardId,
+            boardSlug: entry.boardSlug,
+            boardName: entry.boardName,
+            feedbackItemId: entry.feedbackItemId,
+            itemSlug: entry.itemSlug,
+            itemTitle: entry.itemTitle,
+            ...(entry.commentId ? { commentId: entry.commentId } : {}),
+            status: entry.status,
+            ...(entry.suppressionReason ? { suppressionReason: entry.suppressionReason } : {}),
+            attemptCount: entry.attemptCount,
+            maxAttempts: entry.maxAttempts,
+            retryable: entry.retryable,
+            ...(entry.lastAttemptAt !== undefined ? { lastAttemptAt: entry.lastAttemptAt } : {}),
+            ...(entry.sentAt !== undefined ? { sentAt: entry.sentAt } : {}),
+            ...(entry.lastError ? { lastError: entry.lastError } : {}),
+            createdAt: entry.createdAt,
+            updatedAt: entry.updatedAt,
+          })),
+          hasMore: filtered.length > limit,
+        },
       };
     }
 
@@ -3967,6 +4476,13 @@ export async function startCommunityFixture(
               });
               targetItem.commentCount += 1;
               targetItem.updatedAt = now;
+              dispatchFixtureReplyNotifications(
+                targetBoard,
+                targetItem,
+                created,
+                resolved.user,
+                now,
+              );
               if (normalizedReqId !== undefined && requestHash !== undefined) {
                 commentReceipts.set(`${targetItem.id}:${resolved.user.id}:${normalizedReqId}`, {
                   requestHash,
@@ -5222,6 +5738,225 @@ export async function startCommunityFixture(
               return;
             }
           }
+          if (message.udfPath === "notifications:setFollowing") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(socket, message.requestId, "account_suspended", "Account suspended.");
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                feedbackItemId: z.string(),
+                following: z.boolean(),
+              })
+              .safeParse(message.args?.[0] ?? {});
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid follow args.");
+              return;
+            }
+            const targetBoard = boards.find((b) => b.id === arg.data.boardId);
+            const targetItem = items.find((i) => i.id === arg.data.feedbackItemId);
+            if (!targetBoard || !targetItem) {
+              mutationFailure(socket, message.requestId, "not_found", "Request not found.");
+              return;
+            }
+            const idx = fixtureSubscriptions.findIndex(
+              (s) => s.feedbackItemId === targetItem.id && s.userId === resolved.user.id,
+            );
+            let changed = false;
+            if (arg.data.following) {
+              if (isUserSuspendedOnBoard(resolved.user, targetBoard.id)) {
+                mutationFailure(socket, message.requestId, "account_suspended", "Board suspended.");
+                return;
+              }
+              if (idx === -1) {
+                subscriptionSeq += 1;
+                fixtureSubscriptions.push({
+                  id: `sub_${subscriptionSeq}`,
+                  boardId: targetBoard.id,
+                  feedbackItemId: targetItem.id,
+                  userId: resolved.user.id,
+                  createdAt: Date.now(),
+                });
+                changed = true;
+              }
+            } else if (idx !== -1) {
+              fixtureSubscriptions.splice(idx, 1);
+              changed = true;
+            }
+            finishMutation({
+              boardId: targetBoard.id,
+              feedbackItemId: targetItem.id,
+              following: arg.data.following,
+              changed,
+            });
+            return;
+          }
+
+          if (message.udfPath === "notifications:updatePreferences") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(socket, message.requestId, "account_suspended", "Account suspended.");
+              return;
+            }
+            const arg = z
+              .object({
+                emailEnabled: z.boolean().optional(),
+                newReplyEnabled: z.boolean().optional(),
+                statusChangeEnabled: z.boolean().optional(),
+                releasePublishedEnabled: z.boolean().optional(),
+              })
+              .safeParse(message.args?.[0] ?? {});
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid preferences.");
+              return;
+            }
+            const current = getEffectiveFixturePrefs(resolved.user.id);
+            const next = {
+              emailEnabled: arg.data.emailEnabled ?? current.emailEnabled,
+              newReplyEnabled: arg.data.newReplyEnabled ?? current.newReplyEnabled,
+              statusChangeEnabled: arg.data.statusChangeEnabled ?? current.statusChangeEnabled,
+              releasePublishedEnabled:
+                arg.data.releasePublishedEnabled ?? current.releasePublishedEnabled,
+              updatedAt: Date.now(),
+            };
+            fixturePreferences.set(resolved.user.id, next);
+            finishMutation({
+              ...next,
+              mailConfigured: authMethods.emailCode,
+            });
+            return;
+          }
+
+          if (message.udfPath === "notifications:redeemUnsubscribeToken") {
+            const arg = z.object({ token: z.string() }).safeParse(message.args?.[0] ?? {});
+            const rawToken = arg.success ? arg.data.token.trim() : "";
+            const record = fixtureUnsubscribeTokens.get(rawToken);
+            if (!record) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "unsubscribe_token_invalid",
+                "This unsubscribe link is invalid.",
+              );
+              return;
+            }
+            if (record.expiresAt <= Date.now()) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "unsubscribe_token_expired",
+                "This unsubscribe link has expired.",
+              );
+              return;
+            }
+            let alreadyUnsubscribed = record.redeemedAt !== undefined;
+            let boardSlug: string | undefined;
+            let boardName: string | undefined;
+            let itemSlug: string | undefined;
+            let itemTitle: string | undefined;
+            if (record.scope === "request" && record.feedbackItemId) {
+              const idx = fixtureSubscriptions.findIndex(
+                (s) => s.feedbackItemId === record.feedbackItemId && s.userId === record.authUserId,
+              );
+              if (idx !== -1) {
+                fixtureSubscriptions.splice(idx, 1);
+                alreadyUnsubscribed = false;
+              } else {
+                alreadyUnsubscribed = true;
+              }
+              const board = boards.find((b) => b.id === record.boardId);
+              const item = items.find((i) => i.id === record.feedbackItemId);
+              if (board && item && isFeedbackItemPublished(board, item)) {
+                boardSlug = board.slug;
+                boardName = board.name;
+                itemSlug = item.slug;
+                itemTitle = item.title;
+              }
+            } else {
+              const current = getEffectiveFixturePrefs(record.authUserId);
+              alreadyUnsubscribed = !current.emailEnabled;
+              fixturePreferences.set(record.authUserId, {
+                ...current,
+                emailEnabled: false,
+                updatedAt: Date.now(),
+              });
+            }
+            record.redeemedAt = Date.now();
+            finishMutation({
+              ok: true as const,
+              scope: record.scope,
+              alreadyUnsubscribed,
+              ...(boardSlug ? { boardSlug } : {}),
+              ...(boardName ? { boardName } : {}),
+              ...(itemSlug ? { itemSlug } : {}),
+              ...(itemTitle ? { itemTitle } : {}),
+            });
+            return;
+          }
+
+          if (message.udfPath === "notifications:retryDelivery") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            const arg = z.object({ deliveryId: z.string() }).safeParse(message.args?.[0] ?? {});
+            const delivery = arg.success
+              ? fixtureDeliveries.find((d) => d.id === arg.data.deliveryId)
+              : undefined;
+            if (!delivery) {
+              mutationFailure(socket, message.requestId, "not_found", "Delivery not found.");
+              return;
+            }
+            const isOwner = isUserOwner(resolved.user);
+            const maintainerIds = new Set(maintainerBoardIdsFor(resolved.user));
+            if (!isOwner && !maintainerIds.has(delivery.boardId)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (
+              (delivery.status !== "failed" && delivery.status !== "retry_scheduled") ||
+              !delivery.retryable
+            ) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "delivery_not_retryable",
+                "Delivery cannot be retried.",
+              );
+              return;
+            }
+            const now = Date.now();
+            delivery.maxAttempts = Math.max(delivery.maxAttempts, delivery.attemptCount + 1);
+            deliverFixtureNotificationRecord(delivery, now);
+            recordAudit({
+              action: "notification.delivery_retry",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              boardId: delivery.boardId,
+              boardSlug: delivery.boardSlug,
+              boardName: delivery.boardName,
+              summary: `Queued retry for notification delivery on ${delivery.boardName}`,
+            });
+            finishMutation({
+              id: delivery.id,
+              status: delivery.status,
+              attemptCount: delivery.attemptCount,
+              maxAttempts: delivery.maxAttempts,
+            });
+            return;
+          }
+
           sendWsText(socket, {
             type: "MutationResponse",
             requestId: message.requestId,
@@ -5702,6 +6437,35 @@ export async function startCommunityFixture(
     },
     getEmailCodes() {
       return emailCodes;
+    },
+    getNotificationEmails() {
+      return capturedNotificationEmails;
+    },
+    setFailNextNotificationMail(fail: boolean) {
+      failNextNotificationMail = fail;
+    },
+    seedExpiredUnsubscribeToken(input: {
+      email: string;
+      scope: NotificationUnsubscribeScope;
+      boardSlug?: string;
+      itemSlug?: string;
+    }) {
+      const user = findUserByEmail(input.email);
+      if (!user) throw new Error(`Unknown fixture user ${input.email}`);
+      const board = input.boardSlug ? boards.find((b) => b.slug === input.boardSlug) : undefined;
+      const item =
+        board && input.itemSlug
+          ? items.find((i) => i.projectSlug === board.slug && i.slug === input.itemSlug)
+          : undefined;
+      const token = randomBytes(24).toString("hex");
+      fixtureUnsubscribeTokens.set(token, {
+        authUserId: user.id,
+        scope: input.scope,
+        ...(board ? { boardId: board.id } : {}),
+        ...(item ? { feedbackItemId: item.id } : {}),
+        expiresAt: Date.now() - 60_000,
+      });
+      return token;
     },
     issueBootstrapToken() {
       bootstrapToken = `boot_${randomBytes(16).toString("hex")}`;

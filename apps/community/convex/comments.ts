@@ -21,6 +21,7 @@ import {
   type ResolvedActor,
 } from "./authz";
 import { enforceContentBurstLimit, flagSuspectedSpamIfNeeded } from "./moderation";
+import { enqueueNotificationEvent } from "./notifications";
 import {
   feedbackVisibilityValidator,
   publicAttachmentValidator,
@@ -830,6 +831,15 @@ export const create = mutation({
       feedbackItem: item,
       comment: created,
       recentBurstCount,
+      nowMs: now,
+    });
+    await enqueueNotificationEvent(ctx, {
+      kind: "comment_created",
+      board,
+      item,
+      comment: created,
+      actorAuthUserId: actor.authUserId,
+      actorDisplayName: participant.displayName,
       nowMs: now,
     });
     return toPublicComment(created, {

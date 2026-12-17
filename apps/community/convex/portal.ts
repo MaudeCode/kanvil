@@ -25,6 +25,7 @@ import {
   enforceContentBurstLimit,
   flagSuspectedSpamIfNeeded,
 } from "./moderation";
+import { deleteNotificationsForFeedbackItem } from "./notifications";
 import {
   boardValidator,
   boardVotingModeValidator,
@@ -1187,6 +1188,7 @@ export const deleteFeedbackItem = mutation({
     }
     await deleteAttachmentsForFeedbackItem(ctx, itemId);
     await deleteModerationRecordsForFeedbackItem(ctx, itemId);
+    await deleteNotificationsForFeedbackItem(ctx, itemId);
     await ctx.db.delete(itemId);
 
     // Clean up associated vote records in bounded batches so deleted requests leave no dangling rows or jobs.

@@ -50,10 +50,12 @@ import {
   type DiscussionController,
 } from "./components/feedback-detail-page.tsx";
 import { FeedbackListView } from "./components/feedback-list.tsx";
+import { FollowingView } from "./components/following-view.tsx";
 import { ManagementView } from "./components/management-view.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
 import { RoadmapView } from "./components/roadmap-view.tsx";
 import { SubmitRequestDialog } from "./components/submit-request-dialog.tsx";
+import { UnsubscribeView } from "./components/unsubscribe-view.tsx";
 import {
   clearPendingSubmitBoard,
   clearPrivateCommunityAuthCache,
@@ -74,6 +76,7 @@ import {
 } from "./lib/discussion-merge.ts";
 import {
   applyLocalDemoVote,
+  followingPath,
   itemPath,
   managePath,
   parseCommentHash,
@@ -439,8 +442,14 @@ function ItemRouteView({
     configured ? { slug: boardSlug, limit: 1 } : "skip",
   );
   const queriedItem = useQuery(api.portal.getItem, configured ? { boardSlug, itemSlug } : "skip");
+  const itemSubscription = useQuery(
+    api.notifications.getItemSubscription,
+    configured ? { boardSlug, itemSlug } : "skip",
+  );
   const setVoteMutation = useMutation(api.portal.setVote);
+  const setFollowingMutation = useMutation(api.notifications.setFollowing);
   const [busyVote, setBusyVote] = useState(false);
+  const [busyFollow, setBusyFollow] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
   const createComment = useMutation(api.comments.create);
   const editComment = useMutation(api.comments.edit);
@@ -685,6 +694,33 @@ function ItemRouteView({
     }
   };
 
+  const handleToggleFollow = async (nextFollowing: boolean) => {
+    if (!configured || !activeItem) return;
+    if (!viewer?.authenticated) {
+      if (canSignIn) {
+        onOpenSignIn();
+      } else {
+        setVoteError(t("community.notifications.signInRequired"));
+      }
+      return;
+    }
+    const targetBoardId = boardPage?.id ?? activeItem.boardId;
+    if (!targetBoardId || busyFollow) return;
+    setBusyFollow(true);
+    setVoteError(null);
+    try {
+      await setFollowingMutation({
+        boardId: targetBoardId,
+        feedbackItemId: activeItem.id,
+        following: nextFollowing,
+      });
+    } catch (error) {
+      setVoteError(formatCommunityError(error));
+    } finally {
+      setBusyFollow(false);
+    }
+  };
+
   const olderComments: PublicComment[] = [];
   for (const cursor of activeOlderCursors) {
     const page = readSubscribedCommentsPage(extraResults, cursor.key);
@@ -896,6 +932,10 @@ function ItemRouteView({
         boardId={resolvedItemBoardId}
         canModerate={canModerateBoard}
         boardSuspended={boardSuspended}
+        following={itemSubscription?.following ?? false}
+        canFollow={itemSubscription?.canFollow ?? false}
+        busyFollow={busyFollow}
+        onToggleFollow={configured ? (next) => void handleToggleFollow(next) : undefined}
         onReportContent={configured ? (input) => reportContent(input) : undefined}
         onModerateContent={
           configured && canModerateBoard ? (input) => moderateContent(input) : undefined
@@ -1452,6 +1492,7 @@ function PortalStatusView({
       viewer={viewer}
       onOpenSignIn={() => setSignInOpen(true)}
       onOpenAccount={() => setAccountOpen(true)}
+      onOpenFollowing={() => navigate(followingPath)}
       onOpenManage={() => navigate(managePath)}
       onSignOut={() => void handleSignOut()}
       signingOut={signingOut}
@@ -1493,6 +1534,7 @@ function PortalStatusView({
           authClient={authClient}
           initialError={authError}
           onClearInitialError={dismissAuthError}
+          onOpenFollowing={() => navigate(followingPath)}
           onUpdateDisplayName={async (displayName) => {
             await updateDisplayName({ displayName });
           }}
@@ -1536,6 +1578,48 @@ function PortalStatusView({
   };
 
   const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
+
+  if (route.kind === "following") {
+    return (
+      <PortalShell
+        branding={hubBranding}
+        pageTitle={t("community.notifications.heading")}
+        onNavigate={navigate}
+        authControls={authControls}
+      >
+        {inlineAuthBanner}
+        <FollowingView
+          viewer={viewer}
+          canSignIn={canSignIn}
+          filter={route}
+          onOpenSignIn={() => setSignInOpen(true)}
+          onChangeFilter={(filter) => replaceRoute({ kind: "following", ...filter })}
+          onNavigate={navigate}
+        />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
+
+  if (route.kind === "unsubscribe") {
+    return (
+      <PortalShell
+        branding={hubBranding}
+        pageTitle={t("community.notifications.unsubscribeHeading")}
+        onNavigate={navigate}
+        authControls={authControls}
+      >
+        {inlineAuthBanner}
+        <UnsubscribeView
+          token={route.token}
+          canSignIn={canSignIn}
+          onOpenSignIn={() => setSignInOpen(true)}
+          onNavigate={navigate}
+        />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
 
   if (route.kind === "manage") {
     return (

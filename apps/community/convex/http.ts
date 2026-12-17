@@ -3,7 +3,8 @@ import { serveAttachment, serveAttachmentOptions } from "./attachments";
 import { authComponent, createAuth } from "./auth";
 import { communityAuthBasePath } from "./auth.config";
 import { readCommunityAuthConfig } from "./authEnv";
-import { COMMUNITY_ATTACHMENTS_BASE_PATH } from "./policy";
+import { handleOneClickUnsubscribe } from "./notifications";
+import { COMMUNITY_ATTACHMENTS_BASE_PATH, COMMUNITY_NOTIFICATIONS_BASE_PATH } from "./policy";
 
 const http = httpRouter();
 
@@ -23,6 +24,12 @@ http.route({
   pathPrefix: `${COMMUNITY_ATTACHMENTS_BASE_PATH}/`,
   method: "OPTIONS",
   handler: serveAttachmentOptions,
+});
+
+http.route({
+  path: `${COMMUNITY_NOTIFICATIONS_BASE_PATH}/unsubscribe`,
+  method: "POST",
+  handler: handleOneClickUnsubscribe,
 });
 
 export default http;
