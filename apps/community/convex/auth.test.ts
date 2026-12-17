@@ -565,6 +565,17 @@ describe("community authentication via Convex Better Auth adapter", () => {
     });
     expect(wrongPurposeRes.status).toBe(400);
 
+    // A wrong OTP at `/email-otp/verify-email` MUST NOT enable email-code sign-in.
+    const wrongLinkOtp = linkOtp === "000000" ? "111111" : "000000";
+    const badVerifyLinkRes = await authFetch("/email-otp/verify-email", {
+      method: "POST",
+      cookie: aliceGithub.cookie,
+      body: { email: "alice@example.test", otp: wrongLinkOtp },
+    });
+    expect(badVerifyLinkRes.status).toBe(400);
+    const stillDisabledViewer = await asAlice.query(api.auth.viewer, {});
+    expect(stillDisabledViewer.authenticated && stillDisabledViewer.emailCodeEnabled).toBe(false);
+
     // Redeeming at `/email-otp/verify-email` while authenticated enables email-code sign-in for Alice.
     const verifyLinkRes = await authFetch("/email-otp/verify-email", {
       method: "POST",

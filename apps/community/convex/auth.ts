@@ -71,6 +71,11 @@ const verifyOtpBodySchema = z.object({
   otp: z.string().min(1),
 });
 
+const verifyEmailSuccessSchema = z.object({
+  status: z.literal(true),
+  user: z.object({ id: z.string() }),
+});
+
 const redirectBodySchema = z.object({
   provider: z.string().optional(),
   callbackURL: z.string().optional(),
@@ -460,15 +465,18 @@ export function createCommunityAuth(
         } else if (hookCtx.path === "/email-otp/verify-email" && pendingEmailLinkUserId) {
           const userId = pendingEmailLinkUserId;
           pendingEmailLinkUserId = null;
-          for (const [key, slot] of pendingVerifySlot.entries()) {
-            if (key.startsWith("email-verification:")) {
-              await ctx.runMutation(internal.participants.releaseRateLimit, slot);
+          const verified = verifyEmailSuccessSchema.safeParse(hookCtx.context.returned);
+          if (verified.success && verified.data.user.id === userId) {
+            for (const [key, slot] of pendingVerifySlot.entries()) {
+              if (key.startsWith("email-verification:")) {
+                await ctx.runMutation(internal.participants.releaseRateLimit, slot);
+              }
             }
+            await ctx.runMutation(internal.participants.markEmailCodeEnabled, {
+              authUserId: userId,
+              nowMs: now(),
+            });
           }
-          await ctx.runMutation(internal.participants.markEmailCodeEnabled, {
-            authUserId: userId,
-            nowMs: now(),
-          });
         }
       }),
     },

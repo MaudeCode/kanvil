@@ -472,6 +472,19 @@ export async function startCommunityFixture(
 
   let staticOrigin = "";
 
+  function corsHeaders(req: IncomingMessage, includeMethods = false): Record<string, string> {
+    if (!staticOrigin) return {};
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin && requestOrigin !== staticOrigin) return {};
+    return {
+      "Access-Control-Allow-Origin": staticOrigin,
+      "Access-Control-Allow-Credentials": "true",
+      ...(includeMethods ? { "Access-Control-Allow-Methods": "GET, POST, OPTIONS" } : {}),
+      "Access-Control-Allow-Headers": "Content-Type, Better-Auth-Cookie, Authorization",
+      "Access-Control-Expose-Headers": "Set-Better-Auth-Cookie",
+    };
+  }
+
   function sendJson(
     req: IncomingMessage,
     res: ServerResponse,
@@ -479,37 +492,17 @@ export async function startCommunityFixture(
     body: unknown,
     extraHeaders: Record<string, string> = {},
   ) {
-    const reqOrigin = req.headers.origin ?? staticOrigin;
     res.writeHead(status, {
       "Content-Type": "application/json",
-      ...(reqOrigin
-        ? {
-            "Access-Control-Allow-Origin": reqOrigin,
-            "Access-Control-Allow-Credentials": "true",
-            "Access-Control-Allow-Headers": "Content-Type, Better-Auth-Cookie, Authorization",
-            "Access-Control-Expose-Headers": "Set-Better-Auth-Cookie",
-          }
-        : {}),
+      ...corsHeaders(req),
       ...extraHeaders,
     });
     res.end(JSON.stringify(body));
   }
 
   const convexServer = createServer(async (req, res) => {
-    const reqOrigin = req.headers.origin ?? staticOrigin;
     if (req.method === "OPTIONS") {
-      res.writeHead(
-        204,
-        reqOrigin
-          ? {
-              "Access-Control-Allow-Origin": reqOrigin,
-              "Access-Control-Allow-Credentials": "true",
-              "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-              "Access-Control-Allow-Headers": "Content-Type, Better-Auth-Cookie, Authorization",
-              "Access-Control-Expose-Headers": "Set-Better-Auth-Cookie",
-            }
-          : {},
-      );
+      res.writeHead(204, corsHeaders(req, true));
       res.end();
       return;
     }
