@@ -1,6 +1,6 @@
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
-import { authComponent } from "./authComponent";
+import { enforceWriteRateLimit, ensureParticipantRecord, requireAuthenticatedActor } from "./authz";
 import {
   convexId,
   generatePublicHandle,
@@ -10,6 +10,7 @@ import {
   sanitizePublicDisplayName,
   toPublicParticipant,
 } from "./participantsHelpers";
+import { COMMUNITY_INPUT_LIMITS, communityError, validateBoundedText } from "./policy";
 
 export const getByAuthUserId = internalQuery({
   args: { authUserId: v.string() },
@@ -249,46 +250,34 @@ export const updateDisplayName = mutation({
   args: { displayName: v.string() },
   returns: publicParticipantValidator,
   handler: async (ctx, args) => {
-    const authUser = await authComponent.safeGetAuthUser(ctx);
-    if (!authUser) {
-      throw new ConvexError("unauthenticated");
-    }
-    const trimmed = args.displayName.trim().replace(/\s+/g, " ");
-    if (trimmed.length < 1 || trimmed.length > 60 || looksLikeEmail(trimmed)) {
-      throw new ConvexError("invalid_display_name");
-    }
-    const authUserId = convexId(authUser);
     const now = Date.now();
-    const existing = await ctx.db
-      .query("participants")
-      .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
-      .unique();
-    if (existing) {
-      await ctx.db.patch(convexId(existing), {
-        displayName: trimmed,
-        updatedAt: now,
+    const actor = await requireAuthenticatedActor(ctx);
+    await enforceWriteRateLimit(ctx, { actor, nowMs: now });
+
+    let trimmed: string;
+    try {
+      trimmed = validateBoundedText(args.displayName, {
+        field: "displayName",
+        min: COMMUNITY_INPUT_LIMITS.displayNameMin,
+        max: COMMUNITY_INPUT_LIMITS.displayNameMax,
+        collapseSpaces: true,
       });
-      return toPublicParticipant({
-        handle: existing.handle,
-        displayName: trimmed,
-        ...(existing.avatarUrl ? { avatarUrl: existing.avatarUrl } : {}),
-      });
+    } catch {
+      throw communityError("invalid_display_name", "Invalid display name.");
     }
-    const avatarUrl = sanitizeAvatarUrl(authUser.image);
-    const handle = generatePublicHandle();
-    await ctx.db.insert("participants", {
-      authUserId,
-      handle,
+    if (looksLikeEmail(trimmed)) {
+      throw communityError("invalid_display_name", "Display name cannot look like an email.");
+    }
+
+    const participant = await ensureParticipantRecord(ctx, actor, now);
+    await ctx.db.patch(convexId(participant), {
       displayName: trimmed,
-      ...(avatarUrl ? { avatarUrl } : {}),
-      emailCodeEnabled: false,
-      createdAt: now,
       updatedAt: now,
     });
-    return {
-      handle,
+    return toPublicParticipant({
+      handle: participant.handle,
       displayName: trimmed,
-      ...(avatarUrl ? { avatarUrl } : {}),
-    };
+      ...(participant.avatarUrl ? { avatarUrl: participant.avatarUrl } : {}),
+    });
   },
 });

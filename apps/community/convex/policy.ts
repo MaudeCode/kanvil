@@ -1,0 +1,288 @@
+import { ConvexError, v } from "convex/values";
+
+export type CommunityErrorCode =
+  | "unauthenticated"
+  | "account_suspended"
+  | "email_not_verified"
+  | "forbidden"
+  | "not_found"
+  | "invalid_input"
+  | "invalid_display_name"
+  | "conflict"
+  | "participation_disabled"
+  | "rate_limited"
+  | "bootstrap_already_completed"
+  | "bootstrap_not_configured"
+  | "bootstrap_token_expired"
+  | "invalid_bootstrap_token"
+  | "last_owner_required";
+
+export type CommunityRateLimitScope = "account" | "board";
+
+export interface CommunityErrorData {
+  readonly code: CommunityErrorCode;
+  readonly message: string;
+  readonly retryAfterMs?: number;
+  readonly scope?: CommunityRateLimitScope;
+  readonly field?: string;
+}
+
+export function communityError(
+  code: CommunityErrorCode,
+  message: string,
+  extra: Omit<CommunityErrorData, "code" | "message"> = {},
+): ConvexError<{
+  code: CommunityErrorCode;
+  message: string;
+  retryAfterMs?: number;
+  scope?: CommunityRateLimitScope;
+  field?: string;
+}> {
+  return new ConvexError({
+    code,
+    message,
+    ...(extra.retryAfterMs !== undefined ? { retryAfterMs: extra.retryAfterMs } : {}),
+    ...(extra.scope !== undefined ? { scope: extra.scope } : {}),
+    ...(extra.field !== undefined ? { field: extra.field } : {}),
+  });
+}
+
+export const COMMUNITY_INPUT_LIMITS = {
+  displayNameMin: 1,
+  displayNameMax: 60,
+  boardSlugMin: 2,
+  boardSlugMax: 48,
+  boardNameMin: 1,
+  boardNameMax: 80,
+  boardSummaryMin: 1,
+  boardSummaryMax: 280,
+  reasonMax: 240,
+  bootstrapTokenMin: 16,
+  bootstrapTokenMax: 256,
+  feedbackTitleMin: 3,
+  feedbackTitleMax: 140,
+  feedbackSummaryMin: 1,
+  feedbackSummaryMax: 4000,
+  feedbackCategoryMin: 1,
+  feedbackCategoryMax: 40,
+  commentBodyMin: 1,
+  commentBodyMax: 2000,
+} as const;
+
+export const COMMUNITY_RATE_LIMIT_DEFAULTS = {
+  accountWriteLimitMax: 20,
+  accountWriteLimitWindowMs: 60_000,
+  boardWriteLimitMax: 100,
+  boardWriteLimitWindowMs: 60_000,
+} as const;
+
+export const COMMUNITY_RATE_LIMIT_BOUNDS = {
+  accountMaxMin: 1,
+  accountMaxMax: 1000,
+  boardMaxMin: 1,
+  boardMaxMax: 5000,
+  windowMsMin: 1_000,
+  windowMsMax: 86_400_000,
+} as const;
+
+export const COMMUNITY_BOOTSTRAP_TOKEN_TTL_BOUNDS = {
+  defaultMinutes: 30,
+  minMinutes: 5,
+  maxMinutes: 1440,
+} as const;
+
+export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([
+  "admin",
+  "api",
+  "auth",
+  "manage",
+  "settings",
+  "system",
+  "unconfigured",
+]);
+
+const boardSlugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export const communityAuditActions = [
+  "bootstrap_token.issue",
+  "owner.bootstrap",
+  "owner.grant",
+  "owner.revoke",
+  "board_grant.grant",
+  "board_grant.revoke",
+  "participant.suspend",
+  "participant.unsuspend",
+  "settings.update",
+  "board.create",
+  "board.update_policy",
+] as const;
+
+export type CommunityAuditAction = (typeof communityAuditActions)[number];
+
+export const communityAuditActionValidator = v.union(
+  v.literal("bootstrap_token.issue"),
+  v.literal("owner.bootstrap"),
+  v.literal("owner.grant"),
+  v.literal("owner.revoke"),
+  v.literal("board_grant.grant"),
+  v.literal("board_grant.revoke"),
+  v.literal("participant.suspend"),
+  v.literal("participant.unsuspend"),
+  v.literal("settings.update"),
+  v.literal("board.create"),
+  v.literal("board.update_policy"),
+);
+
+export type ParticipationKind = "submission" | "discussion" | "vote";
+
+export interface VisibilityBoardLike {
+  readonly _id?: string | undefined;
+  readonly published?: boolean | undefined;
+  readonly archived?: boolean | undefined;
+  readonly submissionsEnabled?: boolean | undefined;
+  readonly discussionsEnabled?: boolean | undefined;
+  readonly votingEnabled?: boolean | undefined;
+}
+
+export interface VisibilityItemLike {
+  readonly published?: boolean | undefined;
+}
+
+export interface PolicyActorLike {
+  readonly authenticated: boolean;
+  readonly suspended: boolean;
+  readonly isOwner: boolean;
+  readonly maintainerBoardIds: ReadonlySet<string>;
+}
+
+export function isBoardPublished(board: VisibilityBoardLike): boolean {
+  return board.published !== false && board.archived !== true;
+}
+
+export function isFeedbackItemPublished(
+  board: VisibilityBoardLike,
+  item: VisibilityItemLike,
+): boolean {
+  return isBoardPublished(board) && item.published !== false;
+}
+
+export function canAdministerInstallation(actor: PolicyActorLike): boolean {
+  return actor.authenticated && !actor.suspended && actor.isOwner;
+}
+
+export function canManageBoard(actor: PolicyActorLike, boardId: string): boolean {
+  if (!actor.authenticated || actor.suspended) return false;
+  return actor.isOwner || actor.maintainerBoardIds.has(boardId);
+}
+
+export function canReadBoard(
+  actor: PolicyActorLike,
+  board: VisibilityBoardLike & { readonly _id?: string | undefined },
+): boolean {
+  if (isBoardPublished(board)) return true;
+  const { _id: boardId } = board;
+  if (!boardId) return false;
+  return canManageBoard(actor, boardId);
+}
+
+export function canReadFeedbackItem(
+  actor: PolicyActorLike,
+  board: VisibilityBoardLike & { readonly _id?: string | undefined },
+  item: VisibilityItemLike,
+): boolean {
+  if (isFeedbackItemPublished(board, item)) return true;
+  const { _id: boardId } = board;
+  if (!boardId) return false;
+  return canManageBoard(actor, boardId);
+}
+
+export function isParticipationEnabled(
+  board: VisibilityBoardLike,
+  kind: ParticipationKind,
+): boolean {
+  if (!isBoardPublished(board)) return false;
+  if (kind === "submission") return board.submissionsEnabled !== false;
+  if (kind === "discussion") return board.discussionsEnabled !== false;
+  return board.votingEnabled !== false;
+}
+
+function hasControlChars(value: string, allowNewlines: boolean): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x7f) return true;
+    if (code < 0x20) {
+      if (allowNewlines && (code === 0x0a || code === 0x0d || code === 0x09)) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateBoundedText(
+  raw: string,
+  options: {
+    field: string;
+    min: number;
+    max: number;
+    allowNewlines?: boolean;
+    collapseSpaces?: boolean;
+  },
+): string {
+  const allowNewlines = options.allowNewlines ?? false;
+  if (hasControlChars(raw, allowNewlines)) {
+    throw communityError("invalid_input", `Invalid characters in ${options.field}`, {
+      field: options.field,
+    });
+  }
+  const normalized = options.collapseSpaces ? raw.trim().replace(/\s+/g, " ") : raw.trim();
+  if (normalized.length < options.min || normalized.length > options.max) {
+    throw communityError(
+      "invalid_input",
+      `${options.field} must be between ${options.min} and ${options.max} characters`,
+      { field: options.field },
+    );
+  }
+  return normalized;
+}
+
+export function validateBoardSlug(raw: string): string {
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized.length < COMMUNITY_INPUT_LIMITS.boardSlugMin ||
+    normalized.length > COMMUNITY_INPUT_LIMITS.boardSlugMax ||
+    !boardSlugPattern.test(normalized) ||
+    RESERVED_BOARD_SLUGS.has(normalized)
+  ) {
+    throw communityError(
+      "invalid_input",
+      "Board slug must use lowercase letters, numbers, and single hyphens",
+      { field: "slug" },
+    );
+  }
+  return normalized;
+}
+
+export function validateRateLimitNumber(
+  value: number,
+  options: { field: string; min: number; max: number },
+): number {
+  if (!Number.isInteger(value) || value < options.min || value > options.max) {
+    throw communityError(
+      "invalid_input",
+      `${options.field} must be an integer between ${options.min} and ${options.max}`,
+      { field: options.field },
+    );
+  }
+  return value;
+}
+
+export function slugifyFeedbackTitle(title: string, suffix: string): string {
+  const base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return `${base || "post"}-${suffix}`;
+}

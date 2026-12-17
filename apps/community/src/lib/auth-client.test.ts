@@ -4,6 +4,7 @@ import {
   clearPrivateCommunityAuthCache,
   COMMUNITY_AUTH_ERROR_STORAGE_KEY,
   COMMUNITY_AUTH_STORAGE_PREFIX,
+  formatCommunityError,
   mapCommunityAuthError,
   sanitizeReturnPath,
 } from "./auth-client.ts";
@@ -44,6 +45,17 @@ describe("community auth client helpers", () => {
     expect(mapCommunityAuthError("raw provider stack trace")).toBe(
       t("community.auth.error.providerFailed"),
     );
+    expect(formatCommunityError({ data: { code: "forbidden", message: "raw" } })).toBe(
+      t("community.manage.error.forbidden"),
+    );
+    expect(formatCommunityError({ data: { code: "last_owner_required", message: "raw" } })).toBe(
+      t("community.manage.error.lastOwnerRequired"),
+    );
+    expect(
+      formatCommunityError({
+        data: { code: "rate_limited", retryAfterMs: 12_400, scope: "board" },
+      }),
+    ).toBe(t("community.manage.error.rateLimitedRetry", { seconds: 13 }));
 
     const localStore = new Map<string, string>([
       [`${COMMUNITY_AUTH_STORAGE_PREFIX}_cookie`, '{"token":"secret"}'],

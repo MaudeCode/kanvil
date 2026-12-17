@@ -66,6 +66,35 @@ describe("community multi-board routing and filters", () => {
     ).toBe("/xenon?sort=recent&q=reader&status=under_review&category=Reading");
     expect(boardPath("xenon", "changelog")).toBe("/xenon/changelog");
     expect(itemPath("xenon", "vertical-tab-groups-sync")).toBe("/xenon/p/vertical-tab-groups-sync");
+
+    expect(parsePortalLocation("/manage", "?board=xenon&action=board_grant.grant&q=alex")).toEqual({
+      kind: "manage",
+      q: "alex",
+      board: "xenon",
+      action: "board_grant.grant",
+    });
+    expect(parsePortalLocation("/manage", "?action=bogus&q=   ")).toEqual({
+      kind: "manage",
+      q: "",
+      board: null,
+      action: null,
+    });
+    expect(
+      serializePortalLocation({
+        kind: "manage",
+        q: " owner ",
+        board: "alpha",
+        action: "owner.bootstrap",
+      }),
+    ).toBe("/manage?q=owner&board=alpha&action=owner.bootstrap");
+    expect(
+      serializePortalLocation({
+        kind: "manage",
+        q: "",
+        board: null,
+        action: null,
+      }),
+    ).toBe("/manage");
   });
 
   it("filters boards and feedback items by query, status, category, and sort order", () => {

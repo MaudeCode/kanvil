@@ -9,8 +9,19 @@ export default defineSchema({
     summary: v.string(),
     brandMarkUrl: v.optional(v.string()),
     accentColor: v.optional(v.string()),
+    published: v.optional(v.boolean()),
+    archived: v.optional(v.boolean()),
+    submissionsEnabled: v.optional(v.boolean()),
+    discussionsEnabled: v.optional(v.boolean()),
+    votingEnabled: v.optional(v.boolean()),
+    writeLimitMax: v.optional(v.number()),
+    writeLimitWindowMs: v.optional(v.number()),
+    version: v.optional(v.number()),
+    createdAt: v.optional(v.number()),
+    updatedAt: v.optional(v.number()),
   }).index("by_slug", ["slug"]),
   feedbackItems: defineTable({
+    boardId: v.optional(v.id("boards")),
     projectSlug: v.string(),
     slug: v.string(),
     title: v.string(),
@@ -20,6 +31,8 @@ export default defineSchema({
     votes: v.number(),
     commentCount: v.number(),
     authorName: v.string(),
+    authorHandle: v.optional(v.string()),
+    published: v.optional(v.boolean()),
     createdAt: v.number(),
     releaseTag: v.optional(v.string()),
     comments: v.array(feedbackCommentValidator),
@@ -33,11 +46,50 @@ export default defineSchema({
     displayName: v.string(),
     avatarUrl: v.optional(v.string()),
     emailCodeEnabled: v.boolean(),
+    suspendedAt: v.optional(v.number()),
+    suspendedReason: v.optional(v.string()),
+    suspendedByAuthUserId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_auth_user_id", ["authUserId"])
     .index("by_handle", ["handle"]),
+  // Singleton installation configuration: one-use owner bootstrap state and configurable write limits.
+  installationConfig: defineTable({
+    key: v.literal("singleton"),
+    bootstrappedAt: v.optional(v.number()),
+    bootstrappedByAuthUserId: v.optional(v.string()),
+    bootstrapTokenHash: v.optional(v.string()),
+    bootstrapTokenIssuedAt: v.optional(v.number()),
+    bootstrapTokenExpiresAt: v.optional(v.number()),
+    bootstrapTokenUsedAt: v.optional(v.number()),
+    accountWriteLimitMax: v.number(),
+    accountWriteLimitWindowMs: v.number(),
+    boardWriteLimitMax: v.number(),
+    boardWriteLimitWindowMs: v.number(),
+    updatedAt: v.number(),
+    updatedByAuthUserId: v.optional(v.string()),
+  }).index("by_key", ["key"]),
+  // Installation-wide owner grants, stored exclusively in Convex.
+  installationRoles: defineTable({
+    authUserId: v.string(),
+    role: v.literal("owner"),
+    grantedAt: v.number(),
+    grantedByAuthUserId: v.optional(v.string()),
+  })
+    .index("by_auth_user_id", ["authUserId"])
+    .index("by_role", ["role"]),
+  // Board-scoped maintainer grants, rechecked live on every mutation and restricted query.
+  boardGrants: defineTable({
+    boardId: v.id("boards"),
+    authUserId: v.string(),
+    role: v.literal("maintainer"),
+    grantedAt: v.number(),
+    grantedByAuthUserId: v.string(),
+  })
+    .index("by_board_and_user", ["boardId", "authUserId"])
+    .index("by_auth_user_id", ["authUserId"])
+    .index("by_board", ["boardId"]),
   // Sliding-window rate-limit buckets keyed by SHA-256 hashes (never raw emails or tokens).
   authRateLimits: defineTable({
     bucketKey: v.string(),
@@ -47,4 +99,29 @@ export default defineSchema({
   })
     .index("by_bucket_key", ["bucketKey"])
     .index("by_expires_at", ["expiresAt"]),
+  // Sliding-window per-account and per-board write rate limits.
+  writeRateLimits: defineTable({
+    bucketKey: v.string(),
+    timestamps: v.array(v.number()),
+    updatedAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_bucket_key", ["bucketKey"])
+    .index("by_expires_at", ["expiresAt"]),
+  // Restricted audit trail of privileged ownership, grant, suspension, board, and settings changes.
+  auditLogs: defineTable({
+    action: v.string(),
+    actorAuthUserId: v.optional(v.string()),
+    actorHandle: v.optional(v.string()),
+    actorDisplayName: v.optional(v.string()),
+    targetAuthUserId: v.optional(v.string()),
+    targetHandle: v.optional(v.string()),
+    boardId: v.optional(v.id("boards")),
+    boardSlug: v.optional(v.string()),
+    summary: v.string(),
+    metadata: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_created_at", ["createdAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"]),
 });

@@ -21,6 +21,7 @@ import { BoardDirectoryView } from "./components/board-directory.tsx";
 import { ChangelogView } from "./components/changelog-view.tsx";
 import { FeedbackDetailPage } from "./components/feedback-detail-page.tsx";
 import { FeedbackListView } from "./components/feedback-list.tsx";
+import { ManagementView } from "./components/management-view.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
 import { RoadmapView } from "./components/roadmap-view.tsx";
 import {
@@ -34,6 +35,7 @@ import {
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
 import {
+  managePath,
   parsePortalLocation,
   serializePortalLocation,
   type PortalRouteState,
@@ -240,6 +242,7 @@ function PortalStatusView({
       viewer={viewer}
       onOpenSignIn={() => setSignInOpen(true)}
       onOpenAccount={() => setAccountOpen(true)}
+      onOpenManage={() => navigate(managePath)}
       onSignOut={() => void handleSignOut()}
       signingOut={signingOut}
     />
@@ -311,6 +314,29 @@ function PortalStatusView({
       return next;
     });
   };
+
+  if (route.kind === "manage") {
+    const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
+    return (
+      <PortalShell
+        branding={hubBranding}
+        pageTitle={t("community.manage.heading")}
+        onNavigate={navigate}
+        authControls={authControls}
+      >
+        {inlineAuthBanner}
+        <ManagementView
+          viewer={viewer}
+          canSignIn={canSignIn}
+          filter={route}
+          onOpenSignIn={() => setSignInOpen(true)}
+          onChangeFilter={(filter) => replaceRoute({ kind: "manage", ...filter })}
+          onNavigate={navigate}
+        />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
 
   if (route.kind === "directory") {
     return (

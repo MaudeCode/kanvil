@@ -14,6 +14,7 @@ export interface CommunityAuthEnvInput {
   readonly COMMUNITY_RESEND_API_KEY?: string | undefined;
   readonly COMMUNITY_EMAIL_FROM?: string | undefined;
   readonly COMMUNITY_RESEND_API_URL?: string | undefined;
+  readonly COMMUNITY_BOOTSTRAP_TOKEN?: string | undefined;
 }
 
 export interface CommunityAuthMethods {
@@ -29,6 +30,7 @@ export interface ResolvedCommunityAuthConfig {
   readonly github: { readonly clientId: string; readonly clientSecret: string } | null;
   readonly google: { readonly clientId: string; readonly clientSecret: string } | null;
   readonly mailAdapter: CommunityMailAdapter | null;
+  readonly bootstrapToken: string | null;
   readonly methods: CommunityAuthMethods;
 }
 
@@ -126,6 +128,7 @@ function readRuntimeEnv(): CommunityAuthEnvInput {
     COMMUNITY_RESEND_API_KEY: read("COMMUNITY_RESEND_API_KEY"),
     COMMUNITY_EMAIL_FROM: read("COMMUNITY_EMAIL_FROM"),
     COMMUNITY_RESEND_API_URL: read("COMMUNITY_RESEND_API_URL"),
+    COMMUNITY_BOOTSTRAP_TOKEN: read("COMMUNITY_BOOTSTRAP_TOKEN"),
   };
 }
 
@@ -176,6 +179,10 @@ export function readCommunityAuthConfig(
   if (github) providers.push({ id: "github" });
   if (google) providers.push({ id: "google" });
 
+  const rawBootstrapToken = nonEmpty(env.COMMUNITY_BOOTSTRAP_TOKEN);
+  const bootstrapToken =
+    rawBootstrapToken && rawBootstrapToken.length >= 32 ? rawBootstrapToken : null;
+
   return {
     siteUrl,
     convexSiteUrl,
@@ -184,6 +191,7 @@ export function readCommunityAuthConfig(
     github,
     google,
     mailAdapter,
+    bootstrapToken,
     methods: {
       providers,
       emailCode: mailAdapter !== null,

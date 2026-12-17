@@ -51,6 +51,24 @@ function sendWsText(socket: Duplex, message: unknown) {
   socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(message), "utf8")));
 }
 
+function mutationFailure(
+  socket: Duplex,
+  requestId: number,
+  code: string,
+  message: string,
+  extra: Record<string, unknown> = {},
+) {
+  sendWsText(socket, {
+    type: "MutationResponse",
+    requestId,
+    success: false,
+    result: message,
+    errorData: { code, message, ...extra },
+    ts: null,
+    logLines: [],
+  });
+}
+
 function closeWs(socket: Duplex, code = 1011, reason = "InternalServerError: Controlled outage") {
   if (socket.destroyed) return;
   const reasonBytes = Buffer.from(reason, "utf8");
@@ -147,7 +165,35 @@ interface FixtureUser {
   email: string;
   displayName: string;
   emailCodeEnabled: boolean;
+  suspended: boolean;
+  suspendedReason?: string;
   linkedProviders: { providerId: "github" | "google"; accountId: string; linkedAt: number }[];
+}
+
+interface FixtureBoard {
+  id: string;
+  slug: string;
+  name: string;
+  summary: string;
+  brandMarkUrl?: string;
+  accentColor?: string;
+  published: boolean;
+  archived: boolean;
+  submissionsEnabled: boolean;
+  discussionsEnabled: boolean;
+  votingEnabled: boolean;
+}
+
+interface FixtureAuditLog {
+  id: string;
+  action: string;
+  actorHandle?: string;
+  actorDisplayName?: string;
+  targetHandle?: string;
+  boardId?: string;
+  boardSlug?: string;
+  summary: string;
+  createdAt: number;
 }
 
 interface FixtureSession {
@@ -217,6 +263,12 @@ export interface CommunityFixture {
   setBoardName: (slug: string, name: string) => void;
   setNextOAuthOutcome: (outcome: ScriptedOAuthOutcome) => void;
   getEmailCodes: () => readonly { email: string; purpose: string; code: string }[];
+  issueBootstrapToken: () => string;
+  seedParticipant: (input: { email: string; displayName: string }) => {
+    id: string;
+    handle: string;
+  };
+  revokeBoardMaintainerLive: (boardSlug: string, handle: string) => void;
   close: () => Promise<void>;
 }
 
@@ -306,7 +358,28 @@ export async function startCommunityFixture(
 ): Promise<CommunityFixture> {
   let held = options.holdInitialQuery ?? false;
   let outage = false;
-  let boards = exampleBoards.map((board) => ({ ...board }));
+  let boards: FixtureBoard[] = exampleBoards.map((board) => ({
+    ...board,
+    id: `board_${board.slug}`,
+    published: true,
+    archived: false,
+    submissionsEnabled: true,
+    discussionsEnabled: true,
+    votingEnabled: true,
+  }));
+  const ownerIds = new Set<string>();
+  const ownerGrantedAt = new Map<string, number>();
+  const boardGrants = new Map<string, Map<string, number>>();
+  const auditLogs: FixtureAuditLog[] = [];
+  let auditSeq = 0;
+  let bootstrapToken: string | null = null;
+  let bootstrappedAt: number | undefined;
+  let installationSettings = {
+    accountWriteLimitMax: 20,
+    accountWriteLimitWindowMs: 60_000,
+    boardWriteLimitMax: 100,
+    boardWriteLimitWindowMs: 60_000,
+  };
   const authMethods = options.authMethods ?? {
     providers: ["github", "google"] as const,
     emailCode: true,
@@ -373,6 +446,35 @@ export async function startCommunityFixture(
     return { session, user };
   }
 
+  function findUserByHandle(handle: string): FixtureUser | undefined {
+    for (const user of usersById.values()) {
+      if (user.handle === handle) return user;
+    }
+    return undefined;
+  }
+
+  function maintainerBoardIdsFor(user: FixtureUser): string[] {
+    if (user.suspended) return [];
+    const result: string[] = [];
+    for (const [boardId, grants] of boardGrants.entries()) {
+      if (grants.has(user.id)) result.push(boardId);
+    }
+    return result;
+  }
+
+  function isUserOwner(user: FixtureUser): boolean {
+    return !user.suspended && ownerIds.has(user.id);
+  }
+
+  function recordAudit(entry: Omit<FixtureAuditLog, "id" | "createdAt">) {
+    auditSeq += 1;
+    auditLogs.unshift({
+      id: `audit_${auditSeq}`,
+      ...entry,
+      createdAt: Date.now(),
+    });
+  }
+
   function evaluateQuery(udfPath: string, args: unknown[], wsSession: SessionState) {
     if (udfPath === "portal:status") {
       const first = args[0];
@@ -388,13 +490,23 @@ export async function startCommunityFixture(
           errorMessage: "Arguments failed validation for portal:status",
         };
       }
+      const publishedBoards = boards
+        .filter((board) => board.published && !board.archived)
+        .map(({ slug, name, summary, brandMarkUrl, accentColor }) => ({
+          slug,
+          name,
+          summary,
+          ...(brandMarkUrl ? { brandMarkUrl } : {}),
+          ...(accentColor ? { accentColor } : {}),
+        }));
+      const publishedSlugs = new Set(publishedBoards.map((board) => board.slug));
       return {
         ok: true as const,
         value: {
           state: "ready",
           configured: true,
-          boards,
-          items: [...exampleFeedbackItems],
+          boards: publishedBoards,
+          items: exampleFeedbackItems.filter((item) => publishedSlugs.has(item.projectSlug)),
         },
       };
     }
@@ -417,6 +529,7 @@ export async function startCommunityFixture(
           value: { authenticated: false, participant: null },
         };
       }
+      const hasOwner = ownerIds.size > 0 || bootstrappedAt !== undefined;
       return {
         ok: true as const,
         value: {
@@ -431,6 +544,137 @@ export async function startCommunityFixture(
             providerId,
             linkedAt,
           })),
+          access: {
+            suspended: resolved.user.suspended,
+            isOwner: isUserOwner(resolved.user),
+            maintainerBoardIds: maintainerBoardIdsFor(resolved.user),
+            hasOwner,
+            canClaimBootstrap: !resolved.user.suspended && !hasOwner && bootstrapToken !== null,
+          },
+        },
+      };
+    }
+
+    if (udfPath === "access:managementOverview") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Sign in to manage boards and access.",
+          errorData: { code: "unauthenticated", message: "Sign in to manage boards and access." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "This account is suspended.",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      const isOwner = isUserOwner(resolved.user);
+      const maintainerIds = new Set(maintainerBoardIdsFor(resolved.user));
+      if (!isOwner && maintainerIds.size === 0) {
+        return {
+          ok: false as const,
+          errorMessage: "Management access is required.",
+          errorData: { code: "forbidden", message: "Management access is required." },
+        };
+      }
+      const arg = z
+        .object({
+          boardSlug: z.string().optional(),
+          auditAction: z.string().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      const boardSlug = arg.success ? arg.data.boardSlug : undefined;
+      const auditAction = arg.success ? arg.data.auditAction : undefined;
+      if (boardSlug) {
+        const target = boards.find((board) => board.slug === boardSlug);
+        if (!target) {
+          return {
+            ok: false as const,
+            errorMessage: "Board not found.",
+            errorData: { code: "not_found", message: "Board not found." },
+          };
+        }
+        if (!isOwner && !maintainerIds.has(target.id)) {
+          return {
+            ok: false as const,
+            errorMessage: "Forbidden",
+            errorData: { code: "forbidden", message: "Forbidden" },
+          };
+        }
+      }
+      const visibleBoards = boards
+        .filter(
+          (board) =>
+            (isOwner || maintainerIds.has(board.id)) && (!boardSlug || board.slug === boardSlug),
+        )
+        .map((board) => {
+          const grants = boardGrants.get(board.id) ?? new Map<string, number>();
+          const maintainers = [...grants.entries()].map(([userId, grantedAt]) => {
+            const member = usersById.get(userId);
+            return {
+              handle: member?.handle ?? "unknown",
+              displayName: member?.displayName ?? "Community member",
+              suspended: member?.suspended ?? false,
+              grantedAt,
+            };
+          });
+          return {
+            id: board.id,
+            slug: board.slug,
+            name: board.name,
+            summary: board.summary,
+            published: board.published,
+            archived: board.archived,
+            submissionsEnabled: board.submissionsEnabled,
+            discussionsEnabled: board.discussionsEnabled,
+            votingEnabled: board.votingEnabled,
+            maintainers,
+          };
+        });
+      const owners = isOwner
+        ? [...ownerIds].map((userId) => {
+            const member = usersById.get(userId);
+            return {
+              handle: member?.handle ?? "unknown",
+              displayName: member?.displayName ?? "Community member",
+              suspended: member?.suspended ?? false,
+              grantedAt: ownerGrantedAt.get(userId) ?? Date.now(),
+            };
+          })
+        : [];
+      const participants = isOwner
+        ? [...usersById.values()].map((member) => ({
+            handle: member.handle,
+            displayName: member.displayName,
+            suspended: member.suspended,
+            ...(member.suspendedReason ? { suspendedReason: member.suspendedReason } : {}),
+            isOwner: ownerIds.has(member.id),
+            maintainerBoardIds: maintainerBoardIdsFor(member),
+          }))
+        : [];
+      const filteredAudit = auditLogs.filter((entry) => {
+        if (!isOwner && (!entry.boardId || !maintainerIds.has(entry.boardId))) return false;
+        if (boardSlug && entry.boardSlug !== boardSlug) return false;
+        if (auditAction && entry.action !== auditAction) return false;
+        return true;
+      });
+      return {
+        ok: true as const,
+        value: {
+          viewerRole: isOwner ? "owner" : "maintainer",
+          boards: visibleBoards,
+          owners,
+          participants,
+          installationSettings: isOwner
+            ? {
+                ...installationSettings,
+                ...(bootstrappedAt !== undefined ? { bootstrappedAt } : {}),
+              }
+            : null,
+          auditLogs: filteredAudit,
         },
       };
     }
@@ -446,7 +690,13 @@ export async function startCommunityFixture(
       const result = evaluateQuery(query.udfPath, query.args, session);
       return result.ok
         ? { type: "QueryUpdated", queryId, value: result.value, logLines: [] }
-        : { type: "QueryFailed", queryId, errorMessage: result.errorMessage, logLines: [] };
+        : {
+            type: "QueryFailed",
+            queryId,
+            errorMessage: result.errorMessage,
+            ...("errorData" in result && result.errorData ? { errorData: result.errorData } : {}),
+            logLines: [],
+          };
     });
     sendWsText(session.socket, {
       type: "Transition",
@@ -666,6 +916,7 @@ export async function startCommunityFixture(
           email,
           displayName,
           emailCodeEnabled: false,
+          suspended: false,
           linkedProviders: [{ providerId: flow.provider, accountId, linkedAt: Date.now() }],
         };
         usersById.set(user.id, user);
@@ -781,6 +1032,7 @@ export async function startCommunityFixture(
           email: normalized,
           displayName: "Community member",
           emailCodeEnabled: true,
+          suspended: false,
           linkedProviders: [],
         };
         usersById.set(user.id, user);
@@ -940,6 +1192,297 @@ export async function startCommunityFixture(
             pushAllSessions();
             return;
           }
+
+          const finishMutation = (result: unknown) => {
+            const mutationTs = session.ts + 1;
+            sendWsText(socket, {
+              type: "MutationResponse",
+              requestId: message.requestId,
+              success: true,
+              result,
+              ts: u64Base64(mutationTs),
+              logLines: [],
+            });
+            pushAllSessions();
+          };
+
+          if (message.udfPath === "access:claimOwnerBootstrap") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z.object({ token: z.string() }).safeParse(message.args?.[0]);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in first.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(socket, message.requestId, "account_suspended", "Suspended.");
+              return;
+            }
+            if (ownerIds.size > 0 || bootstrappedAt !== undefined) {
+              mutationFailure(socket, message.requestId, "bootstrap_already_completed", "Done.");
+              return;
+            }
+            if (!bootstrapToken) {
+              mutationFailure(socket, message.requestId, "bootstrap_not_configured", "Not armed.");
+              return;
+            }
+            if (!arg.success || arg.data.token.trim() !== bootstrapToken) {
+              mutationFailure(socket, message.requestId, "invalid_bootstrap_token", "Invalid.");
+              return;
+            }
+            const now = Date.now();
+            ownerIds.add(resolved.user.id);
+            ownerGrantedAt.set(resolved.user.id, now);
+            bootstrappedAt = now;
+            bootstrapToken = null;
+            recordAudit({
+              action: "owner.bootstrap",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              targetHandle: resolved.user.handle,
+              summary: `Bootstrapped installation owner ${resolved.user.displayName}`,
+            });
+            finishMutation({ role: "owner", bootstrappedAt: now });
+            return;
+          }
+
+          if (message.udfPath === "access:grantBoardMaintainer") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z
+              .object({ boardId: z.string(), participantHandle: z.string() })
+              .safeParse(message.args?.[0]);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            const board = arg.success ? boards.find((b) => b.id === arg.data.boardId) : undefined;
+            const target = arg.success ? findUserByHandle(arg.data.participantHandle) : undefined;
+            if (!board || !target) {
+              mutationFailure(socket, message.requestId, "not_found", "Not found.");
+              return;
+            }
+            const grants = boardGrants.get(board.id) ?? new Map<string, number>();
+            const now = Date.now();
+            grants.set(target.id, now);
+            boardGrants.set(board.id, grants);
+            recordAudit({
+              action: "board_grant.grant",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              targetHandle: target.handle,
+              boardId: board.id,
+              boardSlug: board.slug,
+              summary: `Granted maintainer access on ${board.name} to ${target.displayName}`,
+            });
+            finishMutation({
+              boardId: board.id,
+              participantHandle: target.handle,
+              role: "maintainer",
+              grantedAt: now,
+            });
+            return;
+          }
+
+          if (message.udfPath === "access:revokeBoardMaintainer") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z
+              .object({ boardId: z.string(), participantHandle: z.string() })
+              .safeParse(message.args?.[0]);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            const board = arg.success ? boards.find((b) => b.id === arg.data.boardId) : undefined;
+            const target = arg.success ? findUserByHandle(arg.data.participantHandle) : undefined;
+            if (!board || !target) {
+              mutationFailure(socket, message.requestId, "not_found", "Not found.");
+              return;
+            }
+            boardGrants.get(board.id)?.delete(target.id);
+            recordAudit({
+              action: "board_grant.revoke",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              targetHandle: target.handle,
+              boardId: board.id,
+              boardSlug: board.slug,
+              summary: `Revoked maintainer access on ${board.name} from ${target.displayName}`,
+            });
+            finishMutation({ boardId: board.id, participantHandle: target.handle, revoked: true });
+            return;
+          }
+
+          if (message.udfPath === "access:updateBoardPolicy") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z
+              .object({
+                boardId: z.string(),
+                published: z.boolean().optional(),
+                archived: z.boolean().optional(),
+                submissionsEnabled: z.boolean().optional(),
+                discussionsEnabled: z.boolean().optional(),
+                votingEnabled: z.boolean().optional(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!resolved || resolved.user.suspended) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid input.");
+              return;
+            }
+            const board = boards.find((b) => b.id === arg.data.boardId);
+            if (!board) {
+              mutationFailure(socket, message.requestId, "not_found", "Not found.");
+              return;
+            }
+            const canManage =
+              isUserOwner(resolved.user) || maintainerBoardIdsFor(resolved.user).includes(board.id);
+            if (!canManage || (arg.data.archived !== undefined && !isUserOwner(resolved.user))) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (arg.data.published !== undefined) board.published = arg.data.published;
+            if (arg.data.archived !== undefined) board.archived = arg.data.archived;
+            if (arg.data.submissionsEnabled !== undefined) {
+              board.submissionsEnabled = arg.data.submissionsEnabled;
+            }
+            if (arg.data.discussionsEnabled !== undefined) {
+              board.discussionsEnabled = arg.data.discussionsEnabled;
+            }
+            if (arg.data.votingEnabled !== undefined) board.votingEnabled = arg.data.votingEnabled;
+            recordAudit({
+              action: "board.update_policy",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              boardId: board.id,
+              boardSlug: board.slug,
+              summary: `Updated policy for board ${board.name}`,
+            });
+            finishMutation({
+              boardId: board.id,
+              slug: board.slug,
+              published: board.published,
+              archived: board.archived,
+              submissionsEnabled: board.submissionsEnabled,
+              discussionsEnabled: board.discussionsEnabled,
+              votingEnabled: board.votingEnabled,
+            });
+            return;
+          }
+
+          if (message.udfPath === "access:revokeOwner") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z.object({ participantHandle: z.string() }).safeParse(message.args?.[0]);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            const target = arg.success ? findUserByHandle(arg.data.participantHandle) : undefined;
+            if (!target || !ownerIds.has(target.id)) {
+              mutationFailure(socket, message.requestId, "not_found", "Not found.");
+              return;
+            }
+            const remainingActive = [...ownerIds].filter((id) => {
+              if (id === target.id) return false;
+              const u = usersById.get(id);
+              return Boolean(u && !u.suspended);
+            }).length;
+            if (remainingActive < 1) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "last_owner_required",
+                "At least one active owner must remain.",
+              );
+              return;
+            }
+            ownerIds.delete(target.id);
+            recordAudit({
+              action: "owner.revoke",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              targetHandle: target.handle,
+              summary: `Revoked installation owner role from ${target.displayName}`,
+            });
+            finishMutation({ participantHandle: target.handle, revoked: true });
+            return;
+          }
+
+          if (message.udfPath === "access:updateInstallationSettings") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z
+              .object({
+                accountWriteLimitMax: z.number(),
+                accountWriteLimitWindowMs: z.number(),
+                boardWriteLimitMax: z.number(),
+                boardWriteLimitWindowMs: z.number(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid settings.");
+              return;
+            }
+            installationSettings = { ...arg.data };
+            recordAudit({
+              action: "settings.update",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              summary: "Updated installation write rate limits",
+            });
+            finishMutation(installationSettings);
+            return;
+          }
+
+          if (message.udfPath === "access:setParticipantSuspension") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z
+              .object({ participantHandle: z.string(), suspended: z.boolean() })
+              .safeParse(message.args?.[0]);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid input.");
+              return;
+            }
+            const target = findUserByHandle(arg.data.participantHandle);
+            if (!target) {
+              mutationFailure(socket, message.requestId, "not_found", "Not found.");
+              return;
+            }
+            if (arg.data.suspended && ownerIds.has(target.id)) {
+              const remainingActive = [...ownerIds].filter((id) => {
+                if (id === target.id) return false;
+                const u = usersById.get(id);
+                return Boolean(u && !u.suspended);
+              }).length;
+              if (remainingActive < 1) {
+                mutationFailure(
+                  socket,
+                  message.requestId,
+                  "last_owner_required",
+                  "Cannot suspend last active owner.",
+                );
+                return;
+              }
+            }
+            target.suspended = arg.data.suspended;
+            recordAudit({
+              action: arg.data.suspended ? "participant.suspend" : "participant.unsuspend",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              targetHandle: target.handle,
+              summary: `${arg.data.suspended ? "Suspended" : "Restored"} account ${target.displayName}`,
+            });
+            finishMutation({ participantHandle: target.handle, suspended: target.suspended });
+            return;
+          }
           sendWsText(socket, {
             type: "MutationResponse",
             requestId: message.requestId,
@@ -984,6 +1527,9 @@ export async function startCommunityFixture(
                         type: "QueryFailed",
                         queryId: mod.queryId,
                         errorMessage: result.errorMessage,
+                        ...("errorData" in result && result.errorData
+                          ? { errorData: result.errorData }
+                          : {}),
                         logLines: [],
                       },
                 );
@@ -1079,6 +1625,45 @@ export async function startCommunityFixture(
     },
     getEmailCodes() {
       return emailCodes;
+    },
+    issueBootstrapToken() {
+      bootstrapToken = `boot_${randomBytes(16).toString("hex")}`;
+      recordAudit({
+        action: "bootstrap_token.issue",
+        summary: "Operator issued a one-use owner bootstrap token",
+      });
+      if (!outage && !held) pushAllSessions();
+      return bootstrapToken;
+    },
+    seedParticipant(input: { email: string; displayName: string }) {
+      userSeq += 1;
+      const user: FixtureUser = {
+        id: `user_${userSeq}`,
+        handle: `p_${userSeq.toString(16).padStart(8, "0")}`,
+        email: input.email.trim().toLowerCase(),
+        displayName: input.displayName,
+        emailCodeEnabled: true,
+        suspended: false,
+        linkedProviders: [],
+      };
+      usersById.set(user.id, user);
+      if (!outage && !held) pushAllSessions();
+      return { id: user.id, handle: user.handle };
+    },
+    revokeBoardMaintainerLive(boardSlug: string, handle: string) {
+      const board = boards.find((candidate) => candidate.slug === boardSlug);
+      const user = findUserByHandle(handle);
+      if (board && user) {
+        boardGrants.get(board.id)?.delete(user.id);
+        recordAudit({
+          action: "board_grant.revoke",
+          targetHandle: user.handle,
+          boardId: board.id,
+          boardSlug: board.slug,
+          summary: `Revoked maintainer access on ${board.name} from ${user.displayName}`,
+        });
+        if (!outage && !held) pushAllSessions();
+      }
     },
     async close() {
       for (const session of sessions) {

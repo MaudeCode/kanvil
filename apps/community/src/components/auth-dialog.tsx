@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { AlertCircle, Check, Link2, LogIn, LogOut, Mail, User } from "lucide-react";
+import { AlertCircle, Check, Link2, LogIn, LogOut, Mail, Shield, User } from "lucide-react";
 import { signInMethodLabels } from "@kanvil/contracts";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertDescription } from "@kanvil/ui/alert";
@@ -26,12 +26,21 @@ import {
   type CommunityAuthClient,
 } from "../lib/auth-client.ts";
 
+export interface ViewerAccess {
+  suspended: boolean;
+  isOwner: boolean;
+  maintainerBoardIds: readonly string[];
+  hasOwner: boolean;
+  canClaimBootstrap: boolean;
+}
+
 export interface AuthenticatedViewer {
   authenticated: true;
   participant: PublicParticipant;
   email: string;
   emailCodeEnabled: boolean;
   linkedProviders: readonly { providerId: CommunitySocialProviderId; linkedAt: number }[];
+  access?: ViewerAccess;
 }
 
 export type PortalViewer = { authenticated: false; participant: null } | AuthenticatedViewer;
@@ -67,6 +76,7 @@ export function AuthHeaderControls({
   viewer,
   onOpenSignIn,
   onOpenAccount,
+  onOpenManage,
   onSignOut,
   signingOut,
 }: {
@@ -74,10 +84,19 @@ export function AuthHeaderControls({
   viewer: PortalViewer | undefined;
   onOpenSignIn: () => void;
   onOpenAccount: () => void;
+  onOpenManage?: () => void;
   onSignOut: () => void;
   signingOut: boolean;
 }) {
   if (viewer?.authenticated) {
+    const access = viewer.access;
+    const showManage =
+      Boolean(onOpenManage) &&
+      Boolean(
+        access &&
+        !access.suspended &&
+        (access.isOwner || access.maintainerBoardIds.length > 0 || access.canClaimBootstrap),
+      );
     return (
       <DropdownMenu>
         <DropdownMenuTrigger
@@ -88,16 +107,25 @@ export function AuthHeaderControls({
           }
         />
         <DropdownMenuContent align="end" className="w-52">
-          <div className="px-2 py-1">
+          <div className="flex items-center justify-between gap-2 px-2 py-1">
             <p dir="auto" className="m-0 truncate text-xs leading-snug font-medium text-foreground">
               {viewer.participant.displayName}
             </p>
+            {access?.suspended && (
+              <Badge variant="destructive">{t("community.manage.suspendedBadge")}</Badge>
+            )}
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={onOpenAccount} className="gap-2">
             <User className="size-4 text-muted-foreground" aria-hidden="true" />
             <span>{t("community.auth.accountSettings")}</span>
           </DropdownMenuItem>
+          {showManage && onOpenManage && (
+            <DropdownMenuItem onClick={onOpenManage} className="gap-2">
+              <Shield className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span>{t("community.manage.menuItem")}</span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem disabled={signingOut} onClick={onSignOut} className="gap-2">
             <LogOut className="size-4 text-muted-foreground" aria-hidden="true" />
             <span>{t("community.auth.signOut")}</span>
