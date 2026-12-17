@@ -13,6 +13,7 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as exampleContent from "../exampleContent.js";
 import type * as portal from "../portal.js";
 
 /**
@@ -24,6 +25,7 @@ import type * as portal from "../portal.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  exampleContent: typeof exampleContent;
   portal: typeof portal;
 }>;
 export declare const api: FilterApi<

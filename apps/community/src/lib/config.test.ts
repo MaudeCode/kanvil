@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
-import { parseConvexUrl, readPublicRuntimeConfig, type MetaDocumentLike } from "./config.ts";
+import {
+  parseAccentColor,
+  parseBrandMarkUrl,
+  parseConvexUrl,
+  parsePortalName,
+  readPublicRuntimeConfig,
+  type MetaDocumentLike,
+} from "./config.ts";
 
 const packageManifestSchema = z.object({
   dependencies: z.record(z.string(), z.string()).optional(),
@@ -9,7 +16,7 @@ const packageManifestSchema = z.object({
 });
 
 describe("community public runtime config", () => {
-  it("resolves only public HTTP(S) Convex URLs with window > meta > env precedence", () => {
+  it("resolves public Convex URL and project branding with window > meta > env precedence", () => {
     expect(parseConvexUrl(" https://demo.convex.cloud/// ")).toBe("https://demo.convex.cloud");
     expect(parseConvexUrl("http://127.0.0.1:3210/")).toBe("http://127.0.0.1:3210");
     expect(parseConvexUrl("javascript:alert(1)")).toBeNull();
@@ -18,34 +25,75 @@ describe("community public runtime config", () => {
     expect(parseConvexUrl("")).toBeNull();
     expect(parseConvexUrl(undefined)).toBeNull();
 
+    expect(parsePortalName("  Xenon Browser  ")).toBe("Xenon Browser");
+    expect(parsePortalName("   ")).toBeNull();
+    expect(parseBrandMarkUrl("/brand/xenon.svg")).toBe("/brand/xenon.svg");
+    expect(parseBrandMarkUrl("https://cdn.example.test/mark.svg")).toBe(
+      "https://cdn.example.test/mark.svg",
+    );
+    expect(parseBrandMarkUrl("//evil.example/x.svg")).toBeNull();
+    expect(parseBrandMarkUrl("javascript:alert(1)")).toBeNull();
+    expect(parseAccentColor("#6366f1")).toBe("#6366f1");
+    expect(parseAccentColor(" #0af ")).toBe("#0af");
+    expect(parseAccentColor("red; background:url(javascript:alert(1))")).toBeNull();
+    expect(parseAccentColor("rgb(0,0,0)")).toBeNull();
+
+    const metaValues: Record<string, string> = {
+      "kanvil-community-convex-url": "https://meta.convex.cloud/",
+      "community-portal-name": "Meta Portal",
+      "community-brand-mark-url": "/meta-mark.svg",
+    };
     const metaDoc: MetaDocumentLike = {
-      querySelector: (selector) =>
-        selector === 'meta[name="kanvil-community-convex-url"]'
-          ? { getAttribute: () => "https://meta.convex.cloud/" }
-          : null,
+      querySelector: (selector) => {
+        const match = /^meta\[name="([^"]+)"\]$/.exec(selector);
+        const value = match?.[1] ? metaValues[match[1]] : undefined;
+        return value ? { getAttribute: () => value } : null;
+      },
     };
 
     expect(
       readPublicRuntimeConfig(
-        { VITE_CONVEX_URL: "https://env.convex.cloud" },
-        { kanvilCommunityConfig: { convexUrl: "https://window.convex.cloud/" } },
+        { VITE_CONVEX_URL: "https://env.convex.cloud", VITE_PORTAL_NAME: "Env Portal" },
+        {
+          kanvilCommunityConfig: {
+            convexUrl: "https://window.convex.cloud/",
+            portalName: "Xenon",
+            brandMarkUrl: "https://xenon.example.test/logo.svg",
+          },
+        },
         metaDoc,
       ),
-    ).toEqual({ convexUrl: "https://window.convex.cloud" });
+    ).toEqual({
+      convexUrl: "https://window.convex.cloud",
+      portalName: "Xenon",
+      brandMarkUrl: "https://xenon.example.test/logo.svg",
+    });
 
     expect(
       readPublicRuntimeConfig({ VITE_CONVEX_URL: "https://env.convex.cloud" }, undefined, metaDoc),
-    ).toEqual({ convexUrl: "https://meta.convex.cloud" });
+    ).toEqual({
+      convexUrl: "https://meta.convex.cloud",
+      portalName: "Meta Portal",
+      brandMarkUrl: "/meta-mark.svg",
+    });
 
     expect(
       readPublicRuntimeConfig(
-        { VITE_CONVEX_URL: "https://env.convex.cloud/" },
+        { VITE_CONVEX_URL: "https://env.convex.cloud/", VITE_PORTAL_NAME: "Xenon" },
         undefined,
         undefined,
       ),
-    ).toEqual({ convexUrl: "https://env.convex.cloud" });
+    ).toEqual({
+      convexUrl: "https://env.convex.cloud",
+      portalName: "Xenon",
+      brandMarkUrl: null,
+    });
 
-    expect(readPublicRuntimeConfig({}, undefined, undefined)).toEqual({ convexUrl: null });
+    expect(readPublicRuntimeConfig({}, undefined, undefined)).toEqual({
+      convexUrl: null,
+      portalName: null,
+      brandMarkUrl: null,
+    });
   });
 
   it("keeps apps/community free of private Kanvil packages and database dependencies", () => {

@@ -5,98 +5,30 @@ import {
   useConvexConnectionState,
   useQuery,
 } from "convex/react";
-import { AlertCircle, Languages, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
-import {
-  localeDetails,
-  locales,
-  t,
-  type Locale,
-  type LocalePreference,
-} from "@kanvil/contracts/i18n";
-import { brandMark, type ThemeMode } from "@kanvil/contracts/theme";
+import { AlertCircle, ArrowLeft, Inbox, RefreshCw } from "lucide-react";
+import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@kanvil/ui/alert";
-import { Badge } from "@kanvil/ui/badge";
-import { Brand } from "@kanvil/ui/brand";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@kanvil/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
-import { Separator } from "@kanvil/ui/separator";
 import { Skeleton } from "@kanvil/ui/skeleton";
 import { Spinner } from "@kanvil/ui/spinner";
-import { modeNames, ThemeProvider, useTheme } from "@kanvil/ui/theme-provider";
+import { ThemeProvider } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
+import { BoardDirectoryView } from "./components/board-directory.tsx";
+import { ChangelogView } from "./components/changelog-view.tsx";
+import { FeedbackDetailPage } from "./components/feedback-detail-page.tsx";
+import { FeedbackListView } from "./components/feedback-list.tsx";
+import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
+import { RoadmapView } from "./components/roadmap-view.tsx";
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
-import { setLocalePreference, useLocalePreference } from "./lib/locale.tsx";
-
-const themeModes: readonly ThemeMode[] = ["system", "light", "dark"];
-const isLocaleValue = (value: string): value is Locale =>
-  locales.some((candidate) => candidate === value);
-
-function AppearanceMenu() {
-  const { mode, resolved, setMode } = useTheme();
-  const Icon = mode === "system" ? Monitor : resolved === "dark" ? Moon : Sun;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={<IconButton label={t("community.shell.appearance")} />}>
-        <Icon />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-40">
-        <DropdownMenuRadioGroup
-          value={mode}
-          onValueChange={(value) => {
-            if (value === "system" || value === "light" || value === "dark") setMode(value);
-          }}
-        >
-          {themeModes.map((option) => (
-            <DropdownMenuRadioItem key={option} value={option} closeOnClick>
-              {modeNames[option]}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function LanguageMenu() {
-  const { preference } = useLocalePreference();
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={<IconButton label={t("common.language.label")} />}>
-        <Languages />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-h-72 w-48">
-        <DropdownMenuRadioGroup
-          value={preference}
-          onValueChange={(value) => {
-            const next: LocalePreference =
-              value === "system" ? "system" : isLocaleValue(value) ? value : "system";
-            void setLocalePreference(next);
-          }}
-        >
-          <DropdownMenuRadioItem value="system" closeOnClick>
-            {t("common.language.system")}
-          </DropdownMenuRadioItem>
-          <DropdownMenuSeparator />
-          {locales.map((locale) => (
-            <DropdownMenuRadioItem key={locale} value={locale} closeOnClick>
-              {localeDetails[locale].name}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+import {
+  parsePortalLocation,
+  serializePortalLocation,
+  type PortalRouteState,
+} from "./lib/filters.ts";
+import { isPlainLeftClick } from "./lib/navigation.ts";
 
 function LoadingState() {
   return (
@@ -111,9 +43,9 @@ function LoadingState() {
         <span>{t("community.state.loading")}</span>
       </div>
       <div className="flex flex-col gap-3" aria-hidden="true">
-        <Skeleton className="h-6 w-48 max-w-full" />
-        <Skeleton className="h-4 w-72 max-w-full" />
-        <Skeleton className="h-4 w-56 max-w-full" />
+        <Skeleton className="h-7 w-44 max-w-full" />
+        <Skeleton className="h-4 w-80 max-w-full" />
+        <Skeleton className="h-4 w-64 max-w-full" />
       </div>
     </section>
   );
@@ -148,8 +80,36 @@ function UnavailableState({
   );
 }
 
+function BoardNotFound({ onNavigate }: { onNavigate: (path: string) => void }) {
+  return (
+    <section className="flex flex-1 flex-col animate-in fade-in-0">
+      <a
+        href="/"
+        onClick={(event) => {
+          if (isPlainLeftClick(event)) {
+            event.preventDefault();
+            onNavigate("/");
+          }
+        }}
+        className="mb-6 inline-flex w-fit items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ArrowLeft className="size-3.5" aria-hidden="true" />
+        <span>{t("community.directory.backToDirectory")}</span>
+      </a>
+      <Empty className="border-t border-border/60 py-16">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <Inbox />
+          </EmptyMedia>
+          <EmptyTitle>{t("community.directory.notFound")}</EmptyTitle>
+        </EmptyHeader>
+      </Empty>
+    </section>
+  );
+}
+
 class PortalErrorBoundary extends Component<
-  { children: ReactNode; onRetry: () => void },
+  { children: ReactNode; branding: PortalBranding; onRetry: () => void },
   { hasError: boolean }
 > {
   override state = { hasError: false };
@@ -164,67 +124,188 @@ class PortalErrorBoundary extends Component<
 
   override render() {
     if (this.state.hasError) {
-      return <UnavailableState reason="connection" onRetry={this.props.onRetry} />;
+      return (
+        <PortalShell branding={this.props.branding}>
+          <UnavailableState reason="connection" onRetry={this.props.onRetry} />
+        </PortalShell>
+      );
     }
     return this.props.children;
   }
 }
 
-function PortalStatusView({ onRetry }: { onRetry: () => void }) {
-  const status = useQuery(api.portal.status, {});
-  const connection = useConvexConnectionState();
-  const title = status?.installationName ?? t("community.shell.title");
+function usePortalNavigation() {
+  const [route, setRoute] = useState<PortalRouteState>(() =>
+    parsePortalLocation(window.location.pathname, window.location.search),
+  );
 
   useEffect(() => {
-    document.title = status?.installationName
-      ? t("community.shell.documentTitle", { name: status.installationName })
-      : t("community.shell.title");
-  }, [status?.installationName]);
+    const onPopState = () => {
+      setRoute(parsePortalLocation(window.location.pathname, window.location.search));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const navigate = (href: string) => {
+    const url = new URL(href, window.location.origin);
+    const next = parsePortalLocation(url.pathname, url.search);
+    setRoute(next);
+    window.history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    window.scrollTo({ top: 0 });
+  };
+
+  const replaceRoute = (next: PortalRouteState) => {
+    setRoute(next);
+    window.history.replaceState(null, "", serializePortalLocation(next));
+  };
+
+  return { route, navigate, replaceRoute };
+}
+
+function PortalStatusView({
+  hubBranding,
+  onRetry,
+}: {
+  hubBranding: PortalBranding;
+  onRetry: () => void;
+}) {
+  const status = useQuery(api.portal.status, {});
+  const connection = useConvexConnectionState();
+  const { route, navigate, replaceRoute } = usePortalNavigation();
+  const [votedKeys, setVotedKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   if (
     !connection.isWebSocketConnected &&
     (connection.connectionRetries > 0 || connection.hasEverConnected)
   ) {
-    return <UnavailableState reason="connection" onRetry={onRetry} />;
+    return (
+      <PortalShell branding={hubBranding} onNavigate={navigate}>
+        <UnavailableState reason="connection" onRetry={onRetry} />
+      </PortalShell>
+    );
   }
 
   if (status === undefined) {
-    return <LoadingState />;
+    return (
+      <PortalShell branding={hubBranding} onNavigate={navigate}>
+        <LoadingState />
+      </PortalShell>
+    );
+  }
+
+  const toggleVote = (itemKey: string) => {
+    setVotedKeys((current) => {
+      const next = new Set(current);
+      if (next.has(itemKey)) next.delete(itemKey);
+      else next.add(itemKey);
+      return next;
+    });
+  };
+
+  if (route.kind === "directory") {
+    return (
+      <PortalShell branding={hubBranding} onNavigate={navigate}>
+        <BoardDirectoryView
+          boards={status.boards}
+          items={status.items}
+          query={route.q}
+          onChangeQuery={(q) => replaceRoute({ kind: "directory", q })}
+          onNavigate={navigate}
+        />
+      </PortalShell>
+    );
+  }
+
+  const activeBoard = status.boards.find((candidate) => candidate.slug === route.boardSlug) ?? null;
+
+  if (!activeBoard) {
+    return (
+      <PortalShell branding={hubBranding} onNavigate={navigate}>
+        <BoardNotFound onNavigate={navigate} />
+      </PortalShell>
+    );
+  }
+
+  const boardBranding: PortalBranding = {
+    name: activeBoard.name,
+    brandMarkUrl: activeBoard.brandMarkUrl ?? null,
+    accentColor: activeBoard.accentColor ?? null,
+  };
+  const boardItems = status.items.filter((item) => item.projectSlug === activeBoard.slug);
+
+  if (route.kind === "item") {
+    const activeItem = boardItems.find((candidate) => candidate.slug === route.itemSlug) ?? null;
+    const itemKey = activeItem ? `${activeItem.projectSlug}/${activeItem.slug}` : "";
+    return (
+      <PortalShell
+        branding={boardBranding}
+        pageTitle={activeItem?.title}
+        activeBoard={activeBoard}
+        boards={status.boards}
+        activeView={null}
+        onNavigate={navigate}
+      >
+        <FeedbackDetailPage
+          board={activeBoard}
+          item={activeItem}
+          voted={activeItem ? votedKeys.has(itemKey) : false}
+          onToggleVote={toggleVote}
+          onNavigate={navigate}
+        />
+      </PortalShell>
+    );
   }
 
   return (
-    <section className="flex flex-1 flex-col animate-in fade-in-0">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="min-w-0">{title}</h1>
-        <Badge variant="outline" className="gap-1.5">
-          <span className="size-1.5 rounded-full bg-[var(--success)]" aria-hidden="true" />
-          {t("community.state.ready")}
-        </Badge>
-      </div>
-      <Separator className="my-6" />
-      <Empty className="py-16">
-        <EmptyHeader>
-          <EmptyMedia>
-            <svg
-              className="h-9 w-16 text-muted-foreground/30"
-              viewBox={brandMark.viewBox}
-              aria-hidden="true"
-            >
-              <path d={brandMark.path} fill="none" stroke="currentColor" strokeWidth={5} />
-            </svg>
-          </EmptyMedia>
-          <EmptyTitle>{t("community.ready.noBoards")}</EmptyTitle>
-        </EmptyHeader>
-      </Empty>
-    </section>
+    <PortalShell
+      branding={boardBranding}
+      activeBoard={activeBoard}
+      boards={status.boards}
+      activeView={route.view}
+      onNavigate={navigate}
+    >
+      {route.view === "feedback" && (
+        <FeedbackListView
+          boardSlug={activeBoard.slug}
+          items={boardItems}
+          filter={route}
+          votedSlugs={votedKeys}
+          onChangeFilter={(filter) =>
+            replaceRoute({
+              kind: "board",
+              boardSlug: activeBoard.slug,
+              view: "feedback",
+              ...filter,
+            })
+          }
+          onToggleVote={toggleVote}
+          onNavigate={navigate}
+        />
+      )}
+      {route.view === "roadmap" && (
+        <RoadmapView
+          boardSlug={activeBoard.slug}
+          items={boardItems}
+          votedSlugs={votedKeys}
+          onToggleVote={toggleVote}
+          onNavigate={navigate}
+        />
+      )}
+      {route.view === "changelog" && (
+        <ChangelogView boardSlug={activeBoard.slug} items={boardItems} onNavigate={navigate} />
+      )}
+    </PortalShell>
   );
 }
 
 function ConnectedPortalSession({
   convexUrl,
+  hubBranding,
   onRetry,
 }: {
   convexUrl: string;
+  hubBranding: PortalBranding;
   onRetry: () => void;
 }) {
   const managed = useMemo(
@@ -235,61 +316,50 @@ function ConnectedPortalSession({
   useEffect(() => managed.attach(), [managed]);
 
   return (
-    <PortalErrorBoundary onRetry={onRetry}>
+    <PortalErrorBoundary branding={hubBranding} onRetry={onRetry}>
       <ConvexProvider client={managed.client}>
-        <PortalStatusView onRetry={onRetry} />
+        <PortalStatusView hubBranding={hubBranding} onRetry={onRetry} />
       </ConvexProvider>
     </PortalErrorBoundary>
   );
 }
 
-function ConnectedPortal({ convexUrl }: { convexUrl: string }) {
+function ConnectedPortal({
+  convexUrl,
+  hubBranding,
+}: {
+  convexUrl: string;
+  hubBranding: PortalBranding;
+}) {
   const [attempt, setAttempt] = useState(0);
   const retry = () => setAttempt((count) => count + 1);
-  return <ConnectedPortalSession key={attempt} convexUrl={convexUrl} onRetry={retry} />;
+  return (
+    <ConnectedPortalSession
+      key={attempt}
+      convexUrl={convexUrl}
+      hubBranding={hubBranding}
+      onRetry={retry}
+    />
+  );
 }
 
 export function App({ config = readPublicRuntimeConfig() }: { config?: PublicRuntimeConfig }) {
-  useEffect(() => {
-    document.title = t("community.shell.title");
-  }, []);
+  const hubBranding: PortalBranding = {
+    name: config.portalName ?? t("community.shell.title"),
+    brandMarkUrl: config.brandMarkUrl,
+    accentColor: null,
+  };
 
   return (
     <ThemeProvider storagePrefix="kanvil-community">
       <TooltipProvider>
-        <div className="flex min-h-svh flex-col bg-background text-foreground">
-          <a
-            href="#main"
-            className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-float"
-          >
-            {t("shell.app.skipToContent")}
-          </a>
-          <header className="border-b">
-            <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-              <span className="flex min-w-0 items-center gap-2">
-                <Brand badge={t("community.shell.brand")} />
-              </span>
-              <nav
-                aria-label={t("community.shell.navigation")}
-                className="flex shrink-0 items-center gap-1"
-              >
-                <AppearanceMenu />
-                <LanguageMenu />
-              </nav>
-            </div>
-          </header>
-          <main
-            id="main"
-            tabIndex={-1}
-            className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 py-6 outline-none sm:px-6"
-          >
-            {config.convexUrl ? (
-              <ConnectedPortal convexUrl={config.convexUrl} />
-            ) : (
-              <UnavailableState reason="unconfigured" />
-            )}
-          </main>
-        </div>
+        {config.convexUrl ? (
+          <ConnectedPortal convexUrl={config.convexUrl} hubBranding={hubBranding} />
+        ) : (
+          <PortalShell branding={hubBranding}>
+            <UnavailableState reason="unconfigured" />
+          </PortalShell>
+        )}
       </TooltipProvider>
     </ThemeProvider>
   );

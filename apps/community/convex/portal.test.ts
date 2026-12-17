@@ -1,43 +1,98 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vite-plus/test";
 import { api } from "./_generated/api";
+import { exampleBoards, exampleFeedbackItems } from "./exampleContent";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 
 describe("community portal query", () => {
-  it("reports ready with no sample users or seeded board on an empty database", async () => {
+  it("returns populated example boards and items when the database is empty", async () => {
     const t = convexTest(schema, modules);
     const result = await t.query(api.portal.status, {});
     expect(result).toEqual({
       state: "ready",
-      installationName: null,
       configured: false,
+      boards: exampleBoards,
+      items: exampleFeedbackItems,
     });
   });
 
-  it("isolates test-owned portal data per Convex test instance", async () => {
-    const first = convexTest(schema, modules);
-    const second = convexTest(schema, modules);
-    await first.run(async (ctx) => {
-      await ctx.db.insert("portal", { name: "Synthetic test portal" });
-    });
-
-    expect(await first.query(api.portal.status, {})).toEqual({
-      state: "ready",
-      installationName: "Synthetic test portal",
-      configured: true,
-    });
-    expect(await second.query(api.portal.status, {})).toEqual({
-      state: "ready",
-      installationName: null,
-      configured: false,
-    });
-  });
-
-  it("validates arguments and rejects unexpected fields", async () => {
+  it("returns stored boards and items with per-project branding", async () => {
     const t = convexTest(schema, modules);
-    // @ts-expect-error portal.status accepts an empty argument object only.
-    await expect(t.query(api.portal.status, { extra: "nope" })).rejects.toThrow(/extra/i);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("boards", {
+        slug: "xenon",
+        name: "Xenon Browser",
+        summary: "Public feedback for Xenon.",
+        brandMarkUrl: "https://xenon.example.test/mark.svg",
+        accentColor: "#4f46e5",
+      });
+      await ctx.db.insert("feedbackItems", {
+        projectSlug: "xenon",
+        slug: "custom-item",
+        title: "Pin favorite workspaces",
+        summary: "Keep top workspaces pinned across restarts.",
+        status: "planned",
+        category: "Workspaces",
+        votes: 12,
+        commentCount: 1,
+        authorName: "Synthetic Tester",
+        createdAt: 1_765_000_000_000,
+        comments: [
+          {
+            id: "c-1",
+            authorName: "Maintainer",
+            authorRole: "team",
+            body: "Tracking for the next milestone.",
+            createdAt: 1_765_003_600_000,
+          },
+        ],
+      });
+    });
+
+    const result = await t.query(api.portal.status, {});
+    expect(result).toEqual({
+      state: "ready",
+      configured: true,
+      boards: [
+        {
+          slug: "xenon",
+          name: "Xenon Browser",
+          summary: "Public feedback for Xenon.",
+          brandMarkUrl: "https://xenon.example.test/mark.svg",
+          accentColor: "#4f46e5",
+        },
+      ],
+      items: [
+        {
+          projectSlug: "xenon",
+          slug: "custom-item",
+          title: "Pin favorite workspaces",
+          summary: "Keep top workspaces pinned across restarts.",
+          status: "planned",
+          category: "Workspaces",
+          votes: 12,
+          commentCount: 1,
+          authorName: "Synthetic Tester",
+          createdAt: 1_765_000_000_000,
+          comments: [
+            {
+              id: "c-1",
+              authorName: "Maintainer",
+              authorRole: "team",
+              body: "Tracking for the next milestone.",
+              createdAt: 1_765_003_600_000,
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("rejects unexpected query arguments", async () => {
+    const t = convexTest(schema, modules);
+    // @ts-expect-error runtime validator rejects undeclared fields
+    await expect(t.query(api.portal.status, { unexpected: true })).rejects.toThrow();
   });
 });

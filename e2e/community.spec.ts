@@ -28,7 +28,7 @@ test.afterAll(() => {
   artifact?.cleanup();
 });
 
-test("renders loading, ready, outage unavailable, and recovery states from the isolated Convex backend", async ({
+test("renders multi-project directory, branded boards, individual discussion pages, URL filters, outage, and recovery", async ({
   page,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, { holdInitialQuery: true });
@@ -43,31 +43,97 @@ test("renders loading, ready, outage unavailable, and recovery states from the i
   try {
     // Initial query held in flight -> localized loading state.
     await page.goto(fixture.url);
-    await expect(page.getByRole("status")).toContainText("Connecting to Community…");
+    await expect(page.getByRole("status")).toContainText("Loading…");
 
-    // Release backend query -> ready state with no sample users or seeded production board.
+    // Release backend query -> multi-project directory, subtle footer credit, no Ready status badge.
     fixture.release();
     await expect(
-      page.getByRole("heading", { name: "Kanvil Community", level: 1, exact: true }),
+      page.getByRole("heading", { name: "Projects", level: 1, exact: true }),
     ).toBeVisible();
-    await expect(page.getByText("Ready", { exact: true })).toBeVisible();
-    await expect(page.getByText("No public boards yet", { exact: true })).toBeVisible();
+    await expect(page.getByRole("status")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Xenon/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Talaria/ })).toBeVisible();
+    await expect(page.getByRole("contentinfo")).toContainText("Powered by Kanvil");
     expect(privateRequests).toEqual([]);
 
-    // Reactive Convex update with synthetic test-owned data.
-    fixture.setPortalName("Synthetic Feedback Portal");
+    // Entering a project board applies its own branding without Kanvil in the header.
+    await page.getByRole("link", { name: /Xenon/ }).click();
+    await expect(page).toHaveURL(/\/xenon$/);
+    await expect(page.getByRole("banner")).toContainText("Xenon");
+    await expect(page.getByRole("banner")).not.toContainText("Kanvil");
+    await expect(page).toHaveTitle("Xenon");
     await expect(
-      page.getByRole("heading", { name: "Synthetic Feedback Portal", level: 1, exact: true }),
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
     ).toBeVisible();
-    await expect(page).toHaveTitle("Synthetic Feedback Portal — Kanvil Community");
+
+    // Live project rename updates the board header and document title.
+    fixture.setBoardName("xenon", "Xenon Browser");
+    await expect(page.getByRole("banner")).toContainText("Xenon Browser");
+    await expect(page).toHaveTitle("Xenon Browser");
+
+    // Clicking a feedback row navigates to its dedicated individual discussion page (not a sidebar sheet).
+    await page.getByRole("link", { name: /Sync vertical tab groups across devices/ }).click();
+    await expect(page).toHaveURL(/\/xenon\/p\/vertical-tab-groups-sync$/);
+    await expect(page).toHaveTitle("Sync vertical tab groups across devices · Xenon Browser");
+    await expect(
+      page.getByRole("heading", {
+        name: "Sync vertical tab groups across devices",
+        level: 1,
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { name: "Discussion", level: 2, exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Team", { exact: true })).toBeVisible();
+
+    // Browser back returns to the project feedback list.
+    await page.goBack();
+    await expect(page).toHaveURL(/\/xenon$/);
+    await expect(
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
+    ).toBeVisible();
+
+    // Switching board views navigates to shareable /roadmap and /changelog paths.
+    await page.getByRole("link", { name: "Roadmap", exact: true }).first().click();
+    await expect(page).toHaveURL(/\/xenon\/roadmap$/);
+    await expect(
+      page.getByRole("heading", { name: "Roadmap", level: 1, exact: true }),
+    ).toBeVisible();
+    await page.getByRole("link", { name: "Changelog", exact: true }).first().click();
+    await expect(page).toHaveURL(/\/xenon\/changelog$/);
+    await expect(
+      page.getByRole("heading", { name: "Changelog", level: 1, exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("v1.4.0", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Feedback", exact: true }).first().click();
+
+    // Filter popup updates URL and shows removable active-filter chips.
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: "Shipped", exact: true }).click();
+    await expect(page).toHaveURL(/\/xenon\?status=shipped/);
+    await expect(page.getByText("Reduce scroll latency on high-refresh displays")).toBeVisible();
+    await expect(page.getByText("Sync vertical tab groups across devices")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Remove Status filter", exact: true }).click();
+    await expect(page).not.toHaveURL(/status=shipped/);
+    await expect(page.getByText("Sync vertical tab groups across devices")).toBeVisible();
+
+    // Product switcher navigates cleanly to another hosted project board.
+    await page.getByRole("button", { name: "Switch project", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Talaria", exact: true }).click();
+    await expect(page).toHaveURL(/\/talaria$/);
+    await expect(page.getByRole("banner")).toContainText("Talaria");
+    await expect(page.getByText("Snap article and references across the fold hinge")).toBeVisible();
 
     // Controlled backend outage -> localized unavailable state with retry action.
     fixture.setOutage(true);
     const alert = page.getByRole("alert");
     await expect(alert).toBeVisible();
-    await expect(alert).toContainText("Community is unavailable");
+    await expect(alert).toContainText("This portal is unavailable");
     await expect(alert).toContainText(
-      "Could not reach the Community backend. Check your connection and retry.",
+      "Could not reach the backend. Check your connection and retry.",
     );
     const retry = alert.getByRole("button", { name: "Retry", exact: true });
     await expect(retry).toBeVisible();
@@ -77,13 +143,14 @@ test("renders loading, ready, outage unavailable, and recovery states from the i
     await retry.focus();
     await page.keyboard.press("Enter");
     await expect(
-      page.getByRole("heading", { name: "Synthetic Feedback Portal", level: 1, exact: true }),
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
     ).toBeVisible();
-    await expect(page.getByText("Ready", { exact: true })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.getByText("Snap article and references across the fold hinge")).toBeVisible();
 
     // Static build without public Convex runtime URL shows unconfigured unavailable state.
     await page.goto(fixture.unconfiguredUrl);
-    await expect(page.getByRole("alert")).toContainText("Community is unavailable");
+    await expect(page.getByRole("alert")).toContainText("This portal is unavailable");
     await expect(page.getByRole("alert")).toContainText(
       "Set a public Convex URL to connect this portal.",
     );
@@ -100,9 +167,13 @@ test("localizes controls, supports keyboard navigation, and fits light, dark, ph
   const fixture = await startCommunityFixture(artifact.distDir);
 
   try {
-    await page.goto(fixture.url);
+    await page.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
     await expect(
-      page.getByRole("heading", { name: "Kanvil Community", level: 1, exact: true }),
+      page.getByRole("heading", {
+        name: "Sync vertical tab groups across devices",
+        level: 1,
+        exact: true,
+      }),
     ).toBeVisible();
 
     // Skip link moves keyboard focus to main content.
@@ -119,17 +190,19 @@ test("localizes controls, supports keyboard navigation, and fits light, dark, ph
     await page.getByRole("menuitemradio", { name: "Dark", exact: true }).click();
     await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 
-    // Switch language to German and verify localized shell + reload persistence.
+    // Switch language to German and verify localized shell + reload persistence on deep link.
     await page.getByRole("button", { name: "Language", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Deutsch", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("lang", "de-DE");
-    await expect(page.getByText(de("community.state.ready"), { exact: true })).toBeVisible();
-    await expect(page.getByText(de("community.ready.noBoards"), { exact: true })).toBeVisible();
+    await expect(page.getByRole("contentinfo")).toContainText(de("community.shell.poweredBy"));
+    await expect(
+      page.getByRole("heading", { name: de("community.detail.discussion"), level: 2, exact: true }),
+    ).toBeVisible();
 
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("lang", "de-DE");
     await expect(page.locator("html")).toHaveClass(/\bdark\b/);
-    await expect(page.getByText(de("community.ready.noBoards"), { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner")).toContainText("Xenon");
 
     // Verify no horizontal overflow across light/dark, desktop, 390px, and foldable viewports.
     const viewports = [

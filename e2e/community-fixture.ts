@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { exampleBoards, exampleFeedbackItems } from "../apps/community/convex/exampleContent.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const wsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -176,7 +177,7 @@ export interface CommunityFixture {
   hold: () => void;
   release: () => void;
   setOutage: (down: boolean) => void;
-  setPortalName: (name: string | null) => void;
+  setBoardName: (slug: string, name: string) => void;
   close: () => Promise<void>;
 }
 
@@ -203,11 +204,11 @@ function closeServer(server: Server): Promise<void> {
 
 export async function startCommunityFixture(
   distDir: string,
-  options: { holdInitialQuery?: boolean; portalName?: string | null } = {},
+  options: { holdInitialQuery?: boolean } = {},
 ): Promise<CommunityFixture> {
   let held = options.holdInitialQuery ?? false;
   let outage = false;
-  let portalName: string | null = options.portalName ?? null;
+  let boards = exampleBoards.map((board) => ({ ...board }));
   const sessions = new Set<SessionState>();
 
   function evaluatePortalQuery(udfPath: string, args: unknown[]) {
@@ -234,8 +235,9 @@ export async function startCommunityFixture(
       ok: true as const,
       value: {
         state: "ready",
-        installationName: portalName,
-        configured: portalName !== null,
+        configured: true,
+        boards,
+        items: [...exampleFeedbackItems],
       },
     };
   }
@@ -440,8 +442,8 @@ export async function startCommunityFixture(
         sessions.clear();
       }
     },
-    setPortalName(name: string | null) {
-      portalName = name;
+    setBoardName(slug: string, name: string) {
+      boards = boards.map((board) => (board.slug === slug ? { ...board, name } : board));
       if (!outage && !held) pushAllSessions();
     },
     async close() {
