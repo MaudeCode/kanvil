@@ -21,7 +21,12 @@ import { Spinner } from "@kanvil/ui/spinner";
 import { ThemeProvider } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
-import type { FeedbackItem, PortalBoard } from "../convex/exampleContent.ts";
+import type {
+  BoardVotingMode,
+  FeedbackItem,
+  PortalBoard,
+  ViewerVote,
+} from "../convex/exampleContent.ts";
 import { COMMUNITY_QUERY_LIMITS } from "../convex/policy.ts";
 import {
   AccountDialog,
@@ -42,6 +47,7 @@ import {
   clearPrivateCommunityAuthCache,
   clearStoredCallbackAuthError,
   createCommunityAuthClient,
+  formatCommunityError,
   mapCommunityAuthError,
   readAndConsumeCallbackAuthError,
   readPendingSubmitBoard,
@@ -51,12 +57,14 @@ import {
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
 import {
+  applyLocalDemoVote,
   itemPath,
   managePath,
   parsePortalLocation,
   sanitizeBoardCategoryParam,
   sanitizeBoardSearchInput,
   serializePortalLocation,
+  sortFeedbackItems,
   type PortalRouteState,
 } from "./lib/filters.ts";
 import { isPlainLeftClick } from "./lib/navigation.ts";
@@ -214,6 +222,7 @@ interface BoardPaginationState {
   filterKey: string;
   extraItems: readonly FeedbackItem[];
   hasMore: boolean;
+  nextBeforeScore?: number;
   nextBeforeCreatedAt?: number;
   nextBeforeId?: string;
 }
@@ -242,8 +251,11 @@ function ItemRouteView({
   fallbackBoard,
   fallbackItem,
   hubBranding,
-  votedKeys,
-  onToggleVote,
+  viewer,
+  canSignIn,
+  demoVotes,
+  onDemoVote,
+  onOpenSignIn,
   onNavigate,
   authControls,
   inlineAuthBanner,
@@ -256,8 +268,11 @@ function ItemRouteView({
   fallbackBoard: PortalBoard | null;
   fallbackItem: FeedbackItem | null;
   hubBranding: PortalBranding;
-  votedKeys: ReadonlySet<string>;
-  onToggleVote: (itemKey: string) => void;
+  viewer: PortalViewer | undefined;
+  canSignIn: boolean;
+  demoVotes: ReadonlyMap<string, ViewerVote>;
+  onDemoVote: (itemKey: string, direction: ViewerVote) => void;
+  onOpenSignIn: () => void;
   onNavigate: (href: string) => void;
   authControls: ReactNode;
   inlineAuthBanner: ReactNode;
@@ -265,9 +280,12 @@ function ItemRouteView({
 }) {
   const boardPage = useQuery(
     api.portal.getBoard,
-    configured && !fallbackBoard ? { slug: boardSlug, limit: 1 } : "skip",
+    configured ? { slug: boardSlug, limit: 1 } : "skip",
   );
   const queriedItem = useQuery(api.portal.getItem, configured ? { boardSlug, itemSlug } : "skip");
+  const setVoteMutation = useMutation(api.portal.setVote);
+  const [busyVote, setBusyVote] = useState(false);
+  const [voteError, setVoteError] = useState<string | null>(null);
 
   if (configured && !fallbackBoard && boardPage === undefined) {
     return (
@@ -278,7 +296,11 @@ function ItemRouteView({
     );
   }
 
-  const activeBoard = fallbackBoard ?? boardPage?.board ?? null;
+  const activeBoard = configured
+    ? boardPage === null
+      ? null
+      : (boardPage?.board ?? fallbackBoard)
+    : fallbackBoard;
   if (!activeBoard) {
     return (
       <PortalShell branding={hubBranding} onNavigate={onNavigate} authControls={authControls}>
@@ -311,12 +333,52 @@ function ItemRouteView({
     );
   }
 
-  const activeItem = configured
+  const votingMode: BoardVotingMode = configured
+    ? (boardPage?.votingMode ?? activeBoard.votingMode ?? "positive")
+    : (activeBoard.votingMode ?? "positive");
+  const rawItem = configured
     ? queriedItem !== undefined
       ? queriedItem
       : fallbackItem
     : fallbackItem;
-  const itemKey = activeItem ? `${activeItem.projectSlug}/${activeItem.slug}` : "";
+  const activeItem =
+    rawItem && !configured
+      ? applyLocalDemoVote(
+          rawItem,
+          demoVotes.get(`${rawItem.projectSlug}/${rawItem.slug}`) ?? null,
+          votingMode,
+        )
+      : rawItem;
+
+  const handleVote = async (item: FeedbackItem, direction: ViewerVote) => {
+    if (!configured) {
+      onDemoVote(`${item.projectSlug}/${item.slug}`, direction);
+      return;
+    }
+    if (!viewer?.authenticated) {
+      if (canSignIn) {
+        onOpenSignIn();
+      } else {
+        setVoteError(t("community.manage.error.unauthenticated"));
+      }
+      return;
+    }
+    const targetBoardId = boardPage?.id ?? item.boardId;
+    if (!targetBoardId || busyVote) return;
+    setBusyVote(true);
+    setVoteError(null);
+    try {
+      await setVoteMutation({
+        boardId: targetBoardId,
+        itemId: item.id,
+        direction,
+      });
+    } catch (error) {
+      setVoteError(formatCommunityError(error));
+    } finally {
+      setBusyVote(false);
+    }
+  };
 
   return (
     <PortalShell
@@ -332,8 +394,11 @@ function ItemRouteView({
       <FeedbackDetailPage
         board={activeBoard}
         item={activeItem}
-        voted={activeItem ? votedKeys.has(itemKey) : false}
-        onToggleVote={onToggleVote}
+        votingMode={votingMode}
+        busyVote={busyVote}
+        voteError={voteError}
+        onDismissVoteError={() => setVoteError(null)}
+        onVote={(item, direction) => void handleVote(item, direction)}
         onNavigate={onNavigate}
       />
       {authDialogs}
@@ -354,8 +419,9 @@ function BoardRouteView({
   pendingSubmitBoard,
   onClearPendingSubmit,
   onRequireSignInForSubmit,
-  votedKeys,
-  onToggleVote,
+  onOpenSignIn,
+  demoVotes,
+  onDemoVote,
   onNavigate,
   onReplaceRoute,
   authControls,
@@ -374,8 +440,9 @@ function BoardRouteView({
   pendingSubmitBoard: string | null;
   onClearPendingSubmit: () => void;
   onRequireSignInForSubmit: (boardSlug: string) => void;
-  votedKeys: ReadonlySet<string>;
-  onToggleVote: (itemKey: string) => void;
+  onOpenSignIn: () => void;
+  demoVotes: ReadonlyMap<string, ViewerVote>;
+  onDemoVote: (itemKey: string, direction: ViewerVote) => void;
   onNavigate: (href: string) => void;
   onReplaceRoute: (next: PortalRouteState) => void;
   authControls: ReactNode;
@@ -383,7 +450,7 @@ function BoardRouteView({
   authDialogs: ReactNode;
 }) {
   const pageLimit =
-    route.view === "feedback" && route.sort === "recent"
+    route.view === "feedback"
       ? COMMUNITY_QUERY_LIMITS.defaultBoardItemsLimit
       : COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit;
   const safeQuery = sanitizeBoardSearchInput(route.q).trim();
@@ -397,14 +464,15 @@ function BoardRouteView({
         }
       : {
           slug: route.boardSlug,
+          sort: route.view === "feedback" ? route.sort : ("recent" as const),
           ...(safeQuery ? { q: safeQuery } : {}),
           ...(route.status ? { status: route.status } : {}),
           ...(route.itemKind ? { kind: route.itemKind } : {}),
           ...(safeCategory ? { category: safeCategory } : {}),
           limit: pageLimit,
         };
-  const filterKey = JSON.stringify(queryArgs);
   const boardPage = useQuery(api.portal.getBoard, configured ? queryArgs : "skip");
+  const setVoteMutation = useMutation(api.portal.setVote);
   const [lastKnownBoard, setLastKnownBoard] = useState<typeof boardPage>(undefined);
   if (boardPage !== undefined && boardPage !== lastKnownBoard) {
     setLastKnownBoard(boardPage);
@@ -412,6 +480,10 @@ function BoardRouteView({
   const [pagination, setPagination] = useState<BoardPaginationState | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
+  const [busyVoteItemId, setBusyVoteItemId] = useState<string | null>(null);
+  const [voteErrorState, setVoteErrorState] = useState<{ scope: string; message: string } | null>(
+    null,
+  );
 
   const effectivePage = boardPage !== undefined ? boardPage : lastKnownBoard;
   const activeBoardId = effectivePage?.id ?? null;
@@ -474,14 +546,38 @@ function BoardRouteView({
     accentColor: activeBoard.accentColor ?? null,
   };
 
+  const votingMode: BoardVotingMode = configured
+    ? (effectivePage?.votingMode ?? activeBoard.votingMode ?? "positive")
+    : (activeBoard.votingMode ?? "positive");
+  const viewerScopeKey = viewer?.authenticated ? viewer.participant.handle : "guest";
+  const filterKey = JSON.stringify({ queryArgs, votingMode, viewerScopeKey });
+  const voteError = voteErrorState?.scope === viewerScopeKey ? voteErrorState.message : null;
   const activePagination = pagination?.filterKey === filterKey ? pagination : null;
-  const primaryItems = configured && effectivePage ? effectivePage.items : fallbackItems;
-  const boardItems = mergeUniqueFeedbackItems(primaryItems, activePagination?.extraItems ?? []);
+  const primaryItems = configured
+    ? (effectivePage?.items ?? fallbackItems)
+    : fallbackItems.map((item) =>
+        applyLocalDemoVote(
+          item,
+          demoVotes.get(`${item.projectSlug}/${item.slug}`) ?? null,
+          votingMode,
+        ),
+      );
+  const mergedBoardItems = mergeUniqueFeedbackItems(
+    primaryItems,
+    activePagination?.extraItems ?? [],
+  );
+  const boardItems =
+    configured && activePagination !== null && route.view === "feedback" && route.sort !== "recent"
+      ? sortFeedbackItems(mergedBoardItems, route.sort)
+      : mergedBoardItems;
   const hasMore = configured
     ? activePagination
       ? activePagination.hasMore
       : (effectivePage?.hasMore ?? false)
     : false;
+  const nextBeforeScore = activePagination
+    ? activePagination.nextBeforeScore
+    : effectivePage?.nextBeforeScore;
   const nextBeforeCreatedAt = activePagination
     ? activePagination.nextBeforeCreatedAt
     : effectivePage?.nextBeforeCreatedAt;
@@ -511,6 +607,136 @@ function BoardRouteView({
     }
   };
 
+  const handleVote = async (item: FeedbackItem, direction: ViewerVote) => {
+    if (!configured) {
+      onDemoVote(`${item.projectSlug}/${item.slug}`, direction);
+      return;
+    }
+    if (!viewer?.authenticated) {
+      if (canSignIn) {
+        onOpenSignIn();
+      } else {
+        setVoteErrorState({
+          scope: viewerScopeKey,
+          message: t("community.manage.error.unauthenticated"),
+        });
+      }
+      return;
+    }
+    const targetBoardId = activeBoardId ?? item.boardId;
+    if (!targetBoardId || busyVoteItemId !== null) return;
+    const requestFilterKey = filterKey;
+    const loadedExtraCount = activePagination?.extraItems.length ?? 0;
+    setBusyVoteItemId(item.id);
+    setVoteErrorState(null);
+    try {
+      const result = await setVoteMutation({
+        boardId: targetBoardId,
+        itemId: item.id,
+        direction,
+      });
+      if (loadedExtraCount > 0 && route.view === "feedback" && route.sort !== "recent") {
+        // Reconcile loaded ranked pages and cursor against the server so rank changes stay ordered.
+        let reconciled = false;
+        try {
+          const targetTotal = pageLimit + loadedExtraCount;
+          const collected: FeedbackItem[] = [];
+          let cursorScore: number | undefined;
+          let cursorCreatedAt: number | undefined;
+          let cursorId: string | undefined;
+          let lastHasMore = false;
+          while (collected.length < targetTotal) {
+            const remaining = targetTotal - collected.length;
+            const chunkLimit = Math.min(COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit, remaining);
+            const refreshed = await convexClient.query(api.portal.getBoard, {
+              ...queryArgs,
+              limit: chunkLimit,
+              ...(cursorScore !== undefined ? { beforeScore: cursorScore } : {}),
+              ...(cursorCreatedAt !== undefined ? { beforeCreatedAt: cursorCreatedAt } : {}),
+              ...(cursorId !== undefined ? { beforeId: cursorId } : {}),
+            });
+            if (!refreshed) {
+              lastHasMore = false;
+              cursorScore = undefined;
+              cursorCreatedAt = undefined;
+              cursorId = undefined;
+              break;
+            }
+            collected.push(...refreshed.items);
+            lastHasMore = refreshed.hasMore;
+            cursorScore = refreshed.nextBeforeScore;
+            cursorCreatedAt = refreshed.nextBeforeCreatedAt;
+            cursorId = refreshed.nextBeforeId;
+            if (!refreshed.hasMore || refreshed.items.length === 0) break;
+          }
+          setPagination((current) => {
+            if (current && current.filterKey !== requestFilterKey) return current;
+            return {
+              filterKey: requestFilterKey,
+              extraItems: collected.slice(pageLimit),
+              hasMore: lastHasMore,
+              ...(cursorScore !== undefined ? { nextBeforeScore: cursorScore } : {}),
+              ...(cursorCreatedAt !== undefined ? { nextBeforeCreatedAt: cursorCreatedAt } : {}),
+              ...(cursorId !== undefined ? { nextBeforeId: cursorId } : {}),
+            };
+          });
+          reconciled = true;
+        } catch {
+          // Fall back to patching the voted item locally; mergedBoardItems still re-sorts it.
+        }
+        if (!reconciled) {
+          setPagination((current) => {
+            if (!current || current.filterKey !== requestFilterKey) return current;
+            if (!current.extraItems.some((candidate) => candidate.id === item.id)) return current;
+            return {
+              ...current,
+              extraItems: current.extraItems.map((candidate) =>
+                candidate.id === item.id
+                  ? {
+                      ...candidate,
+                      votes: result.netScore,
+                      upvotes: result.upvotes,
+                      downvotes: result.downvotes,
+                      affectedCount: result.affectedCount,
+                      netScore: result.netScore,
+                      trendingScore: result.trendingScore,
+                      viewerVote: result.viewerVote,
+                    }
+                  : candidate,
+              ),
+            };
+          });
+        }
+      } else {
+        setPagination((current) => {
+          if (!current || current.filterKey !== requestFilterKey) return current;
+          if (!current.extraItems.some((candidate) => candidate.id === item.id)) return current;
+          return {
+            ...current,
+            extraItems: current.extraItems.map((candidate) =>
+              candidate.id === item.id
+                ? {
+                    ...candidate,
+                    votes: result.netScore,
+                    upvotes: result.upvotes,
+                    downvotes: result.downvotes,
+                    affectedCount: result.affectedCount,
+                    netScore: result.netScore,
+                    trendingScore: result.trendingScore,
+                    viewerVote: result.viewerVote,
+                  }
+                : candidate,
+            ),
+          };
+        });
+      }
+    } catch (error) {
+      setVoteErrorState({ scope: viewerScopeKey, message: formatCommunityError(error) });
+    } finally {
+      setBusyVoteItemId(null);
+    }
+  };
+
   const handleLoadMore = async () => {
     if (!hasMore || loadingMore || nextBeforeCreatedAt === undefined) return;
     setLoadingMore(true);
@@ -518,6 +744,7 @@ function BoardRouteView({
     try {
       const nextPage = await convexClient.query(api.portal.getBoard, {
         ...queryArgs,
+        ...(nextBeforeScore !== undefined ? { beforeScore: nextBeforeScore } : {}),
         beforeCreatedAt: nextBeforeCreatedAt,
         ...(nextBeforeId !== undefined ? { beforeId: nextBeforeId } : {}),
       });
@@ -536,6 +763,9 @@ function BoardRouteView({
           nextPage.items,
         ),
         hasMore: nextPage.hasMore,
+        ...(nextPage.nextBeforeScore !== undefined
+          ? { nextBeforeScore: nextPage.nextBeforeScore }
+          : {}),
         ...(nextPage.nextBeforeCreatedAt !== undefined
           ? { nextBeforeCreatedAt: nextPage.nextBeforeCreatedAt }
           : {}),
@@ -572,11 +802,14 @@ function BoardRouteView({
           boardSlug={activeBoard.slug}
           configuredCategories={activeBoard.categories}
           items={boardItems}
+          votingMode={votingMode}
           serverFiltered={configured}
           submissionsClosed={submissionsClosed}
           onRequestSubmit={canOpenSubmit ? handleRequestSubmit : undefined}
           filter={route}
-          votedSlugs={votedKeys}
+          busyVoteItemId={busyVoteItemId}
+          voteError={voteError}
+          onDismissVoteError={() => setVoteErrorState(null)}
           onChangeFilter={(filter) =>
             onReplaceRoute({
               kind: "board",
@@ -585,7 +818,7 @@ function BoardRouteView({
               ...filter,
             })
           }
-          onToggleVote={onToggleVote}
+          onVote={(item, direction) => void handleVote(item, direction)}
           onNavigate={onNavigate}
         />
       )}
@@ -594,9 +827,12 @@ function BoardRouteView({
           boardSlug={activeBoard.slug}
           configuredCategories={activeBoard.categories}
           items={boardItems}
+          votingMode={votingMode}
           serverFiltered={configured}
           filter={route}
-          votedSlugs={votedKeys}
+          busyVoteItemId={busyVoteItemId}
+          voteError={voteError}
+          onDismissVoteError={() => setVoteErrorState(null)}
           onChangeFilter={(filter) =>
             onReplaceRoute({
               kind: "board",
@@ -605,7 +841,7 @@ function BoardRouteView({
               ...filter,
             })
           }
-          onToggleVote={onToggleVote}
+          onVote={(item, direction) => void handleVote(item, direction)}
           onNavigate={onNavigate}
         />
       )}
@@ -670,7 +906,7 @@ function PortalStatusView({
   const updateDisplayName = useMutation(api.participants.updateDisplayName);
   const connection = useConvexConnectionState();
   const { route, navigate, replaceRoute } = usePortalNavigation();
-  const [votedKeys, setVotedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [demoVotes, setDemoVotes] = useState<ReadonlyMap<string, ViewerVote>>(() => new Map());
   const [signInOpen, setSignInOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -702,7 +938,7 @@ function PortalStatusView({
       convexClient.clearAuth();
       clearPrivateCommunityAuthCache();
       setPendingSubmitBoard(null);
-      setVotedKeys(new Set());
+      setDemoVotes(new Map());
       setAccountOpen(false);
       setSigningOut(false);
     }
@@ -788,17 +1024,18 @@ function PortalStatusView({
     );
   }
 
-  const toggleVote = (itemKey: string) => {
-    setVotedKeys((current) => {
-      const next = new Set(current);
-      if (next.has(itemKey)) next.delete(itemKey);
-      else next.add(itemKey);
+  const setDemoVote = (itemKey: string, direction: ViewerVote) => {
+    setDemoVotes((current) => {
+      const next = new Map(current);
+      if (direction === null) next.delete(itemKey);
+      else next.set(itemKey, direction);
       return next;
     });
   };
 
+  const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
+
   if (route.kind === "manage") {
-    const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
     return (
       <PortalShell
         branding={hubBranding}
@@ -853,8 +1090,11 @@ function PortalStatusView({
         fallbackBoard={fallbackBoard}
         fallbackItem={fallbackItem}
         hubBranding={hubBranding}
-        votedKeys={votedKeys}
-        onToggleVote={toggleVote}
+        viewer={viewer}
+        canSignIn={canSignIn}
+        demoVotes={demoVotes}
+        onDemoVote={setDemoVote}
+        onOpenSignIn={() => setSignInOpen(true)}
         onNavigate={navigate}
         authControls={authControls}
         inlineAuthBanner={inlineAuthBanner}
@@ -862,8 +1102,6 @@ function PortalStatusView({
       />
     );
   }
-
-  const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
 
   return (
     <BoardRouteView
@@ -884,8 +1122,9 @@ function PortalStatusView({
         setPendingSubmitBoard(boardSlug);
         setSignInOpen(true);
       }}
-      votedKeys={votedKeys}
-      onToggleVote={toggleVote}
+      onOpenSignIn={() => setSignInOpen(true)}
+      demoVotes={demoVotes}
+      onDemoVote={setDemoVote}
       onNavigate={navigate}
       onReplaceRoute={replaceRoute}
       authControls={authControls}

@@ -62,6 +62,17 @@ describe("community multi-board routing and filters", () => {
       itemSlug: "vertical-tab-groups-sync",
     });
 
+    expect(parsePortalLocation("/xenon", "?sort=trending")).toEqual({
+      kind: "board",
+      boardSlug: "xenon",
+      view: "feedback",
+      sort: "trending",
+      q: "",
+      status: null,
+      itemKind: null,
+      category: null,
+    });
+
     expect(parsePortalLocation("/xenon", "?sort=invalid&status=bogus&kind=bogus&q=   ")).toEqual({
       kind: "board",
       boardSlug: "xenon",
@@ -148,6 +159,28 @@ describe("community multi-board routing and filters", () => {
       sort: "top",
     });
     expect(byTop[0]?.slug).toBe("hardware-accelerated-smooth-scroll");
+
+    const byTrending = filterFeedbackItems(xenonItems, {
+      q: "",
+      status: null,
+      itemKind: null,
+      category: null,
+      sort: "trending",
+    });
+    expect(byTrending[0]?.slug).toBe("vertical-tab-groups-sync");
+
+    expect(
+      serializePortalLocation({
+        kind: "board",
+        boardSlug: "xenon",
+        view: "feedback",
+        sort: "trending",
+        q: "",
+        status: null,
+        itemKind: null,
+        category: null,
+      }),
+    ).toBe("/xenon?sort=trending");
 
     const byRecent = filterFeedbackItems(xenonItems, {
       q: "",

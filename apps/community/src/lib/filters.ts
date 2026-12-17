@@ -1,9 +1,13 @@
 import {
   feedbackKinds,
+  feedbackSorts,
+  type BoardVotingMode,
   type FeedbackItem,
   type FeedbackKind,
+  type FeedbackSort,
   type FeedbackStatus,
   type PortalBoard,
+  type ViewerVote,
 } from "../../convex/exampleContent.ts";
 import {
   COMMUNITY_INPUT_LIMITS,
@@ -13,7 +17,7 @@ import {
   type CommunityAuditAction,
 } from "../../convex/policy.ts";
 
-export { feedbackKinds };
+export { feedbackKinds, feedbackSorts, type FeedbackSort };
 
 export const feedbackStatuses: readonly FeedbackStatus[] = [
   "under_review",
@@ -24,9 +28,6 @@ export const feedbackStatuses: readonly FeedbackStatus[] = [
 
 export const portalViews = ["feedback", "roadmap", "changelog"] as const;
 export type PortalView = (typeof portalViews)[number];
-
-export const feedbackSorts = ["recent", "top"] as const;
-export type FeedbackSort = (typeof feedbackSorts)[number];
 
 export interface BoardFilterState {
   sort: FeedbackSort;
@@ -223,25 +224,74 @@ function compareItemIdDesc(a: FeedbackItem, b: FeedbackItem): number {
   return a.id > b.id ? -1 : 1;
 }
 
+export function applyLocalDemoVote(
+  item: FeedbackItem,
+  demoVote: ViewerVote,
+  votingMode: BoardVotingMode = "positive",
+): FeedbackItem {
+  if (votingMode === "disabled") {
+    return {
+      ...item,
+      votes: 0,
+      upvotes: 0,
+      downvotes: 0,
+      affectedCount: 0,
+      netScore: 0,
+      trendingScore: 0,
+      viewerVote: null,
+    };
+  }
+  const effectiveVote: ViewerVote =
+    demoVote === "down" && (votingMode !== "up_down" || item.kind === "bug") ? null : demoVote;
+  if (!effectiveVote) return item;
+  const delta = effectiveVote === "up" ? 1 : -1;
+  const upvotes = item.upvotes + (effectiveVote === "up" ? 1 : 0);
+  const downvotes = item.downvotes + (effectiveVote === "down" ? 1 : 0);
+  const netScore = item.netScore + delta;
+  return {
+    ...item,
+    votes: netScore,
+    upvotes,
+    downvotes,
+    affectedCount: item.kind === "bug" ? upvotes : 0,
+    netScore,
+    trendingScore: item.trendingScore + delta,
+    viewerVote: effectiveVote,
+  };
+}
+
 export function sortFeedbackItems(
   items: readonly FeedbackItem[],
   sort: FeedbackSort,
-  votedSlugs: ReadonlySet<string> = new Set(),
+  demoVotes: ReadonlyMap<string, ViewerVote> = new Map(),
 ): FeedbackItem[] {
-  return items.toSorted((a, b) => {
+  const adjusted =
+    demoVotes.size > 0
+      ? items.map((item) =>
+          applyLocalDemoVote(
+            item,
+            demoVotes.get(`${item.projectSlug}/${item.slug}`) ?? null,
+            "up_down",
+          ),
+        )
+      : [...items];
+  return adjusted.toSorted((a, b) => {
     if (sort === "recent") {
       return b.createdAt - a.createdAt || compareItemIdDesc(a, b);
     }
-    const votesA = a.votes + (votedSlugs.has(`${a.projectSlug}/${a.slug}`) ? 1 : 0);
-    const votesB = b.votes + (votedSlugs.has(`${b.projectSlug}/${b.slug}`) ? 1 : 0);
-    return votesB - votesA || b.createdAt - a.createdAt || compareItemIdDesc(a, b);
+    if (sort === "trending") {
+      return (
+        b.trendingScore - a.trendingScore || b.createdAt - a.createdAt || compareItemIdDesc(a, b)
+      );
+    }
+    return b.netScore - a.netScore || b.createdAt - a.createdAt || compareItemIdDesc(a, b);
   });
 }
 
 export function filterFeedbackItems(
   items: readonly FeedbackItem[],
   state: BoardFilterState,
-  votedSlugs: ReadonlySet<string> = new Set(),
+  demoVotes: ReadonlyMap<string, ViewerVote> = new Map(),
 ): FeedbackItem[] {
   const trimmedQuery = state.q.trim();
   const queryTokens = tokenizeSearchText(trimmedQuery);
@@ -255,5 +305,5 @@ export function filterFeedbackItems(
     }
     return true;
   });
-  return sortFeedbackItems(matched, state.sort, votedSlugs);
+  return sortFeedbackItems(matched, state.sort, demoVotes);
 }

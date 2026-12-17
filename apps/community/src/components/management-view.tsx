@@ -24,6 +24,13 @@ import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
 import { Badge } from "@kanvil/ui/badge";
 import { Button } from "@kanvil/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@kanvil/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@kanvil/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
@@ -31,6 +38,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
 import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
 import { api } from "../../convex/_generated/api";
+import { boardVotingModes, type BoardVotingMode } from "../../convex/exampleContent.ts";
 import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
 import { extractCommunityError, formatCommunityError } from "../lib/auth-client.ts";
 import { COMMUNITY_ACCENT_PRESETS, parseAccentColor } from "../lib/config.ts";
@@ -570,7 +578,7 @@ interface ManagedBoardDraft {
   published: boolean;
   submissionsEnabled: boolean;
   discussionsEnabled: boolean;
-  votingEnabled: boolean;
+  votingMode: BoardVotingMode;
   archived: boolean;
 }
 
@@ -587,8 +595,12 @@ interface ManagedBoardItem {
   submissionsEnabled: boolean;
   discussionsEnabled: boolean;
   votingEnabled: boolean;
+  votingMode: BoardVotingMode;
   version: number;
 }
+
+const isBoardVotingMode = (value: string): value is BoardVotingMode =>
+  boardVotingModes.some((candidate) => candidate === value);
 
 function BoardSettingsFields({
   idPrefix,
@@ -828,18 +840,6 @@ function BoardSettingsFields({
         >
           {t("community.manage.toggleDiscussions")}
         </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant={draft.votingEnabled ? "secondary" : "ghost"}
-          aria-pressed={draft.votingEnabled}
-          onClick={() =>
-            onChange((current) => ({ ...current, votingEnabled: !current.votingEnabled }))
-          }
-          disabled={busy}
-        >
-          {t("community.manage.toggleVoting")}
-        </Button>
         {showArchivedToggle && (
           <Button
             type="button"
@@ -852,6 +852,34 @@ function BoardSettingsFields({
             {t("community.manage.toggleArchived")}
           </Button>
         )}
+      </div>
+
+      <div className="flex flex-col gap-1.5 pt-1">
+        <span className="text-xs font-medium text-foreground">
+          {t("community.manage.votingModeLabel")}
+        </span>
+        <div
+          role="group"
+          aria-label={t("community.manage.votingModeLabel")}
+          className="flex flex-wrap gap-1"
+        >
+          {boardVotingModes.map((mode) => {
+            const active = draft.votingMode === mode;
+            return (
+              <Button
+                key={mode}
+                type="button"
+                size="xs"
+                variant={active ? "secondary" : "ghost"}
+                aria-pressed={active}
+                disabled={busy}
+                onClick={() => onChange((current) => ({ ...current, votingMode: mode }))}
+              >
+                {t(`community.manage.votingMode.${mode}`)}
+              </Button>
+            );
+          })}
+        </div>
       </div>
     </>
   );
@@ -866,7 +894,7 @@ const emptyBoardDraft = (): ManagedBoardDraft => ({
   published: true,
   submissionsEnabled: true,
   discussionsEnabled: true,
-  votingEnabled: true,
+  votingMode: "positive",
   archived: false,
 });
 
@@ -880,7 +908,7 @@ function draftFromBoard(board: ManagedBoardItem): ManagedBoardDraft {
     published: board.published,
     submissionsEnabled: board.submissionsEnabled,
     discussionsEnabled: board.discussionsEnabled,
-    votingEnabled: board.votingEnabled,
+    votingMode: board.votingMode,
     archived: board.archived,
   };
 }
@@ -915,7 +943,7 @@ function CreateBoardDialog({
         published: draft.published,
         submissionsEnabled: draft.submissionsEnabled,
         discussionsEnabled: draft.discussionsEnabled,
-        votingEnabled: draft.votingEnabled,
+        votingMode: draft.votingMode,
       });
       setSlug("");
       setDraft(emptyBoardDraft());
@@ -1052,7 +1080,7 @@ function EditBoardDialog({
         published: draft.published,
         submissionsEnabled: draft.submissionsEnabled,
         discussionsEnabled: draft.discussionsEnabled,
-        votingEnabled: draft.votingEnabled,
+        votingMode: draft.votingMode,
         ...(isOwner ? { archived: draft.archived } : {}),
       });
       setEditorState(null);
@@ -1668,24 +1696,42 @@ function AuthorizedManagementContent({
                     >
                       {t("community.manage.toggleDiscussions")}
                     </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={board.votingEnabled ? "secondary" : "ghost"}
-                      aria-pressed={board.votingEnabled}
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        void runAction(`vote-${board.id}`, () =>
-                          updateBoardPolicy({
-                            boardId: board.id,
-                            expectedVersion: board.version,
-                            votingEnabled: !board.votingEnabled,
-                          }),
-                        )
-                      }
-                    >
-                      {t("community.manage.toggleVoting")}
-                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant={board.votingMode !== "disabled" ? "secondary" : "ghost"}
+                            disabled={busyKey !== null}
+                          />
+                        }
+                      >
+                        {`${t("community.manage.toggleVoting")}: ${t(`community.manage.votingMode.${board.votingMode}`)}`}
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="min-w-40">
+                        <DropdownMenuRadioGroup
+                          value={board.votingMode}
+                          onValueChange={(value) => {
+                            if (isBoardVotingMode(value) && value !== board.votingMode) {
+                              void runAction(`vote-${board.id}`, () =>
+                                updateBoardPolicy({
+                                  boardId: board.id,
+                                  expectedVersion: board.version,
+                                  votingMode: value,
+                                }),
+                              );
+                            }
+                          }}
+                        >
+                          {boardVotingModes.map((mode) => (
+                            <DropdownMenuRadioItem key={mode} value={mode}>
+                              {t(`community.manage.votingMode.${mode}`)}
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                     {isOwner && (
                       <Button
                         type="button"

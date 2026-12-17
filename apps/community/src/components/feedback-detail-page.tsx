@@ -1,8 +1,15 @@
-import { ArrowLeft, Inbox, MessageSquare } from "lucide-react";
+import { AlertCircle, ArrowLeft, Inbox, MessageSquare, X } from "lucide-react";
 import { formatDate, formatNumber, formatRelativeTime, t } from "@kanvil/contracts/i18n";
+import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
+import { IconButton } from "@kanvil/ui/icon-button";
 import { Separator } from "@kanvil/ui/separator";
-import type { FeedbackItem, PortalBoard } from "../../convex/exampleContent.ts";
+import type {
+  BoardVotingMode,
+  FeedbackItem,
+  PortalBoard,
+  ViewerVote,
+} from "../../convex/exampleContent.ts";
 import { boardPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
@@ -10,14 +17,20 @@ import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx"
 export function FeedbackDetailPage({
   board,
   item,
-  voted,
-  onToggleVote,
+  votingMode = "positive",
+  busyVote = false,
+  voteError,
+  onDismissVoteError,
+  onVote,
   onNavigate,
 }: {
   board: PortalBoard;
   item: FeedbackItem | null;
-  voted: boolean;
-  onToggleVote: (itemKey: string) => void;
+  votingMode?: BoardVotingMode;
+  busyVote?: boolean;
+  voteError?: string | null;
+  onDismissVoteError?: (() => void) | undefined;
+  onVote: (item: FeedbackItem, direction: ViewerVote) => void;
   onNavigate: (path: string) => void;
 }) {
   const feedbackUrl = boardPath(board.slug);
@@ -50,8 +63,7 @@ export function FeedbackDetailPage({
     );
   }
 
-  const itemKey = `${item.projectSlug}/${item.slug}`;
-  const voteCount = item.votes + (voted ? 1 : 0);
+  const showVoteControls = votingMode !== "disabled";
   const categoryUrl = `${feedbackUrl}?category=${encodeURIComponent(item.category)}`;
   const kindUrl = `${feedbackUrl}?kind=${encodeURIComponent(item.kind)}`;
 
@@ -91,15 +103,37 @@ export function FeedbackDetailPage({
         </a>
       </nav>
 
+      {voteError && (
+        <div className="mb-6 animate-in fade-in-0">
+          <Alert variant="destructive">
+            <AlertCircle aria-hidden="true" />
+            <AlertDescription>{voteError}</AlertDescription>
+            {onDismissVoteError && (
+              <AlertAction>
+                <IconButton label={t("shell.primitive.close")} onClick={onDismissVoteError}>
+                  <X />
+                </IconButton>
+              </AlertAction>
+            )}
+          </Alert>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_220px] lg:gap-12">
         <div className="min-w-0">
           <div className="flex items-start gap-4">
-            <VotePill
-              title={item.title}
-              count={voteCount}
-              voted={voted}
-              onToggle={() => onToggleVote(itemKey)}
-            />
+            {showVoteControls && (
+              <VotePill
+                title={item.title}
+                kind={item.kind}
+                votingMode={votingMode}
+                netScore={item.netScore}
+                affectedCount={item.affectedCount}
+                viewerVote={item.viewerVote}
+                busy={busyVote}
+                onVote={(direction) => onVote(item, direction)}
+              />
+            )}
             <div className="min-w-0 flex-1">
               <h1
                 dir="auto"
@@ -121,14 +155,19 @@ export function FeedbackDetailPage({
 
           <p
             dir="auto"
-            className="mt-6 whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground/90 sm:pl-16"
+            className={`mt-6 whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground/90 ${
+              showVoteControls ? "sm:pl-16" : ""
+            }`}
           >
             {item.summary}
           </p>
 
           <Separator className="my-8" />
 
-          <section aria-labelledby="discussion-heading" className="sm:pl-16">
+          <section
+            aria-labelledby="discussion-heading"
+            className={showVoteControls ? "sm:pl-16" : ""}
+          >
             <div className="mb-6 flex items-center justify-between gap-2">
               <h2
                 id="discussion-heading"
@@ -241,14 +280,37 @@ export function FeedbackDetailPage({
               </div>
             )}
 
-            <div className="flex flex-col gap-1.5">
-              <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                {t("community.detail.votes")}
-              </dt>
-              <dd className="m-0 font-medium text-foreground tabular-nums">
-                {formatNumber(voteCount)}
-              </dd>
-            </div>
+            {votingMode !== "disabled" ? (
+              <div className="flex flex-col gap-1.5">
+                <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                  {item.kind === "bug"
+                    ? t("community.detail.affected")
+                    : t("community.detail.votes")}
+                </dt>
+                <dd className="m-0 flex flex-col gap-0.5 font-medium text-foreground tabular-nums">
+                  <span>
+                    {formatNumber(item.kind === "bug" ? item.affectedCount : item.netScore)}
+                  </span>
+                  {votingMode === "up_down" && item.kind !== "bug" && (
+                    <span className="text-[11px] font-normal text-muted-foreground">
+                      {t("community.detail.voteBreakdown", {
+                        up: item.upvotes,
+                        down: item.downvotes,
+                      })}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                  {t("community.detail.votes")}
+                </dt>
+                <dd className="m-0 text-muted-foreground">
+                  {t("community.manage.votingMode.disabled")}
+                </dd>
+              </div>
+            )}
 
             <div className="flex flex-col gap-1.5">
               <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">

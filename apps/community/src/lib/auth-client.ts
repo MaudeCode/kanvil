@@ -160,6 +160,9 @@ export function mapCommunityAuthError(
     if (field === "category") {
       return t("community.submit.error.invalidCategory");
     }
+    if (field === "direction") {
+      return t("community.feedback.voteDirectionDisallowed");
+    }
     return t("community.manage.error.invalidInput");
   }
   if (normalized === "conflict") {

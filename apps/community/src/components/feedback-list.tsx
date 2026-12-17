@@ -1,14 +1,36 @@
-import { ArrowDownWideNarrow, Clock, Inbox, MessageSquare, Plus } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowDownWideNarrow,
+  Clock,
+  Flame,
+  Inbox,
+  MessageSquare,
+  Plus,
+  X,
+} from "lucide-react";
 import { formatNumber, formatRelativeTime, t } from "@kanvil/contracts/i18n";
+import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
 import { Badge } from "@kanvil/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@kanvil/ui/dropdown-menu";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
-import type { FeedbackItem } from "../../convex/exampleContent.ts";
+import type {
+  BoardVotingMode,
+  FeedbackItem,
+  FeedbackSort,
+  ViewerVote,
+} from "../../convex/exampleContent.ts";
 import {
   collectBoardCategories,
+  feedbackSorts,
   filterFeedbackItems,
   itemPath,
-  sortFeedbackItems,
   type BoardFilterState,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -19,37 +41,50 @@ import {
 } from "./board-filter-controls.tsx";
 import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
 
+const isFeedbackSort = (value: string): value is FeedbackSort =>
+  feedbackSorts.some((candidate) => candidate === value);
+
+function SortIcon({ sort }: { sort: FeedbackSort }) {
+  if (sort === "top") return <ArrowDownWideNarrow />;
+  if (sort === "trending") return <Flame />;
+  return <Clock />;
+}
+
 export function FeedbackListView({
   boardSlug,
   configuredCategories,
   items,
+  votingMode = "positive",
   serverFiltered = false,
   submissionsClosed = false,
   onRequestSubmit,
   filter,
-  votedSlugs,
+  busyVoteItemId,
+  voteError,
+  onDismissVoteError,
   onChangeFilter,
-  onToggleVote,
+  onVote,
   onNavigate,
 }: {
   boardSlug: string;
   configuredCategories?: readonly string[] | undefined;
   items: readonly FeedbackItem[];
+  votingMode?: BoardVotingMode;
   serverFiltered?: boolean;
   submissionsClosed?: boolean;
   onRequestSubmit?: (() => void) | undefined;
   filter: BoardFilterState;
-  votedSlugs: ReadonlySet<string>;
+  busyVoteItemId?: string | null;
+  voteError?: string | null;
+  onDismissVoteError?: (() => void) | undefined;
   onChangeFilter: (next: BoardFilterState) => void;
-  onToggleVote: (itemKey: string) => void;
+  onVote: (item: FeedbackItem, direction: ViewerVote) => void;
   onNavigate: (path: string) => void;
 }) {
   const categories = collectBoardCategories(configuredCategories, items);
-  const visibleItems = serverFiltered
-    ? sortFeedbackItems(items, filter.sort, votedSlugs)
-    : filterFeedbackItems(items, filter, votedSlugs);
+  const visibleItems = serverFiltered ? items : filterFeedbackItems(items, filter);
   const hasActiveFilters = hasActiveBoardFilters(filter);
-  const nextSort = filter.sort === "top" ? "recent" : "top";
+  const showVoteControls = votingMode !== "disabled";
 
   return (
     <section className="flex flex-1 flex-col animate-in fade-in-0">
@@ -62,6 +97,9 @@ export function FeedbackListView({
             {formatNumber(visibleItems.length)}
           </span>
           {submissionsClosed && <Badge variant="outline">{t("community.submit.closed")}</Badge>}
+          {votingMode === "disabled" && (
+            <Badge variant="outline">{t("community.feedback.votingClosed")}</Badge>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {onRequestSubmit && (
@@ -69,16 +107,35 @@ export function FeedbackListView({
               <Plus />
             </IconButton>
           )}
-          <IconButton
-            label={
-              filter.sort === "top"
-                ? t("community.feedback.sortRecent")
-                : t("community.feedback.sortTop")
-            }
-            onClick={() => onChangeFilter({ ...filter, sort: nextSort })}
-          >
-            {filter.sort === "top" ? <ArrowDownWideNarrow /> : <Clock />}
-          </IconButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <IconButton
+                  label={t("community.feedback.sortLabel")}
+                  className={filter.sort !== "recent" ? "text-primary" : undefined}
+                />
+              }
+            >
+              <SortIcon sort={filter.sort} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-36">
+              <DropdownMenuRadioGroup
+                value={filter.sort}
+                onValueChange={(value) => {
+                  if (isFeedbackSort(value)) {
+                    onChangeFilter({ ...filter, sort: value });
+                  }
+                }}
+              >
+                {feedbackSorts.map((candidate) => (
+                  <DropdownMenuRadioItem key={candidate} value={candidate}>
+                    <SortIcon sort={candidate} />
+                    <span>{t(`community.feedback.sort.${candidate}`)}</span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <BoardFilterPopover
             filter={filter}
             categories={categories}
@@ -88,24 +145,47 @@ export function FeedbackListView({
         </div>
       </div>
 
+      {voteError && (
+        <div className="mb-4 animate-in fade-in-0">
+          <Alert variant="destructive">
+            <AlertCircle aria-hidden="true" />
+            <AlertDescription>{voteError}</AlertDescription>
+            {onDismissVoteError && (
+              <AlertAction>
+                <IconButton label={t("shell.primitive.close")} onClick={onDismissVoteError}>
+                  <X />
+                </IconButton>
+              </AlertAction>
+            )}
+          </Alert>
+        </div>
+      )}
+
       <BoardActiveFilterChips filter={filter} onChange={onChangeFilter} />
 
       {visibleItems.length > 0 ? (
         <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
           {visibleItems.map((item) => {
-            const itemKey = `${item.projectSlug}/${item.slug}`;
             const href = itemPath(boardSlug, item.slug);
-            const voted = votedSlugs.has(itemKey);
-            const count = item.votes + (voted ? 1 : 0);
             return (
               <li key={item.id}>
-                <div className="group -mx-3 grid grid-cols-[3rem_minmax(0,1fr)] items-start gap-x-4 rounded-xl px-3 py-5 transition-colors hover:bg-muted/45">
-                  <VotePill
-                    title={item.title}
-                    count={count}
-                    voted={voted}
-                    onToggle={() => onToggleVote(itemKey)}
-                  />
+                <div
+                  className={`group -mx-3 grid items-start gap-x-4 rounded-xl px-3 py-5 transition-colors hover:bg-muted/45 ${
+                    showVoteControls ? "grid-cols-[3rem_minmax(0,1fr)]" : "grid-cols-1"
+                  }`}
+                >
+                  {showVoteControls && (
+                    <VotePill
+                      title={item.title}
+                      kind={item.kind}
+                      votingMode={votingMode}
+                      netScore={item.netScore}
+                      affectedCount={item.affectedCount}
+                      viewerVote={item.viewerVote}
+                      busy={busyVoteItemId === item.id}
+                      onVote={(direction) => onVote(item, direction)}
+                    />
+                  )}
                   <a
                     href={href}
                     onClick={(event) => {

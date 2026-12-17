@@ -1,10 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import {
+  boardVotingModeValidator,
   feedbackCommentValidator,
   feedbackKindValidator,
   feedbackStatusValidator,
   feedbackVisibilityValidator,
+  voteDirectionValidator,
 } from "./exampleContent";
 
 export default defineSchema({
@@ -20,6 +22,9 @@ export default defineSchema({
     submissionsEnabled: v.optional(v.boolean()),
     discussionsEnabled: v.optional(v.boolean()),
     votingEnabled: v.optional(v.boolean()),
+    votingMode: v.optional(boardVotingModeValidator),
+    positivePolicyEpoch: v.optional(v.number()),
+    downvotePolicyEpoch: v.optional(v.number()),
     writeLimitMax: v.optional(v.number()),
     writeLimitWindowMs: v.optional(v.number()),
     publishedItemCount: v.optional(v.number()),
@@ -40,6 +45,12 @@ export default defineSchema({
     visibility: v.optional(feedbackVisibilityValidator),
     version: v.optional(v.number()),
     votes: v.number(),
+    upvotes: v.optional(v.number()),
+    downvotes: v.optional(v.number()),
+    netScore: v.optional(v.number()),
+    trendingUpvotes: v.optional(v.number()),
+    trendingDownvotes: v.optional(v.number()),
+    trendingScore: v.optional(v.number()),
     commentCount: v.number(),
     authorAuthUserId: v.optional(v.string()),
     authorName: v.string(),
@@ -54,6 +65,15 @@ export default defineSchema({
     .index("by_project", ["projectSlug"])
     .index("by_project_and_created_at", ["projectSlug", "createdAt"])
     .index("by_project_status_and_created_at", ["projectSlug", "status", "createdAt"])
+    .index("by_project_and_net_score", ["projectSlug", "netScore", "createdAt"])
+    .index("by_project_status_and_net_score", ["projectSlug", "status", "netScore", "createdAt"])
+    .index("by_project_and_trending_score", ["projectSlug", "trendingScore", "createdAt"])
+    .index("by_project_status_and_trending_score", [
+      "projectSlug",
+      "status",
+      "trendingScore",
+      "createdAt",
+    ])
     .index("by_project_kind_and_created_at", ["projectSlug", "kind", "createdAt"])
     .index("by_project_category_and_created_at", ["projectSlug", "categoryKey", "createdAt"])
     .index("by_project_and_author", ["projectSlug", "authorHandle"])
@@ -74,6 +94,22 @@ export default defineSchema({
   })
     .index("by_scope_and_request_id", ["boardId", "authorAuthUserId", "requestId"])
     .index("by_expires_at", ["expiresAt"]),
+  // Private per-participant vote records keyed by canonical request and participant.
+  // Never exposed as a voter list; only the signed-in viewer's own choice and aggregated totals are projected.
+  feedbackVotes: defineTable({
+    boardId: v.id("boards"),
+    feedbackItemId: v.id("feedbackItems"),
+    authUserId: v.string(),
+    direction: voteDirectionValidator,
+    policyEpoch: v.number(),
+    castAt: v.number(),
+    trendingExpiresAt: v.optional(v.number()),
+    trendingExpiryJobId: v.optional(v.id("_scheduled_functions")),
+    updatedAt: v.number(),
+  })
+    .index("by_item_and_user", ["feedbackItemId", "authUserId"])
+    .index("by_board_and_user", ["boardId", "authUserId"])
+    .index("by_trending_expires_at", ["trendingExpiresAt"]),
   // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
   participants: defineTable({
     authUserId: v.string(),

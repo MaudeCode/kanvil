@@ -1,5 +1,11 @@
 import { ConvexError, v } from "convex/values";
-import type { FeedbackVisibility } from "./exampleContent";
+import type {
+  BoardVotingMode,
+  FeedbackKind,
+  FeedbackVisibility,
+  ViewerVote,
+  VoteDirection,
+} from "./exampleContent";
 
 export type CommunityErrorCode =
   | "unauthenticated"
@@ -121,6 +127,12 @@ export const COMMUNITY_BOOTSTRAP_TOKEN_TTL_BOUNDS = {
   maxMinutes: 1440,
 } as const;
 
+export const COMMUNITY_VOTING_LIMITS = {
+  trendingWindowMs: 7 * 24 * 60 * 60 * 1000,
+  trendingExpiryBatchSize: 64,
+  voteCleanupBatchSize: 64,
+} as const;
+
 export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([
   "admin",
   "api",
@@ -174,6 +186,144 @@ export interface VisibilityBoardLike {
   readonly submissionsEnabled?: boolean | undefined;
   readonly discussionsEnabled?: boolean | undefined;
   readonly votingEnabled?: boolean | undefined;
+  readonly votingMode?: BoardVotingMode | undefined;
+  readonly positivePolicyEpoch?: number | undefined;
+  readonly downvotePolicyEpoch?: number | undefined;
+}
+
+export function getBoardVotingMode(board: VisibilityBoardLike): BoardVotingMode {
+  if (board.votingMode !== undefined) return board.votingMode;
+  return board.votingEnabled === false ? "disabled" : "positive";
+}
+
+export function resolveNextVotingPolicy(
+  current: VisibilityBoardLike,
+  input: {
+    readonly votingMode?: BoardVotingMode | undefined;
+    readonly votingEnabled?: boolean | undefined;
+  },
+): { readonly votingMode: BoardVotingMode; readonly votingEnabled: boolean } {
+  if (input.votingMode !== undefined) {
+    return {
+      votingMode: input.votingMode,
+      votingEnabled: input.votingMode !== "disabled",
+    };
+  }
+  const currentMode = getBoardVotingMode(current);
+  if (input.votingEnabled === false) {
+    return { votingMode: "disabled", votingEnabled: false };
+  }
+  if (input.votingEnabled === true) {
+    const nextMode = currentMode === "disabled" ? "positive" : currentMode;
+    return { votingMode: nextMode, votingEnabled: true };
+  }
+  return { votingMode: currentMode, votingEnabled: currentMode !== "disabled" };
+}
+
+export function isBugAffectedMode(board: VisibilityBoardLike, kind: FeedbackKind): boolean {
+  return kind === "bug" && getBoardVotingMode(board) !== "disabled";
+}
+
+export function getAllowedVoteDirections(
+  board: VisibilityBoardLike,
+  kind: FeedbackKind,
+): readonly VoteDirection[] {
+  const mode = getBoardVotingMode(board);
+  if (mode === "disabled") return [];
+  if (kind === "bug" || mode === "positive") return ["up"];
+  return ["up", "down"];
+}
+
+export function computeNetScoreForPolicy(
+  upvotes: number,
+  downvotes: number,
+  votingMode: BoardVotingMode,
+  kind: FeedbackKind,
+): number {
+  if (votingMode === "disabled") return 0;
+  if (kind === "bug" || votingMode === "positive") return upvotes;
+  return upvotes - downvotes;
+}
+
+export interface VoteAggregateItemLike {
+  readonly kind?: FeedbackKind | undefined;
+  readonly votes: number;
+  readonly upvotes?: number | undefined;
+  readonly downvotes?: number | undefined;
+  readonly trendingUpvotes?: number | undefined;
+  readonly trendingDownvotes?: number | undefined;
+}
+
+export function getRawItemUpvotes(item: VoteAggregateItemLike): number {
+  return Math.max(0, item.upvotes ?? Math.max(0, item.votes));
+}
+
+export function getRawItemDownvotes(item: VoteAggregateItemLike): number {
+  return Math.max(0, item.downvotes ?? Math.max(0, -item.votes));
+}
+
+export function computeEffectiveVoteCounts(
+  item: VoteAggregateItemLike,
+  board: VisibilityBoardLike,
+): {
+  readonly upvotes: number;
+  readonly downvotes: number;
+  readonly affectedCount: number;
+  readonly netScore: number;
+  readonly trendingUpvotes: number;
+  readonly trendingDownvotes: number;
+  readonly trendingScore: number;
+} {
+  const votingMode = getBoardVotingMode(board);
+  const kind: FeedbackKind = item.kind ?? "feature";
+  if (votingMode === "disabled") {
+    return {
+      upvotes: 0,
+      downvotes: 0,
+      affectedCount: 0,
+      netScore: 0,
+      trendingUpvotes: 0,
+      trendingDownvotes: 0,
+      trendingScore: 0,
+    };
+  }
+  const upvotes = getRawItemUpvotes(item);
+  const allowDown = votingMode === "up_down" && kind !== "bug";
+  const downvotes = allowDown ? getRawItemDownvotes(item) : 0;
+  const trendingUpvotes = Math.max(0, item.trendingUpvotes ?? 0);
+  const trendingDownvotes = allowDown ? Math.max(0, item.trendingDownvotes ?? 0) : 0;
+  return {
+    upvotes,
+    downvotes,
+    affectedCount: kind === "bug" ? upvotes : 0,
+    netScore: upvotes - downvotes,
+    trendingUpvotes,
+    trendingDownvotes,
+    trendingScore: trendingUpvotes - trendingDownvotes,
+  };
+}
+
+export function getEffectiveVoteDirection(
+  vote:
+    | {
+        readonly direction: VoteDirection;
+        readonly policyEpoch: number;
+      }
+    | null
+    | undefined,
+  board: VisibilityBoardLike,
+  kind: FeedbackKind,
+): ViewerVote {
+  if (!vote) return null;
+  const mode = getBoardVotingMode(board);
+  if (mode === "disabled") return null;
+  if (vote.direction === "up") {
+    if (vote.policyEpoch < (board.positivePolicyEpoch ?? 0)) return null;
+    return "up";
+  }
+  if (mode !== "up_down" || kind === "bug") return null;
+  if (vote.policyEpoch < (board.downvotePolicyEpoch ?? 0)) return null;
+  return "down";
 }
 
 export interface VisibilityItemLike {
@@ -247,7 +397,7 @@ export function isParticipationEnabled(
   if (!isBoardPublished(board)) return false;
   if (kind === "submission") return board.submissionsEnabled !== false;
   if (kind === "discussion") return board.discussionsEnabled !== false;
-  return board.votingEnabled !== false;
+  return getBoardVotingMode(board) !== "disabled";
 }
 
 export function canParticipateOnBoard(

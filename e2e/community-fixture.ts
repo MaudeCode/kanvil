@@ -18,18 +18,28 @@ import { z } from "zod";
 import {
   exampleBoards,
   exampleFeedbackItems,
+  type BoardVotingMode,
   type FeedbackItem,
   type FeedbackKind,
+  type FeedbackSort,
   type FeedbackStatus,
   type FeedbackVisibility,
+  type ViewerVote,
+  type VoteDirection,
 } from "../apps/community/convex/exampleContent.ts";
 import {
   assertBoardVersion,
   assertNoUnsupportedMarkup,
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_QUERY_LIMITS,
+  COMMUNITY_VOTING_LIMITS,
+  computeEffectiveVoteCounts,
+  computeNetScoreForPolicy,
+  getBoardVotingMode,
+  getEffectiveVoteDirection,
   matchesSearchTokens,
   normalizeSearchQuery,
+  resolveNextVotingPolicy,
   scoreSimilarFeedback,
   slugifyFeedbackTitle,
   tokenizeSearchText,
@@ -240,7 +250,25 @@ interface FixtureBoard {
   submissionsEnabled: boolean;
   discussionsEnabled: boolean;
   votingEnabled: boolean;
+  votingMode: BoardVotingMode;
+  positivePolicyEpoch: number;
+  downvotePolicyEpoch: number;
   version: number;
+}
+
+interface FixtureItem extends FeedbackItem {
+  trendingUpvotes: number;
+  trendingDownvotes: number;
+}
+
+interface FixtureVote {
+  boardId: string;
+  feedbackItemId: string;
+  userId: string;
+  direction: VoteDirection;
+  policyEpoch: number;
+  castAt: number;
+  trendingExpiresAt?: number;
 }
 
 interface FixtureAuditLog {
@@ -331,6 +359,8 @@ export interface CommunityFixture {
   setOutage: (down: boolean) => void;
   setBoardName: (slug: string, name: string) => void;
   setBoardSubmissionsEnabled: (slug: string, enabled: boolean) => void;
+  setBoardVotingMode: (slug: string, mode: BoardVotingMode) => void;
+  advanceClock: (ms: number) => void;
   seedFeedbackItem: (input: {
     boardSlug: string;
     slug?: string;
@@ -342,6 +372,10 @@ export interface CommunityFixture {
     visibility?: FeedbackVisibility;
     authorName?: string;
     createdAt?: number;
+    upvotes?: number;
+    downvotes?: number;
+    trendingUpvotes?: number;
+    trendingDownvotes?: number;
   }) => FeedbackItem;
   getBoardItems: (boardSlug: string) => readonly FeedbackItem[];
   setNextOAuthOutcome: (outcome: ScriptedOAuthOutcome) => void;
@@ -444,6 +478,8 @@ export async function startCommunityFixture(
 ): Promise<CommunityFixture> {
   let held = options.holdInitialQuery ?? false;
   let outage = false;
+  let clockOffsetMs = 0;
+  const fixtureNow = () => Date.now() + clockOffsetMs;
   let boards: FixtureBoard[] = exampleBoards.map((board) => ({
     ...board,
     id: `board_${board.slug}`,
@@ -453,12 +489,18 @@ export async function startCommunityFixture(
     submissionsEnabled: true,
     discussionsEnabled: true,
     votingEnabled: true,
+    votingMode: board.votingMode ?? "positive",
+    positivePolicyEpoch: 0,
+    downvotePolicyEpoch: 0,
     version: 1,
   }));
-  const items: FeedbackItem[] = exampleFeedbackItems.map((item) => ({
+  const items: FixtureItem[] = exampleFeedbackItems.map((item) => ({
     ...item,
+    trendingUpvotes: Math.max(0, item.trendingScore),
+    trendingDownvotes: Math.max(0, -item.trendingScore),
     comments: item.comments.map((comment) => ({ ...comment })),
   }));
+  const votesByKey = new Map<string, FixtureVote>();
   const submissionReceipts = new Map<string, { requestHash: string; itemId: string }>();
   let itemSeq = 0;
   const ownerIds = new Set<string>();
@@ -511,6 +553,9 @@ export async function startCommunityFixture(
         submissionsEnabled: z.boolean(),
         discussionsEnabled: z.boolean(),
         votingEnabled: z.boolean(),
+        votingMode: z.enum(["up_down", "positive", "disabled"]).optional(),
+        positivePolicyEpoch: z.number().optional(),
+        downvotePolicyEpoch: z.number().optional(),
         version: z.number().optional(),
       }),
     ),
@@ -603,6 +648,9 @@ export async function startCommunityFixture(
       submissionsEnabled: board.submissionsEnabled,
       discussionsEnabled: board.discussionsEnabled,
       votingEnabled: board.votingEnabled,
+      votingMode: board.votingMode ?? (board.votingEnabled ? "positive" : "disabled"),
+      positivePolicyEpoch: board.positivePolicyEpoch ?? 0,
+      downvotePolicyEpoch: board.downvotePolicyEpoch ?? 0,
       version: board.version ?? 1,
       ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
       ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
@@ -747,7 +795,100 @@ export async function startCommunityFixture(
     });
   }
 
+  function expireFixtureTrendingVotes(now: number) {
+    for (const vote of votesByKey.values()) {
+      if (vote.trendingExpiresAt === undefined || vote.trendingExpiresAt > now) continue;
+      delete vote.trendingExpiresAt;
+      const item = items.find((candidate) => candidate.id === vote.feedbackItemId);
+      const board = boards.find((candidate) => candidate.id === vote.boardId);
+      if (!item || !board) continue;
+      const effective = getEffectiveVoteDirection(vote, board, item.kind);
+      if (effective !== vote.direction) continue;
+      if (vote.direction === "up") {
+        item.trendingUpvotes = Math.max(0, item.trendingUpvotes - 1);
+      } else {
+        item.trendingDownvotes = Math.max(0, item.trendingDownvotes - 1);
+      }
+      item.trendingScore = computeNetScoreForPolicy(
+        item.trendingUpvotes,
+        item.trendingDownvotes,
+        board.votingMode,
+        item.kind,
+      );
+    }
+  }
+
+  function applyBoardVotingPolicyTransition(
+    board: FixtureBoard,
+    prevMode: BoardVotingMode,
+    nextMode: BoardVotingMode,
+  ) {
+    if (nextMode === "disabled" && prevMode !== "disabled") {
+      board.positivePolicyEpoch += 1;
+      if (prevMode === "up_down") board.downvotePolicyEpoch += 1;
+      for (const item of items) {
+        if (item.projectSlug !== board.slug) continue;
+        item.votes = 0;
+        item.upvotes = 0;
+        item.downvotes = 0;
+        item.affectedCount = 0;
+        item.netScore = 0;
+        item.trendingUpvotes = 0;
+        item.trendingDownvotes = 0;
+        item.trendingScore = 0;
+      }
+    } else if (nextMode === "positive" && prevMode === "up_down") {
+      board.downvotePolicyEpoch += 1;
+      for (const item of items) {
+        if (item.projectSlug !== board.slug) continue;
+        item.downvotes = 0;
+        item.trendingDownvotes = 0;
+        item.netScore = item.upvotes;
+        item.votes = item.upvotes;
+        item.affectedCount = item.kind === "bug" ? item.upvotes : 0;
+        item.trendingScore = item.trendingUpvotes;
+      }
+    }
+  }
+
+  function projectItemForViewer(
+    item: FixtureItem,
+    board: FixtureBoard,
+    viewerUserId: string | null,
+  ): FeedbackItem {
+    const counts = computeEffectiveVoteCounts(item, board);
+    const vote = viewerUserId !== null ? votesByKey.get(`${item.id}:${viewerUserId}`) : undefined;
+    const viewerVote = getEffectiveVoteDirection(vote, board, item.kind);
+    return {
+      id: item.id,
+      ...(item.boardId !== undefined ? { boardId: item.boardId } : {}),
+      projectSlug: item.projectSlug,
+      slug: item.slug,
+      title: item.title,
+      summary: item.summary,
+      kind: item.kind,
+      status: item.status,
+      category: item.category,
+      visibility: item.visibility,
+      version: item.version,
+      votes: counts.netScore,
+      upvotes: counts.upvotes,
+      downvotes: counts.downvotes,
+      affectedCount: counts.affectedCount,
+      netScore: counts.netScore,
+      trendingScore: counts.trendingScore,
+      viewerVote,
+      commentCount: item.commentCount,
+      authorName: item.authorName,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+      ...(item.releaseTag !== undefined ? { releaseTag: item.releaseTag } : {}),
+      comments: item.comments.map((comment) => ({ ...comment })),
+    };
+  }
+
   function evaluateQuery(udfPath: string, args: unknown[], wsSession: SessionState) {
+    expireFixtureTrendingVotes(fixtureNow());
     if (udfPath === "portal:status") {
       const first = args[0];
       if (
@@ -762,26 +903,32 @@ export async function startCommunityFixture(
           errorMessage: "Arguments failed validation for portal:status",
         };
       }
-      const publishedBoards = boards
-        .filter((board) => board.published && !board.archived)
-        .map(({ slug, name, summary, brandMarkUrl, accentColor, categories }) => ({
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const viewerId = resolved && !resolved.user.suspended ? resolved.user.id : null;
+      const publishedBoardsRaw = boards.filter((board) => board.published && !board.archived);
+      const boardBySlug = new Map(publishedBoardsRaw.map((board) => [board.slug, board]));
+      const publishedBoards = publishedBoardsRaw.map(
+        ({ slug, name, summary, brandMarkUrl, accentColor, categories, votingMode }) => ({
           slug,
           name,
           summary,
           ...(brandMarkUrl ? { brandMarkUrl } : {}),
           ...(accentColor ? { accentColor } : {}),
           ...(categories.length > 0 ? { categories: [...categories] } : {}),
-        }));
-      const publishedSlugs = new Set(publishedBoards.map((board) => board.slug));
+          votingMode,
+        }),
+      );
       return {
         ok: true as const,
         value: {
           state: "ready",
           configured: true,
           boards: publishedBoards,
-          items: items.filter(
-            (item) => publishedSlugs.has(item.projectSlug) && item.visibility === "public",
-          ),
+          items: items
+            .filter((item) => boardBySlug.has(item.projectSlug) && item.visibility === "public")
+            .map((item) =>
+              projectItemForViewer(item, boardBySlug.get(item.projectSlug)!, viewerId),
+            ),
         },
       };
     }
@@ -790,11 +937,13 @@ export async function startCommunityFixture(
       const parsed = z
         .object({
           slug: z.string(),
+          sort: z.enum(["recent", "top", "trending"]).optional(),
           q: z.string().optional(),
           status: z.enum(["under_review", "planned", "in_progress", "shipped"]).optional(),
           kind: z.enum(["bug", "feature", "suggestion"]).optional(),
           category: z.string().optional(),
           limit: z.number().optional(),
+          beforeScore: z.number().optional(),
           beforeCreatedAt: z.number().optional(),
           beforeId: z.string().optional(),
         })
@@ -808,6 +957,7 @@ export async function startCommunityFixture(
       const slug = parsed.data.slug.trim().toLowerCase();
       const target = boards.find((board) => board.slug === slug);
       const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const viewerId = resolved && !resolved.user.suspended ? resolved.user.id : null;
       const isManager =
         resolved !== null &&
         (isUserOwner(resolved.user) ||
@@ -815,13 +965,17 @@ export async function startCommunityFixture(
       if (!target || (!isManager && (!target.published || target.archived))) {
         return { ok: true as const, value: null };
       }
+      const sort: FeedbackSort = parsed.data.sort ?? "recent";
       const limit = parsed.data.limit ?? COMMUNITY_QUERY_LIMITS.defaultBoardItemsLimit;
+      const beforeScore = parsed.data.beforeScore;
       const beforeCreatedAt = parsed.data.beforeCreatedAt;
       const beforeId = parsed.data.beforeId;
       const rawSearch = parsed.data.q?.trim() ?? "";
       const searchQuery = parsed.data.q !== undefined ? normalizeSearchQuery(parsed.data.q) : "";
       const queryTokens = tokenizeSearchText(searchQuery);
       const categoryKey = parsed.data.category?.trim().toLowerCase() ?? "";
+      const rankScore = (item: FeedbackItem) =>
+        sort === "top" ? item.netScore : sort === "trending" ? item.trendingScore : 0;
       const matched = items
         .filter((item) => {
           if (item.projectSlug !== target.slug) return false;
@@ -837,13 +991,28 @@ export async function startCommunityFixture(
           if (categoryKey && item.category.trim().toLowerCase() !== categoryKey) return false;
           return true;
         })
+        .map((item) => projectItemForViewer(item, target, viewerId))
         .toSorted((a, b) => {
+          if (sort !== "recent") {
+            const diff = rankScore(b) - rankScore(a);
+            if (diff !== 0) return diff;
+          }
           if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
           if (a.id === b.id) return 0;
           return a.id > b.id ? -1 : 1;
         })
         .filter((item) => {
-          if (beforeCreatedAt === undefined) return true;
+          if (sort === "recent") {
+            if (beforeCreatedAt === undefined) return true;
+            if (item.createdAt < beforeCreatedAt) return true;
+            if (item.createdAt > beforeCreatedAt) return false;
+            return beforeId !== undefined && item.id < beforeId;
+          }
+          if (beforeScore === undefined) return true;
+          const score = rankScore(item);
+          if (score < beforeScore) return true;
+          if (score > beforeScore) return false;
+          if (beforeCreatedAt === undefined) return false;
           if (item.createdAt < beforeCreatedAt) return true;
           if (item.createdAt > beforeCreatedAt) return false;
           return beforeId !== undefined && item.id < beforeId;
@@ -862,17 +1031,23 @@ export async function startCommunityFixture(
             ...(target.brandMarkUrl ? { brandMarkUrl: target.brandMarkUrl } : {}),
             ...(target.accentColor ? { accentColor: target.accentColor } : {}),
             ...(target.categories.length > 0 ? { categories: [...target.categories] } : {}),
+            votingMode: target.votingMode,
           },
           published: target.published,
           archived: target.archived,
           submissionsEnabled: target.submissionsEnabled,
           discussionsEnabled: target.discussionsEnabled,
-          votingEnabled: target.votingEnabled,
+          votingEnabled: target.votingMode !== "disabled",
+          votingMode: target.votingMode,
           version: target.version,
           items: page,
           hasMore,
           ...(hasMore && last
-            ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: last.id }
+            ? {
+                ...(sort !== "recent" ? { nextBeforeScore: rankScore(last) } : {}),
+                nextBeforeCreatedAt: last.createdAt,
+                nextBeforeId: last.id,
+              }
             : {}),
         },
       };
@@ -913,20 +1088,26 @@ export async function startCommunityFixture(
           return a.item.id > b.item.id ? -1 : a.item.id < b.item.id ? 1 : 0;
         })
         .slice(0, limit)
-        .map(({ item }) => ({
-          id: item.id,
-          projectSlug: item.projectSlug,
-          slug: item.slug,
-          title: item.title,
-          kind: item.kind,
-          status: item.status,
-          category: item.category,
-          votes: item.votes,
-          commentCount: item.commentCount,
-          authorName: item.authorName,
-          createdAt: item.createdAt,
-          updatedAt: item.updatedAt,
-        }));
+        .map(({ item }) => {
+          const counts = computeEffectiveVoteCounts(item, target);
+          return {
+            id: item.id,
+            projectSlug: item.projectSlug,
+            slug: item.slug,
+            title: item.title,
+            kind: item.kind,
+            status: item.status,
+            category: item.category,
+            votes: counts.netScore,
+            affectedCount: counts.affectedCount,
+            netScore: counts.netScore,
+            trendingScore: counts.trendingScore,
+            commentCount: item.commentCount,
+            authorName: item.authorName,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt,
+          };
+        });
       return { ok: true as const, value: scored };
     }
 
@@ -961,7 +1142,8 @@ export async function startCommunityFixture(
       if (!item || item.visibility === "removed" || (!isManager && item.visibility !== "public")) {
         return { ok: true as const, value: null };
       }
-      return { ok: true as const, value: item };
+      const viewerId = resolved && !resolved.user.suspended ? resolved.user.id : null;
+      return { ok: true as const, value: projectItemForViewer(item, target, viewerId) };
     }
 
     if (udfPath === "auth:methods") {
@@ -1086,7 +1268,8 @@ export async function startCommunityFixture(
             archived: board.archived,
             submissionsEnabled: board.submissionsEnabled,
             discussionsEnabled: board.discussionsEnabled,
-            votingEnabled: board.votingEnabled,
+            votingEnabled: board.votingMode !== "disabled",
+            votingMode: board.votingMode,
             version: board.version,
             maintainers,
           };
@@ -1926,9 +2109,10 @@ export async function startCommunityFixture(
               }
 
               itemSeq += 1;
-              const now = Date.now();
+              const now = fixtureNow();
               const slug = slugifyFeedbackTitle(title, randomBytes(6).toString("hex"));
-              const created: FeedbackItem = {
+              const initialVote = targetBoard.votingMode !== "disabled";
+              const created: FixtureItem = {
                 id: `item_${itemSeq}`,
                 boardId: targetBoard.id,
                 projectSlug: targetBoard.slug,
@@ -1940,7 +2124,15 @@ export async function startCommunityFixture(
                 category,
                 visibility: "public",
                 version: 1,
-                votes: 1,
+                votes: initialVote ? 1 : 0,
+                upvotes: initialVote ? 1 : 0,
+                downvotes: 0,
+                affectedCount: initialVote && arg.data.kind === "bug" ? 1 : 0,
+                netScore: initialVote ? 1 : 0,
+                trendingUpvotes: initialVote ? 1 : 0,
+                trendingDownvotes: 0,
+                trendingScore: initialVote ? 1 : 0,
+                viewerVote: initialVote ? "up" : null,
                 commentCount: 0,
                 authorName: resolved.user.displayName,
                 createdAt: now,
@@ -1948,11 +2140,22 @@ export async function startCommunityFixture(
                 comments: [],
               };
               items.unshift(created);
+              if (initialVote) {
+                votesByKey.set(`${created.id}:${resolved.user.id}`, {
+                  boardId: targetBoard.id,
+                  feedbackItemId: created.id,
+                  userId: resolved.user.id,
+                  direction: "up",
+                  policyEpoch: targetBoard.positivePolicyEpoch,
+                  castAt: now,
+                  trendingExpiresAt: now + COMMUNITY_VOTING_LIMITS.trendingWindowMs,
+                });
+              }
               if (normalizedRequestId !== undefined && requestHash !== undefined) {
                 const receiptKey = `${targetBoard.id}:${resolved.user.id}:${normalizedRequestId}`;
                 submissionReceipts.set(receiptKey, { requestHash, itemId: created.id });
               }
-              finishMutation(created);
+              finishMutation(projectItemForViewer(created, targetBoard, resolved.user.id));
               return;
             } catch (error) {
               const parsedErr = parseFixtureError(error, "Invalid request input.");
@@ -1965,6 +2168,177 @@ export async function startCommunityFixture(
               );
               return;
             }
+          }
+
+          if (message.udfPath === "portal:setVote") {
+            const now = fixtureNow();
+            expireFixtureTrendingVotes(now);
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "unauthenticated",
+                "Sign in to perform this action.",
+              );
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                itemId: z.string(),
+                direction: z.union([z.literal("up"), z.literal("down"), z.null()]),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid vote input.");
+              return;
+            }
+            const targetBoard = boards.find((candidate) => candidate.id === arg.data.boardId);
+            const isManager =
+              targetBoard !== undefined &&
+              (isUserOwner(resolved.user) ||
+                maintainerBoardIdsFor(resolved.user).includes(targetBoard.id));
+            if (!targetBoard || !targetBoard.published || targetBoard.archived) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                !targetBoard || !isManager ? "not_found" : "participation_disabled",
+                !targetBoard || !isManager
+                  ? "Board not found."
+                  : "Participation is closed on this board.",
+              );
+              return;
+            }
+            if (targetBoard.votingMode === "disabled") {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "participation_disabled",
+                "Voting is disabled on this board.",
+              );
+              return;
+            }
+            const targetItem = items.find(
+              (candidate) =>
+                candidate.id === arg.data.itemId &&
+                candidate.projectSlug === targetBoard.slug &&
+                candidate.visibility === "public",
+            );
+            if (!targetItem) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "not_found",
+                "Feedback item not found on this board.",
+              );
+              return;
+            }
+            if (
+              arg.data.direction === "down" &&
+              (targetItem.kind === "bug" || targetBoard.votingMode !== "up_down")
+            ) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "invalid_input",
+                "Downvoting is not allowed here.",
+                { field: "direction" },
+              );
+              return;
+            }
+            const voteKey = `${targetItem.id}:${resolved.user.id}`;
+            const existingVote = votesByKey.get(voteKey);
+            const prevDir: ViewerVote = getEffectiveVoteDirection(
+              existingVote,
+              targetBoard,
+              targetItem.kind,
+            );
+            if (prevDir === arg.data.direction) {
+              const counts = computeEffectiveVoteCounts(targetItem, targetBoard);
+              finishMutation({
+                boardId: targetBoard.id,
+                itemId: targetItem.id,
+                changed: false,
+                viewerVote: prevDir,
+                upvotes: counts.upvotes,
+                downvotes: counts.downvotes,
+                affectedCount: counts.affectedCount,
+                netScore: counts.netScore,
+                trendingScore: counts.trendingScore,
+              });
+              return;
+            }
+            const wasTrending = prevDir !== null && existingVote?.trendingExpiresAt !== undefined;
+            if (prevDir === "up") {
+              targetItem.upvotes = Math.max(0, targetItem.upvotes - 1);
+              if (wasTrending) {
+                targetItem.trendingUpvotes = Math.max(0, targetItem.trendingUpvotes - 1);
+              }
+            } else if (prevDir === "down") {
+              targetItem.downvotes = Math.max(0, targetItem.downvotes - 1);
+              if (wasTrending) {
+                targetItem.trendingDownvotes = Math.max(0, targetItem.trendingDownvotes - 1);
+              }
+            }
+            if (arg.data.direction !== null) {
+              if (arg.data.direction === "up") {
+                targetItem.upvotes += 1;
+                targetItem.trendingUpvotes += 1;
+              } else {
+                targetItem.downvotes += 1;
+                targetItem.trendingDownvotes += 1;
+              }
+              votesByKey.set(voteKey, {
+                boardId: targetBoard.id,
+                feedbackItemId: targetItem.id,
+                userId: resolved.user.id,
+                direction: arg.data.direction,
+                policyEpoch:
+                  arg.data.direction === "down"
+                    ? targetBoard.downvotePolicyEpoch
+                    : targetBoard.positivePolicyEpoch,
+                castAt: now,
+                trendingExpiresAt: now + COMMUNITY_VOTING_LIMITS.trendingWindowMs,
+              });
+            } else {
+              votesByKey.delete(voteKey);
+            }
+            targetItem.netScore = computeNetScoreForPolicy(
+              targetItem.upvotes,
+              targetItem.downvotes,
+              targetBoard.votingMode,
+              targetItem.kind,
+            );
+            targetItem.votes = targetItem.netScore;
+            targetItem.affectedCount = targetItem.kind === "bug" ? targetItem.upvotes : 0;
+            targetItem.trendingScore = computeNetScoreForPolicy(
+              targetItem.trendingUpvotes,
+              targetItem.trendingDownvotes,
+              targetBoard.votingMode,
+              targetItem.kind,
+            );
+            finishMutation({
+              boardId: targetBoard.id,
+              itemId: targetItem.id,
+              changed: true,
+              viewerVote: arg.data.direction,
+              upvotes: targetItem.upvotes,
+              downvotes: targetItem.downvotes,
+              affectedCount: targetItem.affectedCount,
+              netScore: targetItem.netScore,
+              trendingScore: targetItem.trendingScore,
+            });
+            return;
           }
 
           if (message.udfPath === "access:createBoard") {
@@ -1981,6 +2355,7 @@ export async function startCommunityFixture(
                 submissionsEnabled: z.boolean().optional(),
                 discussionsEnabled: z.boolean().optional(),
                 votingEnabled: z.boolean().optional(),
+                votingMode: z.enum(["up_down", "positive", "disabled"]).optional(),
               })
               .safeParse(message.args?.[0]);
             if (!resolved || !isUserOwner(resolved.user)) {
@@ -2023,6 +2398,10 @@ export async function startCommunityFixture(
                 });
                 return;
               }
+              const votingPolicy = resolveNextVotingPolicy(
+                {},
+                { votingMode: arg.data.votingMode, votingEnabled: arg.data.votingEnabled },
+              );
               const created: FixtureBoard = {
                 id: `board_${slug}`,
                 slug,
@@ -2035,7 +2414,10 @@ export async function startCommunityFixture(
                 archived: false,
                 submissionsEnabled: arg.data.submissionsEnabled ?? true,
                 discussionsEnabled: arg.data.discussionsEnabled ?? true,
-                votingEnabled: arg.data.votingEnabled ?? true,
+                votingEnabled: votingPolicy.votingEnabled,
+                votingMode: votingPolicy.votingMode,
+                positivePolicyEpoch: 0,
+                downvotePolicyEpoch: 0,
                 version: 1,
               };
               boards = [...boards, created];
@@ -2057,6 +2439,7 @@ export async function startCommunityFixture(
                 ...(created.accentColor ? { accentColor: created.accentColor } : {}),
                 categories: created.categories,
                 published: created.published,
+                votingMode: created.votingMode,
                 version: created.version,
               });
             } catch (error) {
@@ -2192,6 +2575,7 @@ export async function startCommunityFixture(
                 submissionsEnabled: z.boolean().optional(),
                 discussionsEnabled: z.boolean().optional(),
                 votingEnabled: z.boolean().optional(),
+                votingMode: z.enum(["up_down", "positive", "disabled"]).optional(),
               })
               .safeParse(message.args?.[0]);
             if (!resolved || resolved.user.suspended) {
@@ -2271,8 +2655,14 @@ export async function startCommunityFixture(
               if (arg.data.discussionsEnabled !== undefined) {
                 board.discussionsEnabled = arg.data.discussionsEnabled;
               }
-              if (arg.data.votingEnabled !== undefined)
-                board.votingEnabled = arg.data.votingEnabled;
+              const prevVotingMode = getBoardVotingMode(board);
+              const nextVotingPolicy = resolveNextVotingPolicy(board, {
+                votingMode: arg.data.votingMode,
+                votingEnabled: arg.data.votingEnabled,
+              });
+              board.votingMode = nextVotingPolicy.votingMode;
+              board.votingEnabled = nextVotingPolicy.votingEnabled;
+              applyBoardVotingPolicyTransition(board, prevVotingMode, nextVotingPolicy.votingMode);
               board.version = currentVersion + 1;
               recordAudit({
                 action: "board.update_policy",
@@ -2296,6 +2686,7 @@ export async function startCommunityFixture(
                 submissionsEnabled: board.submissionsEnabled,
                 discussionsEnabled: board.discussionsEnabled,
                 votingEnabled: board.votingEnabled,
+                votingMode: board.votingMode,
                 version: board.version,
               });
             } catch (error) {
@@ -2576,6 +2967,23 @@ export async function startCommunityFixture(
       persistState();
       if (!outage && !held) pushAllSessions();
     },
+    setBoardVotingMode(slug: string, mode: BoardVotingMode) {
+      const target = boards.find((board) => board.slug === slug);
+      if (target) {
+        const prevMode = target.votingMode;
+        target.votingMode = mode;
+        target.votingEnabled = mode !== "disabled";
+        applyBoardVotingPolicyTransition(target, prevMode, mode);
+        target.version += 1;
+      }
+      persistState();
+      if (!outage && !held) pushAllSessions();
+    },
+    advanceClock(ms: number) {
+      clockOffsetMs += ms;
+      expireFixtureTrendingVotes(fixtureNow());
+      if (!outage && !held) pushAllSessions();
+    },
     seedFeedbackItem(input: {
       boardSlug: string;
       slug?: string;
@@ -2587,11 +2995,27 @@ export async function startCommunityFixture(
       visibility?: FeedbackVisibility;
       authorName?: string;
       createdAt?: number;
+      upvotes?: number;
+      downvotes?: number;
+      trendingUpvotes?: number;
+      trendingDownvotes?: number;
     }) {
       const target = boards.find((candidate) => candidate.slug === input.boardSlug);
       itemSeq += 1;
-      const createdAt = input.createdAt ?? Date.now();
-      const item: FeedbackItem = {
+      const createdAt = input.createdAt ?? fixtureNow();
+      const upvotes = input.upvotes ?? 1;
+      const downvotes = input.downvotes ?? 0;
+      const trendingUpvotes = input.trendingUpvotes ?? 0;
+      const trendingDownvotes = input.trendingDownvotes ?? 0;
+      const mode: BoardVotingMode = target?.votingMode ?? "positive";
+      const netScore = computeNetScoreForPolicy(upvotes, downvotes, mode, input.kind);
+      const trendingScore = computeNetScoreForPolicy(
+        trendingUpvotes,
+        trendingDownvotes,
+        mode,
+        input.kind,
+      );
+      const item: FixtureItem = {
         id: `seed_item_${itemSeq}`,
         ...(target ? { boardId: target.id } : {}),
         projectSlug: input.boardSlug,
@@ -2603,7 +3027,15 @@ export async function startCommunityFixture(
         category: input.category,
         visibility: input.visibility ?? "public",
         version: 1,
-        votes: 1,
+        votes: netScore,
+        upvotes,
+        downvotes,
+        affectedCount: input.kind === "bug" ? upvotes : 0,
+        netScore,
+        trendingUpvotes,
+        trendingDownvotes,
+        trendingScore,
+        viewerVote: null,
         commentCount: 0,
         authorName: input.authorName ?? "Seed Author",
         createdAt,

@@ -1,6 +1,7 @@
 import { v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
-import type { QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./_generated/server";
 import {
   enforceWriteRateLimit,
@@ -10,29 +11,42 @@ import {
   requireBoardParticipation,
   resolveActor,
   sha256Hex,
+  type ResolvedActor,
 } from "./authz";
 import {
   boardValidator,
+  boardVotingModeValidator,
   exampleBoards,
   exampleFeedbackItems,
   feedbackItemValidator,
   feedbackKindValidator,
+  feedbackSortValidator,
   feedbackStatusValidator,
   similarFeedbackItemValidator,
+  viewerVoteValidator,
   type FeedbackKind,
+  type FeedbackSort,
   type FeedbackStatus,
+  type ViewerVote,
 } from "./exampleContent";
 import { convexId } from "./participantsHelpers";
 import {
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_QUERY_LIMITS,
+  COMMUNITY_VOTING_LIMITS,
   assertNoUnsupportedMarkup,
   buildFeedbackSearchText,
   canManageBoard,
   canReadBoard,
   canReadFeedbackItem,
   communityError,
+  computeEffectiveVoteCounts,
+  computeNetScoreForPolicy,
+  getBoardVotingMode,
+  getEffectiveVoteDirection,
   getFeedbackItemVisibility,
+  getRawItemDownvotes,
+  getRawItemUpvotes,
   isBoardPublished,
   isFeedbackItemPublished,
   matchesSearchTokens,
@@ -45,6 +59,7 @@ import {
   validateFeedbackCategoryForBoard,
   validateRateLimitNumber,
   validateRequestId,
+  type VisibilityBoardLike,
 } from "./policy";
 
 const RECEIPT_PRUNE_BATCH = 32;
@@ -58,14 +73,20 @@ function toPortalBoard(board: Doc<"boards">) {
     ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
     ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
     ...(board.categories !== undefined ? { categories: [...board.categories] } : {}),
+    ...(board.votingMode !== undefined ? { votingMode: board.votingMode } : {}),
     ...(board.publishedItemCount !== undefined
       ? { publishedItemCount: board.publishedItemCount }
       : {}),
   };
 }
 
-// Single public projection for Community requests. Never exposes private author IDs, handles, or internal fields.
-function toPublicFeedbackItem(item: Doc<"feedbackItems">) {
+// Single public projection for Community requests. Never exposes private author IDs, handles, voter lists, or internal fields.
+function toPublicFeedbackItem(
+  item: Doc<"feedbackItems">,
+  board: VisibilityBoardLike,
+  viewerVote: ViewerVote = null,
+) {
+  const counts = computeEffectiveVoteCounts(item, board);
   return {
     id: convexId(item),
     ...(item.boardId !== undefined ? { boardId: item.boardId } : {}),
@@ -78,7 +99,13 @@ function toPublicFeedbackItem(item: Doc<"feedbackItems">) {
     category: item.category,
     visibility: getFeedbackItemVisibility(item),
     version: item.version ?? 1,
-    votes: item.votes,
+    votes: counts.netScore,
+    upvotes: counts.upvotes,
+    downvotes: counts.downvotes,
+    affectedCount: counts.affectedCount,
+    netScore: counts.netScore,
+    trendingScore: counts.trendingScore,
+    viewerVote,
     commentCount: item.commentCount,
     authorName: item.authorName,
     createdAt: item.createdAt,
@@ -88,8 +115,8 @@ function toPublicFeedbackItem(item: Doc<"feedbackItems">) {
   };
 }
 
-function toSimilarFeedbackItem(item: Doc<"feedbackItems">) {
-  const projected = toPublicFeedbackItem(item);
+function toSimilarFeedbackItem(item: Doc<"feedbackItems">, board: VisibilityBoardLike) {
+  const projected = toPublicFeedbackItem(item, board);
   return {
     id: projected.id,
     projectSlug: projected.projectSlug,
@@ -99,6 +126,9 @@ function toSimilarFeedbackItem(item: Doc<"feedbackItems">) {
     status: projected.status,
     category: projected.category,
     votes: projected.votes,
+    affectedCount: projected.affectedCount,
+    netScore: projected.netScore,
+    trendingScore: projected.trendingScore,
     commentCount: projected.commentCount,
     authorName: projected.authorName,
     createdAt: projected.createdAt,
@@ -106,10 +136,48 @@ function toSimilarFeedbackItem(item: Doc<"feedbackItems">) {
   };
 }
 
+async function resolveViewerVotesForItems(
+  ctx: QueryCtx,
+  actor: ResolvedActor,
+  boardBySlug: ReadonlyMap<string, Doc<"boards">>,
+  items: readonly Doc<"feedbackItems">[],
+): Promise<Map<string, ViewerVote>> {
+  const map = new Map<string, ViewerVote>();
+  if (!actor.authenticated || actor.suspended || items.length === 0) {
+    return map;
+  }
+  const lookups = items.map(async (item) => {
+    const board = boardBySlug.get(item.projectSlug);
+    if (!board || getBoardVotingMode(board) === "disabled") return;
+    const itemId = convexId(item);
+    const vote = await ctx.db
+      .query("feedbackVotes")
+      .withIndex("by_item_and_user", (q) =>
+        q.eq("feedbackItemId", itemId).eq("authUserId", actor.authUserId),
+      )
+      .unique();
+    const effective = getEffectiveVoteDirection(vote, board, item.kind ?? "feature");
+    if (effective !== null) {
+      map.set(itemId, effective);
+    }
+  });
+  await Promise.all(lookups);
+  return map;
+}
+
 function randomSlugSuffix(): string {
   const bytes = new Uint8Array(6);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function itemRankScore(
+  item: Doc<"feedbackItems">,
+  sort: Exclude<FeedbackSort, "recent">,
+  board: VisibilityBoardLike,
+): number {
+  const counts = computeEffectiveVoteCounts(item, board);
+  return sort === "top" ? counts.netScore : counts.trendingScore;
 }
 
 function isBeforeCursor(
@@ -124,6 +192,23 @@ function isBeforeCursor(
   return beforeId !== undefined && rowId < beforeId;
 }
 
+function isBeforeRankedCursor(
+  row: Doc<"feedbackItems">,
+  rowScore: number,
+  rowId: string,
+  beforeScore: number | undefined,
+  beforeCreatedAt: number | undefined,
+  beforeId: string | undefined,
+): boolean {
+  if (beforeScore === undefined) return true;
+  if (rowScore < beforeScore) return true;
+  if (rowScore > beforeScore) return false;
+  if (beforeCreatedAt === undefined) return false;
+  if (row.createdAt < beforeCreatedAt) return true;
+  if (row.createdAt > beforeCreatedAt) return false;
+  return beforeId !== undefined && rowId < beforeId;
+}
+
 function compareNewestFirst(a: Doc<"feedbackItems">, b: Doc<"feedbackItems">): number {
   if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
   const aId = convexId(a);
@@ -132,16 +217,31 @@ function compareNewestFirst(a: Doc<"feedbackItems">, b: Doc<"feedbackItems">): n
   return aId > bId ? -1 : 1;
 }
 
+function compareRanked(
+  a: Doc<"feedbackItems">,
+  b: Doc<"feedbackItems">,
+  sort: FeedbackSort,
+  board: VisibilityBoardLike,
+): number {
+  if (sort !== "recent") {
+    const scoreDiff = itemRankScore(b, sort, board) - itemRankScore(a, sort, board);
+    if (scoreDiff !== 0) return scoreDiff;
+  }
+  return compareNewestFirst(a, b);
+}
+
 async function queryBoardItemsPage(
   ctx: QueryCtx,
   options: {
     readonly board: Doc<"boards">;
     readonly isManager: boolean;
+    readonly sort: FeedbackSort;
     readonly searchQuery: string;
     readonly status?: FeedbackStatus | undefined;
     readonly kind?: FeedbackKind | undefined;
     readonly categoryKey?: string | undefined;
     readonly limit: number;
+    readonly beforeScore?: number | undefined;
     readonly beforeCreatedAt?: number | undefined;
     readonly beforeId?: string | undefined;
   },
@@ -149,11 +249,13 @@ async function queryBoardItemsPage(
   const {
     board,
     isManager,
+    sort,
     searchQuery,
     status,
     kind,
     categoryKey,
     limit,
+    beforeScore,
     beforeCreatedAt,
     beforeId,
   } = options;
@@ -164,86 +266,290 @@ async function queryBoardItemsPage(
   }
   const queryTokens = isSearch ? tokenizeSearchText(searchQuery) : [];
 
-  // Always stream from the board's createdAt-desc index starting at the cursor so:
-  // 1) pagination advances cleanly past 200+ matches in exact (createdAt desc, id desc) order,
-  // 2) pre-existing unbackfilled requests without searchText/visibility/categoryKey remain reachable.
-  const baseQuery = status
-    ? ctx.db
+  // On upgraded deployments before backfillRequestMetadata finishes, unbackfilled items lack
+  // stored netScore/trendingScore index keys even though itemRankScore derives their effective score.
+  // A 1-row index probe detects this in O(1) so backfilled boards stay on the pure indexed stream.
+  const hasUnbackfilledRankedItems =
+    sort !== "recent" &&
+    (
+      await ctx.db
         .query("feedbackItems")
-        .withIndex("by_project_status_and_created_at", (q) => {
-          const scoped = q.eq("projectSlug", board.slug).eq("status", status);
-          if (beforeCreatedAt === undefined) return scoped;
-          return beforeId !== undefined
-            ? scoped.lte("createdAt", beforeCreatedAt)
-            : scoped.lt("createdAt", beforeCreatedAt);
-        })
-        .order("desc")
-    : ctx.db
+        .withIndex(
+          sort === "top" ? "by_project_and_net_score" : "by_project_and_trending_score",
+          (q) =>
+            sort === "top"
+              ? q.eq("projectSlug", board.slug).eq("netScore", undefined)
+              : q.eq("projectSlug", board.slug).eq("trendingScore", undefined),
+        )
+        .take(1)
+    ).length > 0;
+
+  if (hasUnbackfilledRankedItems) {
+    const legacyBase = status
+      ? ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_status_and_created_at", (q) =>
+            q.eq("projectSlug", board.slug).eq("status", status),
+          )
+          .order("desc")
+      : ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_and_created_at", (q) => q.eq("projectSlug", board.slug))
+          .order("desc");
+    const legacyStream = legacyBase.filter((q) => {
+      const conditions = [q.neq(q.field("visibility"), "removed")];
+      if (isSearch || !isManager) {
+        conditions.push(q.neq(q.field("published"), false));
+        conditions.push(q.neq(q.field("visibility"), "hidden"));
+      }
+      if (kind) {
+        if (kind === "feature") {
+          conditions.push(q.or(q.eq(q.field("kind"), "feature"), q.eq(q.field("kind"), undefined)));
+        } else {
+          conditions.push(q.eq(q.field("kind"), kind));
+        }
+      }
+      return conditions.length === 1 ? conditions[0]! : q.and(...conditions);
+    });
+    const matched: Doc<"feedbackItems">[] = [];
+    let scannedLegacy = 0;
+    for await (const item of legacyStream) {
+      scannedLegacy += 1;
+      if (isSearch && !isFeedbackItemPublished(board, item)) {
+        if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+        continue;
+      }
+      if (categoryKey) {
+        const itemCategoryKey = item.categoryKey ?? item.category.trim().toLowerCase();
+        if (itemCategoryKey !== categoryKey) {
+          if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+          continue;
+        }
+      }
+      if (queryTokens.length > 0 && !matchesSearchTokens(item, queryTokens)) {
+        if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+        continue;
+      }
+      const score = itemRankScore(item, sort, board);
+      if (
+        isBeforeRankedCursor(item, score, convexId(item), beforeScore, beforeCreatedAt, beforeId)
+      ) {
+        matched.push(item);
+      }
+      if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+    }
+    matched.sort((a, b) => compareRanked(a, b, sort, board));
+    return matched.slice(0, limit + 1);
+  }
+
+  const buildFilteredStream = (
+    segment: "all" | "sameScore" | "lowerScore",
+  ): AsyncIterable<Doc<"feedbackItems">> => {
+    const base = (() => {
+      if (sort === "recent") {
+        if (status) {
+          return ctx.db
+            .query("feedbackItems")
+            .withIndex("by_project_status_and_created_at", (q) => {
+              const scoped = q.eq("projectSlug", board.slug).eq("status", status);
+              if (beforeCreatedAt === undefined) return scoped;
+              return beforeId !== undefined
+                ? scoped.lte("createdAt", beforeCreatedAt)
+                : scoped.lt("createdAt", beforeCreatedAt);
+            })
+            .order("desc");
+        }
+        return ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_and_created_at", (q) => {
+            const scoped = q.eq("projectSlug", board.slug);
+            if (beforeCreatedAt === undefined) return scoped;
+            return beforeId !== undefined
+              ? scoped.lte("createdAt", beforeCreatedAt)
+              : scoped.lt("createdAt", beforeCreatedAt);
+          })
+          .order("desc");
+      }
+
+      if (sort === "top") {
+        if (status) {
+          return ctx.db
+            .query("feedbackItems")
+            .withIndex("by_project_status_and_net_score", (q) => {
+              const scoped = q.eq("projectSlug", board.slug).eq("status", status);
+              if (segment === "sameScore" && beforeScore !== undefined) {
+                const same = scoped.eq("netScore", beforeScore);
+                if (beforeCreatedAt === undefined) return same;
+                return beforeId !== undefined
+                  ? same.lte("createdAt", beforeCreatedAt)
+                  : same.lt("createdAt", beforeCreatedAt);
+              }
+              if (segment === "lowerScore" && beforeScore !== undefined) {
+                return scoped.lt("netScore", beforeScore);
+              }
+              return scoped;
+            })
+            .order("desc");
+        }
+        return ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_and_net_score", (q) => {
+            const scoped = q.eq("projectSlug", board.slug);
+            if (segment === "sameScore" && beforeScore !== undefined) {
+              const same = scoped.eq("netScore", beforeScore);
+              if (beforeCreatedAt === undefined) return same;
+              return beforeId !== undefined
+                ? same.lte("createdAt", beforeCreatedAt)
+                : same.lt("createdAt", beforeCreatedAt);
+            }
+            if (segment === "lowerScore" && beforeScore !== undefined) {
+              return scoped.lt("netScore", beforeScore);
+            }
+            return scoped;
+          })
+          .order("desc");
+      }
+
+      // sort === "trending"
+      if (status) {
+        return ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_status_and_trending_score", (q) => {
+            const scoped = q.eq("projectSlug", board.slug).eq("status", status);
+            if (segment === "sameScore" && beforeScore !== undefined) {
+              const same = scoped.eq("trendingScore", beforeScore);
+              if (beforeCreatedAt === undefined) return same;
+              return beforeId !== undefined
+                ? same.lte("createdAt", beforeCreatedAt)
+                : same.lt("createdAt", beforeCreatedAt);
+            }
+            if (segment === "lowerScore" && beforeScore !== undefined) {
+              return scoped.lt("trendingScore", beforeScore);
+            }
+            return scoped;
+          })
+          .order("desc");
+      }
+      return ctx.db
         .query("feedbackItems")
-        .withIndex("by_project_and_created_at", (q) => {
+        .withIndex("by_project_and_trending_score", (q) => {
           const scoped = q.eq("projectSlug", board.slug);
-          if (beforeCreatedAt === undefined) return scoped;
-          return beforeId !== undefined
-            ? scoped.lte("createdAt", beforeCreatedAt)
-            : scoped.lt("createdAt", beforeCreatedAt);
+          if (segment === "sameScore" && beforeScore !== undefined) {
+            const same = scoped.eq("trendingScore", beforeScore);
+            if (beforeCreatedAt === undefined) return same;
+            return beforeId !== undefined
+              ? same.lte("createdAt", beforeCreatedAt)
+              : same.lt("createdAt", beforeCreatedAt);
+          }
+          if (segment === "lowerScore" && beforeScore !== undefined) {
+            return scoped.lt("trendingScore", beforeScore);
+          }
+          return scoped;
         })
         .order("desc");
+    })();
 
-  const filteredQuery = baseQuery.filter((q) => {
-    const conditions = [q.neq(q.field("visibility"), "removed")];
-    if (isSearch || !isManager) {
-      conditions.push(q.neq(q.field("published"), false));
-      conditions.push(q.neq(q.field("visibility"), "hidden"));
-    }
-    if (kind) {
-      if (kind === "feature") {
-        conditions.push(q.or(q.eq(q.field("kind"), "feature"), q.eq(q.field("kind"), undefined)));
-      } else {
-        conditions.push(q.eq(q.field("kind"), kind));
+    return base.filter((q) => {
+      const conditions = [q.neq(q.field("visibility"), "removed")];
+      if (isSearch || !isManager) {
+        conditions.push(q.neq(q.field("published"), false));
+        conditions.push(q.neq(q.field("visibility"), "hidden"));
       }
-    }
-    return conditions.length === 1 ? conditions[0]! : q.and(...conditions);
-  });
+      if (kind) {
+        if (kind === "feature") {
+          conditions.push(q.or(q.eq(q.field("kind"), "feature"), q.eq(q.field("kind"), undefined)));
+        } else {
+          conditions.push(q.eq(q.field("kind"), kind));
+        }
+      }
+      return conditions.length === 1 ? conditions[0]! : q.and(...conditions);
+    });
+  };
+
+  const segments: readonly ("all" | "sameScore" | "lowerScore")[] =
+    sort !== "recent" && beforeScore !== undefined
+      ? beforeCreatedAt !== undefined
+        ? ["sameScore", "lowerScore"]
+        : ["lowerScore"]
+      : ["all"];
 
   const collected: Doc<"feedbackItems">[] = [];
   let scanned = 0;
+  let boundaryScore: number | undefined;
   let boundaryCreatedAt: number | undefined;
+  let done = false;
 
-  for await (const item of filteredQuery) {
-    scanned += 1;
-    if (boundaryCreatedAt !== undefined && item.createdAt < boundaryCreatedAt) {
-      break;
-    }
-    if (!isBeforeCursor(item, convexId(item), beforeCreatedAt, beforeId)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
-      continue;
-    }
-    if (isSearch && !isFeedbackItemPublished(board, item)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
-      continue;
-    }
-    if (categoryKey) {
-      const itemCategoryKey = item.categoryKey ?? item.category.trim().toLowerCase();
-      if (itemCategoryKey !== categoryKey) {
-        if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+  for (const segment of segments) {
+    if (done) break;
+    for await (const item of buildFilteredStream(segment)) {
+      scanned += 1;
+      const score = sort === "recent" ? 0 : itemRankScore(item, sort, board);
+      if (boundaryCreatedAt !== undefined) {
+        if (sort === "recent") {
+          if (item.createdAt < boundaryCreatedAt) {
+            done = true;
+            break;
+          }
+        } else if (
+          boundaryScore !== undefined &&
+          (score < boundaryScore || (score === boundaryScore && item.createdAt < boundaryCreatedAt))
+        ) {
+          done = true;
+          break;
+        }
+      }
+
+      const itemId = convexId(item);
+      const passesCursor =
+        sort === "recent"
+          ? isBeforeCursor(item, itemId, beforeCreatedAt, beforeId)
+          : isBeforeRankedCursor(item, score, itemId, beforeScore, beforeCreatedAt, beforeId);
+      if (!passesCursor) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
+          done = true;
+          break;
+        }
         continue;
       }
-    }
-    if (queryTokens.length > 0 && !matchesSearchTokens(item, queryTokens)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
-      continue;
-    }
-    collected.push(item);
-    if (collected.length > limit && boundaryCreatedAt === undefined) {
-      // Finish scanning the current millisecond group so equal-timestamp tie-breakers stay deterministic.
-      boundaryCreatedAt = item.createdAt;
-    }
-    if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
-      break;
+      if (isSearch && !isFeedbackItemPublished(board, item)) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
+          done = true;
+          break;
+        }
+        continue;
+      }
+      if (categoryKey) {
+        const itemCategoryKey = item.categoryKey ?? item.category.trim().toLowerCase();
+        if (itemCategoryKey !== categoryKey) {
+          if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
+            done = true;
+            break;
+          }
+          continue;
+        }
+      }
+      if (queryTokens.length > 0 && !matchesSearchTokens(item, queryTokens)) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
+          done = true;
+          break;
+        }
+        continue;
+      }
+
+      collected.push(item);
+      if (collected.length > limit && boundaryCreatedAt === undefined) {
+        // Finish scanning the current (score, createdAt) tie group so id-desc tie-breakers stay deterministic.
+        boundaryScore = score;
+        boundaryCreatedAt = item.createdAt;
+      }
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
+        done = true;
+        break;
+      }
     }
   }
 
-  collected.sort(compareNewestFirst);
+  collected.sort((a, b) => compareRanked(a, b, sort, board));
   return collected;
 }
 
@@ -256,7 +562,10 @@ export const status = query({
     items: v.array(feedbackItemValidator),
   }),
   handler: async (ctx) => {
-    const storedBoards = await ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards);
+    const [actor, storedBoards] = await Promise.all([
+      resolveActor(ctx),
+      ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards),
+    ]);
     const configured = storedBoards.length > 0;
     if (!configured) {
       return {
@@ -275,6 +584,7 @@ export const status = query({
 
     // Guests and public discovery read published, non-archived boards and bounded published items only.
     const publishedBoards = storedBoards.filter((board) => isBoardPublished(board));
+    const boardBySlug = new Map(publishedBoards.map((board) => [board.slug, board]));
     const perBoardCap = Math.max(
       1,
       Math.min(
@@ -305,12 +615,19 @@ export const status = query({
       perBoardItems,
       COMMUNITY_QUERY_LIMITS.maxPortalStatusItemsTotal,
     );
+    const viewerVotes = await resolveViewerVotesForItems(ctx, actor, boardBySlug, visibleItems);
 
     return {
       state: "ready" as const,
       configured: true,
       boards: publishedBoards.map(toPortalBoard),
-      items: visibleItems.map(toPublicFeedbackItem),
+      items: visibleItems.map((item) =>
+        toPublicFeedbackItem(
+          item,
+          boardBySlug.get(item.projectSlug) ?? {},
+          viewerVotes.get(convexId(item)) ?? null,
+        ),
+      ),
     };
   },
 });
@@ -318,11 +635,13 @@ export const status = query({
 export const getBoard = query({
   args: {
     slug: v.string(),
+    sort: v.optional(feedbackSortValidator),
     q: v.optional(v.string()),
     status: v.optional(feedbackStatusValidator),
     kind: v.optional(feedbackKindValidator),
     category: v.optional(v.string()),
     limit: v.optional(v.number()),
+    beforeScore: v.optional(v.number()),
     beforeCreatedAt: v.optional(v.number()),
     beforeId: v.optional(v.string()),
   },
@@ -336,14 +655,17 @@ export const getBoard = query({
       submissionsEnabled: v.boolean(),
       discussionsEnabled: v.boolean(),
       votingEnabled: v.boolean(),
+      votingMode: boardVotingModeValidator,
       version: v.number(),
       items: v.array(feedbackItemValidator),
       hasMore: v.boolean(),
+      nextBeforeScore: v.optional(v.number()),
       nextBeforeCreatedAt: v.optional(v.number()),
       nextBeforeId: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, args) => {
+    const sort: FeedbackSort = args.sort ?? "recent";
     const limit =
       args.limit !== undefined
         ? validateRateLimitNumber(args.limit, {
@@ -383,11 +705,13 @@ export const getBoard = query({
         : await queryBoardItemsPage(ctx, {
             board,
             isManager,
+            sort,
             searchQuery,
             status: args.status,
             kind: args.kind,
             categoryKey,
             limit,
+            beforeScore: args.beforeScore,
             beforeCreatedAt: args.beforeCreatedAt,
             beforeId: args.beforeId,
           });
@@ -395,6 +719,13 @@ export const getBoard = query({
     const hasMore = visible.length > limit;
     const page = visible.slice(0, limit);
     const last = page[page.length - 1];
+    const votingMode = getBoardVotingMode(board);
+    const viewerVotes = await resolveViewerVotesForItems(
+      ctx,
+      actor,
+      new Map([[board.slug, board]]),
+      page,
+    );
 
     return {
       id: convexId(board),
@@ -403,12 +734,19 @@ export const getBoard = query({
       archived: board.archived === true,
       submissionsEnabled: board.submissionsEnabled !== false,
       discussionsEnabled: board.discussionsEnabled !== false,
-      votingEnabled: board.votingEnabled !== false,
+      votingEnabled: votingMode !== "disabled",
+      votingMode,
       version: board.version ?? 1,
-      items: page.map(toPublicFeedbackItem),
+      items: page.map((item) =>
+        toPublicFeedbackItem(item, board, viewerVotes.get(convexId(item)) ?? null),
+      ),
       hasMore,
       ...(hasMore && last
-        ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: convexId(last) }
+        ? {
+            ...(sort !== "recent" ? { nextBeforeScore: itemRankScore(last, sort, board) } : {}),
+            nextBeforeCreatedAt: last.createdAt,
+            nextBeforeId: convexId(last),
+          }
         : {}),
     };
   },
@@ -488,7 +826,7 @@ export const suggestSimilar = query({
       .filter((entry) => entry.score > 0);
     scored.sort((a, b) => b.score - a.score || compareNewestFirst(a.item, b.item));
 
-    return scored.slice(0, limit).map((entry) => toSimilarFeedbackItem(entry.item));
+    return scored.slice(0, limit).map((entry) => toSimilarFeedbackItem(entry.item, board));
   },
 });
 
@@ -520,7 +858,13 @@ export const getItem = query({
     if (!item || !canReadFeedbackItem(actor, board, item)) {
       return null;
     }
-    return toPublicFeedbackItem(item);
+    const viewerVotes = await resolveViewerVotesForItems(
+      ctx,
+      actor,
+      new Map([[board.slug, board]]),
+      [item],
+    );
+    return toPublicFeedbackItem(item, board, viewerVotes.get(convexId(item)) ?? null);
   },
 });
 
@@ -596,7 +940,17 @@ export const submitFeedback = mutation({
             { field: "requestId" },
           );
         }
-        return toPublicFeedbackItem(existingItem);
+        const existingVote = await ctx.db
+          .query("feedbackVotes")
+          .withIndex("by_item_and_user", (q) =>
+            q.eq("feedbackItemId", convexId(existingItem)).eq("authUserId", actor.authUserId),
+          )
+          .unique();
+        return toPublicFeedbackItem(
+          existingItem,
+          board,
+          getEffectiveVoteDirection(existingVote, board, existingItem.kind ?? "feature"),
+        );
       }
     }
 
@@ -646,6 +1000,8 @@ export const submitFeedback = mutation({
 
     const categoryKey = category.toLowerCase();
     const searchText = buildFeedbackSearchText(title, summary, category);
+    const votingMode = getBoardVotingMode(board);
+    const initialPositiveVote = votingMode !== "disabled";
     const insertedId = await ctx.db.insert("feedbackItems", {
       boardId,
       projectSlug: board.slug,
@@ -658,7 +1014,13 @@ export const submitFeedback = mutation({
       categoryKey,
       visibility: "public",
       version: 1,
-      votes: 1,
+      votes: initialPositiveVote ? 1 : 0,
+      upvotes: initialPositiveVote ? 1 : 0,
+      downvotes: 0,
+      netScore: initialPositiveVote ? 1 : 0,
+      trendingUpvotes: initialPositiveVote ? 1 : 0,
+      trendingDownvotes: 0,
+      trendingScore: initialPositiveVote ? 1 : 0,
       commentCount: 0,
       authorAuthUserId: actor.authUserId,
       authorName: participant.displayName,
@@ -669,6 +1031,26 @@ export const submitFeedback = mutation({
       searchText,
       comments: [],
     });
+
+    if (initialPositiveVote) {
+      const trendingExpiresAt = now + COMMUNITY_VOTING_LIMITS.trendingWindowMs;
+      const voteId = await ctx.db.insert("feedbackVotes", {
+        boardId,
+        feedbackItemId: insertedId,
+        authUserId: actor.authUserId,
+        direction: "up",
+        policyEpoch: board.positivePolicyEpoch ?? 0,
+        castAt: now,
+        trendingExpiresAt,
+        updatedAt: now,
+      });
+      const jobId = await ctx.scheduler.runAt(
+        trendingExpiresAt,
+        internal.portal.expireTrendingVote,
+        { voteId, expectedCastAt: now },
+      );
+      await ctx.db.patch(voteId, { trendingExpiryJobId: jobId });
+    }
 
     if (requestId !== undefined && requestHash !== undefined) {
       const expiredReceipts = await ctx.db
@@ -702,7 +1084,7 @@ export const submitFeedback = mutation({
     if (!created) {
       throw communityError("not_found", "Feedback item could not be loaded after creation.");
     }
-    return toPublicFeedbackItem(created);
+    return toPublicFeedbackItem(created, board, initialPositiveVote ? "up" : null);
   },
 });
 
@@ -735,7 +1117,30 @@ export const deleteFeedbackItem = mutation({
     }
 
     const wasPublished = getFeedbackItemVisibility(item) === "public";
-    await ctx.db.delete(convexId(item));
+    const itemId = convexId(item);
+    await ctx.db.delete(itemId);
+
+    // Clean up associated vote records in bounded batches so deleted requests leave no dangling rows or jobs.
+    const itemVotes = await ctx.db
+      .query("feedbackVotes")
+      .withIndex("by_item_and_user", (q) => q.eq("feedbackItemId", itemId))
+      .take(COMMUNITY_VOTING_LIMITS.voteCleanupBatchSize + 1);
+    const votesToDelete = itemVotes.slice(0, COMMUNITY_VOTING_LIMITS.voteCleanupBatchSize);
+    for (const vote of votesToDelete) {
+      if (vote.trendingExpiryJobId) {
+        try {
+          await ctx.scheduler.cancel(vote.trendingExpiryJobId);
+        } catch {
+          // Scheduled job may already have run or been canceled.
+        }
+      }
+      await ctx.db.delete(convexId(vote));
+    }
+    if (itemVotes.length > COMMUNITY_VOTING_LIMITS.voteCleanupBatchSize) {
+      await ctx.scheduler.runAfter(0, internal.portal.cleanupDeletedItemVotes, {
+        feedbackItemId: itemId,
+      });
+    }
 
     if (wasPublished) {
       let nextPublishedCount: number;
@@ -780,8 +1185,337 @@ export const deleteFeedbackItem = mutation({
   },
 });
 
-// Idempotent operator backfill for deployments upgrading from pre-KAN-139 feedbackItems
-// that lacked kind, visibility, categoryKey, version, updatedAt, or searchText.
+// Single transactional mutation for casting, switching, and removing a vote on a canonical request.
+// Keyed by (feedbackItemId, authUserId); identical retries are no-ops and never consume rate limits.
+export const setVote = mutation({
+  args: {
+    boardId: v.string(),
+    itemId: v.string(),
+    direction: viewerVoteValidator,
+  },
+  returns: v.object({
+    boardId: v.string(),
+    itemId: v.string(),
+    changed: v.boolean(),
+    viewerVote: viewerVoteValidator,
+    upvotes: v.number(),
+    downvotes: v.number(),
+    affectedCount: v.number(),
+    netScore: v.number(),
+    trendingScore: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const { actor, board } = await requireBoardParticipation(ctx, args.boardId, "vote");
+    const boardId = convexId(board);
+    const votingMode = getBoardVotingMode(board);
+
+    const normalizedItemId = ctx.db.normalizeId("feedbackItems", args.itemId);
+    if (!normalizedItemId) {
+      throw communityError("not_found", "Feedback item not found.");
+    }
+    const item = await ctx.db.get(normalizedItemId);
+    if (
+      !item ||
+      (item.boardId !== undefined && item.boardId !== boardId) ||
+      item.projectSlug !== board.slug ||
+      !isFeedbackItemPublished(board, item)
+    ) {
+      throw communityError("not_found", "Feedback item not found on this board.");
+    }
+
+    const itemKind: FeedbackKind = item.kind ?? "feature";
+    if (args.direction === "down") {
+      if (itemKind === "bug") {
+        throw communityError("invalid_input", "Bug reports only support affected counts.", {
+          field: "direction",
+        });
+      }
+      if (votingMode !== "up_down") {
+        throw communityError("invalid_input", "Downvoting is disabled on this board.", {
+          field: "direction",
+        });
+      }
+    }
+
+    const existingVote = await ctx.db
+      .query("feedbackVotes")
+      .withIndex("by_item_and_user", (q) =>
+        q.eq("feedbackItemId", normalizedItemId).eq("authUserId", actor.authUserId),
+      )
+      .unique();
+    const previousDirection = getEffectiveVoteDirection(existingVote, board, itemKind);
+
+    if (previousDirection === args.direction) {
+      const counts = computeEffectiveVoteCounts(item, board);
+      return {
+        boardId,
+        itemId: normalizedItemId,
+        changed: false,
+        viewerVote: previousDirection,
+        upvotes: counts.upvotes,
+        downvotes: counts.downvotes,
+        affectedCount: counts.affectedCount,
+        netScore: counts.netScore,
+        trendingScore: counts.trendingScore,
+      };
+    }
+
+    await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+    await ensureParticipantRecord(ctx, actor, now);
+
+    let upvotes = getRawItemUpvotes(item);
+    let downvotes = votingMode === "up_down" && itemKind !== "bug" ? getRawItemDownvotes(item) : 0;
+    let trendingUpvotes = Math.max(0, item.trendingUpvotes ?? 0);
+    let trendingDownvotes =
+      votingMode === "up_down" && itemKind !== "bug" ? Math.max(0, item.trendingDownvotes ?? 0) : 0;
+
+    const wasCountedInTrending =
+      previousDirection !== null &&
+      existingVote !== null &&
+      existingVote.trendingExpiresAt !== undefined;
+
+    if (existingVote?.trendingExpiryJobId) {
+      try {
+        await ctx.scheduler.cancel(existingVote.trendingExpiryJobId);
+      } catch {
+        // Ignore if the previous expiry job already ran or was canceled.
+      }
+    }
+
+    if (previousDirection === "up") {
+      upvotes = Math.max(0, upvotes - 1);
+      if (wasCountedInTrending) {
+        trendingUpvotes = Math.max(0, trendingUpvotes - 1);
+      }
+    } else if (previousDirection === "down") {
+      downvotes = Math.max(0, downvotes - 1);
+      if (wasCountedInTrending) {
+        trendingDownvotes = Math.max(0, trendingDownvotes - 1);
+      }
+    }
+
+    if (args.direction !== null) {
+      const trendingExpiresAt = now + COMMUNITY_VOTING_LIMITS.trendingWindowMs;
+      const policyEpoch =
+        args.direction === "down"
+          ? (board.downvotePolicyEpoch ?? 0)
+          : (board.positivePolicyEpoch ?? 0);
+      if (args.direction === "up") {
+        upvotes += 1;
+        trendingUpvotes += 1;
+      } else {
+        downvotes += 1;
+        trendingDownvotes += 1;
+      }
+
+      let voteId: Id<"feedbackVotes">;
+      if (existingVote) {
+        voteId = convexId(existingVote);
+        await ctx.db.patch(voteId, {
+          direction: args.direction,
+          policyEpoch,
+          castAt: now,
+          trendingExpiresAt,
+          trendingExpiryJobId: undefined,
+          updatedAt: now,
+        });
+      } else {
+        voteId = await ctx.db.insert("feedbackVotes", {
+          boardId,
+          feedbackItemId: normalizedItemId,
+          authUserId: actor.authUserId,
+          direction: args.direction,
+          policyEpoch,
+          castAt: now,
+          trendingExpiresAt,
+          updatedAt: now,
+        });
+      }
+      const jobId = await ctx.scheduler.runAt(
+        trendingExpiresAt,
+        internal.portal.expireTrendingVote,
+        { voteId, expectedCastAt: now },
+      );
+      await ctx.db.patch(voteId, { trendingExpiryJobId: jobId });
+    } else if (existingVote) {
+      await ctx.db.delete(convexId(existingVote));
+    }
+
+    const netScore = computeNetScoreForPolicy(upvotes, downvotes, votingMode, itemKind);
+    const trendingScore = computeNetScoreForPolicy(
+      trendingUpvotes,
+      trendingDownvotes,
+      votingMode,
+      itemKind,
+    );
+
+    await ctx.db.patch(normalizedItemId, {
+      votes: netScore,
+      upvotes,
+      downvotes,
+      netScore,
+      trendingUpvotes,
+      trendingDownvotes,
+      trendingScore,
+    });
+
+    return {
+      boardId,
+      itemId: normalizedItemId,
+      changed: true,
+      viewerVote: args.direction,
+      upvotes,
+      downvotes,
+      affectedCount: itemKind === "bug" ? upvotes : 0,
+      netScore,
+      trendingScore,
+    };
+  },
+});
+
+async function expireSingleTrendingVote(
+  ctx: MutationCtx,
+  vote: Doc<"feedbackVotes">,
+  now: number,
+): Promise<boolean> {
+  if (vote.trendingExpiresAt === undefined || vote.trendingExpiresAt > now) {
+    return false;
+  }
+  await ctx.db.patch(convexId(vote), {
+    trendingExpiresAt: undefined,
+    trendingExpiryJobId: undefined,
+  });
+
+  const [item, board] = await Promise.all([
+    ctx.db.get(vote.feedbackItemId),
+    ctx.db.get(vote.boardId),
+  ]);
+  if (!item || !board) {
+    return true;
+  }
+
+  const itemKind: FeedbackKind = item.kind ?? "feature";
+  const effective = getEffectiveVoteDirection(vote, board, itemKind);
+  if (effective !== vote.direction) {
+    return true;
+  }
+
+  const votingMode = getBoardVotingMode(board);
+  const nextTrendingUp =
+    vote.direction === "up"
+      ? Math.max(0, (item.trendingUpvotes ?? 0) - 1)
+      : Math.max(0, item.trendingUpvotes ?? 0);
+  const nextTrendingDown =
+    vote.direction === "down"
+      ? Math.max(0, (item.trendingDownvotes ?? 0) - 1)
+      : Math.max(0, item.trendingDownvotes ?? 0);
+  const nextTrendingScore = computeNetScoreForPolicy(
+    nextTrendingUp,
+    nextTrendingDown,
+    votingMode,
+    itemKind,
+  );
+  await ctx.db.patch(convexId(item), {
+    trendingUpvotes: nextTrendingUp,
+    trendingDownvotes: nextTrendingDown,
+    trendingScore: nextTrendingScore,
+  });
+  return true;
+}
+
+export const expireTrendingVote = internalMutation({
+  args: {
+    voteId: v.id("feedbackVotes"),
+    expectedCastAt: v.number(),
+  },
+  returns: v.object({
+    expired: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const vote = await ctx.db.get(args.voteId);
+    if (!vote || vote.castAt !== args.expectedCastAt) {
+      return { expired: false };
+    }
+    const expired = await expireSingleTrendingVote(ctx, vote, now);
+    return { expired };
+  },
+});
+
+// Bounded safety-net sweep invoked by crons.ts (and operator maintenance) to expire any due trending votes.
+export const expireDueTrendingVotes = internalMutation({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    expired: v.number(),
+    hasMore: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const limit =
+      args.limit !== undefined
+        ? validateRateLimitNumber(args.limit, { field: "limit", min: 1, max: 200 })
+        : COMMUNITY_VOTING_LIMITS.trendingExpiryBatchSize;
+    const due = await ctx.db
+      .query("feedbackVotes")
+      .withIndex("by_trending_expires_at", (q) =>
+        q.gt("trendingExpiresAt", 0).lte("trendingExpiresAt", now),
+      )
+      .take(limit + 1);
+    const batch = due.slice(0, limit);
+    let expired = 0;
+    for (const vote of batch) {
+      if (await expireSingleTrendingVote(ctx, vote, now)) {
+        expired += 1;
+      }
+    }
+    const hasMore = due.length > limit;
+    if (hasMore) {
+      await ctx.scheduler.runAfter(0, internal.portal.expireDueTrendingVotes, { limit });
+    }
+    return { expired, hasMore };
+  },
+});
+
+export const cleanupDeletedItemVotes = internalMutation({
+  args: {
+    feedbackItemId: v.id("feedbackItems"),
+  },
+  returns: v.object({
+    deleted: v.number(),
+    hasMore: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const batchSize = COMMUNITY_VOTING_LIMITS.voteCleanupBatchSize;
+    const votes = await ctx.db
+      .query("feedbackVotes")
+      .withIndex("by_item_and_user", (q) => q.eq("feedbackItemId", args.feedbackItemId))
+      .take(batchSize + 1);
+    const toDelete = votes.slice(0, batchSize);
+    for (const vote of toDelete) {
+      if (vote.trendingExpiryJobId) {
+        try {
+          await ctx.scheduler.cancel(vote.trendingExpiryJobId);
+        } catch {
+          // Ignore already completed or canceled jobs.
+        }
+      }
+      await ctx.db.delete(convexId(vote));
+    }
+    const hasMore = votes.length > batchSize;
+    if (hasMore) {
+      await ctx.scheduler.runAfter(0, internal.portal.cleanupDeletedItemVotes, {
+        feedbackItemId: args.feedbackItemId,
+      });
+    }
+    return { deleted: toDelete.length, hasMore };
+  },
+});
+
+// Idempotent operator backfill for deployments upgrading from pre-KAN-140 feedbackItems
+// that lacked kind, visibility, categoryKey, version, updatedAt, searchText, or vote aggregates.
 export const backfillRequestMetadata = internalMutation({
   args: {
     limit: v.optional(v.number()),
@@ -805,11 +1539,22 @@ export const backfillRequestMetadata = internalMutation({
           q.eq(q.field("version"), undefined),
           q.eq(q.field("updatedAt"), undefined),
           q.eq(q.field("searchText"), undefined),
+          q.eq(q.field("upvotes"), undefined),
+          q.eq(q.field("downvotes"), undefined),
+          q.eq(q.field("netScore"), undefined),
+          q.eq(q.field("trendingUpvotes"), undefined),
+          q.eq(q.field("trendingDownvotes"), undefined),
+          q.eq(q.field("trendingScore"), undefined),
         ),
       )
       .take(limit + 1);
     const batch = candidates.slice(0, limit);
     for (const item of batch) {
+      const board = await ctx.db
+        .query("boards")
+        .withIndex("by_slug", (q) => q.eq("slug", item.projectSlug))
+        .unique();
+      const counts = computeEffectiveVoteCounts(item, board ?? {});
       await ctx.db.patch(convexId(item), {
         kind: item.kind ?? "feature",
         visibility: getFeedbackItemVisibility(item),
@@ -818,6 +1563,13 @@ export const backfillRequestMetadata = internalMutation({
         updatedAt: item.updatedAt ?? item.createdAt,
         searchText:
           item.searchText ?? buildFeedbackSearchText(item.title, item.summary, item.category),
+        votes: counts.netScore,
+        upvotes: counts.upvotes,
+        downvotes: counts.downvotes,
+        netScore: counts.netScore,
+        trendingUpvotes: counts.trendingUpvotes,
+        trendingDownvotes: counts.trendingDownvotes,
+        trendingScore: counts.trendingScore,
       });
     }
     return {
