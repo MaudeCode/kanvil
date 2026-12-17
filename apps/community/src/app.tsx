@@ -64,6 +64,7 @@ import {
   sanitizeBoardCategoryParam,
   sanitizeBoardSearchInput,
   serializePortalLocation,
+  sortFeedbackItems,
   type PortalRouteState,
 } from "./lib/filters.ts";
 import { isPlainLeftClick } from "./lib/navigation.ts";
@@ -480,7 +481,9 @@ function BoardRouteView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [busyVoteItemId, setBusyVoteItemId] = useState<string | null>(null);
-  const [voteError, setVoteError] = useState<string | null>(null);
+  const [voteErrorState, setVoteErrorState] = useState<{ scope: string; message: string } | null>(
+    null,
+  );
 
   const effectivePage = boardPage !== undefined ? boardPage : lastKnownBoard;
   const activeBoardId = effectivePage?.id ?? null;
@@ -546,7 +549,9 @@ function BoardRouteView({
   const votingMode: BoardVotingMode = configured
     ? (effectivePage?.votingMode ?? activeBoard.votingMode ?? "positive")
     : (activeBoard.votingMode ?? "positive");
-  const filterKey = JSON.stringify({ queryArgs, votingMode });
+  const viewerScopeKey = viewer?.authenticated ? viewer.participant.handle : "guest";
+  const filterKey = JSON.stringify({ queryArgs, votingMode, viewerScopeKey });
+  const voteError = voteErrorState?.scope === viewerScopeKey ? voteErrorState.message : null;
   const activePagination = pagination?.filterKey === filterKey ? pagination : null;
   const primaryItems = configured
     ? (effectivePage?.items ?? fallbackItems)
@@ -557,7 +562,14 @@ function BoardRouteView({
           votingMode,
         ),
       );
-  const boardItems = mergeUniqueFeedbackItems(primaryItems, activePagination?.extraItems ?? []);
+  const mergedBoardItems = mergeUniqueFeedbackItems(
+    primaryItems,
+    activePagination?.extraItems ?? [],
+  );
+  const boardItems =
+    configured && activePagination !== null && route.view === "feedback" && route.sort !== "recent"
+      ? sortFeedbackItems(mergedBoardItems, route.sort)
+      : mergedBoardItems;
   const hasMore = configured
     ? activePagination
       ? activePagination.hasMore
@@ -604,43 +616,122 @@ function BoardRouteView({
       if (canSignIn) {
         onOpenSignIn();
       } else {
-        setVoteError(t("community.manage.error.unauthenticated"));
+        setVoteErrorState({
+          scope: viewerScopeKey,
+          message: t("community.manage.error.unauthenticated"),
+        });
       }
       return;
     }
     const targetBoardId = activeBoardId ?? item.boardId;
     if (!targetBoardId || busyVoteItemId !== null) return;
+    const requestFilterKey = filterKey;
+    const loadedExtraCount = activePagination?.extraItems.length ?? 0;
     setBusyVoteItemId(item.id);
-    setVoteError(null);
+    setVoteErrorState(null);
     try {
       const result = await setVoteMutation({
         boardId: targetBoardId,
         itemId: item.id,
         direction,
       });
-      setPagination((current) => {
-        if (!current || current.filterKey !== filterKey) return current;
-        if (!current.extraItems.some((candidate) => candidate.id === item.id)) return current;
-        return {
-          ...current,
-          extraItems: current.extraItems.map((candidate) =>
-            candidate.id === item.id
-              ? {
-                  ...candidate,
-                  votes: result.netScore,
-                  upvotes: result.upvotes,
-                  downvotes: result.downvotes,
-                  affectedCount: result.affectedCount,
-                  netScore: result.netScore,
-                  trendingScore: result.trendingScore,
-                  viewerVote: result.viewerVote,
-                }
-              : candidate,
-          ),
-        };
-      });
+      if (loadedExtraCount > 0 && route.view === "feedback" && route.sort !== "recent") {
+        // Reconcile loaded ranked pages and cursor against the server so rank changes stay ordered.
+        let reconciled = false;
+        try {
+          const targetTotal = pageLimit + loadedExtraCount;
+          const collected: FeedbackItem[] = [];
+          let cursorScore: number | undefined;
+          let cursorCreatedAt: number | undefined;
+          let cursorId: string | undefined;
+          let lastHasMore = false;
+          while (collected.length < targetTotal) {
+            const remaining = targetTotal - collected.length;
+            const chunkLimit = Math.min(COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit, remaining);
+            const refreshed = await convexClient.query(api.portal.getBoard, {
+              ...queryArgs,
+              limit: chunkLimit,
+              ...(cursorScore !== undefined ? { beforeScore: cursorScore } : {}),
+              ...(cursorCreatedAt !== undefined ? { beforeCreatedAt: cursorCreatedAt } : {}),
+              ...(cursorId !== undefined ? { beforeId: cursorId } : {}),
+            });
+            if (!refreshed) {
+              lastHasMore = false;
+              cursorScore = undefined;
+              cursorCreatedAt = undefined;
+              cursorId = undefined;
+              break;
+            }
+            collected.push(...refreshed.items);
+            lastHasMore = refreshed.hasMore;
+            cursorScore = refreshed.nextBeforeScore;
+            cursorCreatedAt = refreshed.nextBeforeCreatedAt;
+            cursorId = refreshed.nextBeforeId;
+            if (!refreshed.hasMore || refreshed.items.length === 0) break;
+          }
+          setPagination((current) => {
+            if (current && current.filterKey !== requestFilterKey) return current;
+            return {
+              filterKey: requestFilterKey,
+              extraItems: collected.slice(pageLimit),
+              hasMore: lastHasMore,
+              ...(cursorScore !== undefined ? { nextBeforeScore: cursorScore } : {}),
+              ...(cursorCreatedAt !== undefined ? { nextBeforeCreatedAt: cursorCreatedAt } : {}),
+              ...(cursorId !== undefined ? { nextBeforeId: cursorId } : {}),
+            };
+          });
+          reconciled = true;
+        } catch {
+          // Fall back to patching the voted item locally; mergedBoardItems still re-sorts it.
+        }
+        if (!reconciled) {
+          setPagination((current) => {
+            if (!current || current.filterKey !== requestFilterKey) return current;
+            if (!current.extraItems.some((candidate) => candidate.id === item.id)) return current;
+            return {
+              ...current,
+              extraItems: current.extraItems.map((candidate) =>
+                candidate.id === item.id
+                  ? {
+                      ...candidate,
+                      votes: result.netScore,
+                      upvotes: result.upvotes,
+                      downvotes: result.downvotes,
+                      affectedCount: result.affectedCount,
+                      netScore: result.netScore,
+                      trendingScore: result.trendingScore,
+                      viewerVote: result.viewerVote,
+                    }
+                  : candidate,
+              ),
+            };
+          });
+        }
+      } else {
+        setPagination((current) => {
+          if (!current || current.filterKey !== requestFilterKey) return current;
+          if (!current.extraItems.some((candidate) => candidate.id === item.id)) return current;
+          return {
+            ...current,
+            extraItems: current.extraItems.map((candidate) =>
+              candidate.id === item.id
+                ? {
+                    ...candidate,
+                    votes: result.netScore,
+                    upvotes: result.upvotes,
+                    downvotes: result.downvotes,
+                    affectedCount: result.affectedCount,
+                    netScore: result.netScore,
+                    trendingScore: result.trendingScore,
+                    viewerVote: result.viewerVote,
+                  }
+                : candidate,
+            ),
+          };
+        });
+      }
     } catch (error) {
-      setVoteError(formatCommunityError(error));
+      setVoteErrorState({ scope: viewerScopeKey, message: formatCommunityError(error) });
     } finally {
       setBusyVoteItemId(null);
     }
@@ -718,7 +809,7 @@ function BoardRouteView({
           filter={route}
           busyVoteItemId={busyVoteItemId}
           voteError={voteError}
-          onDismissVoteError={() => setVoteError(null)}
+          onDismissVoteError={() => setVoteErrorState(null)}
           onChangeFilter={(filter) =>
             onReplaceRoute({
               kind: "board",
@@ -741,7 +832,7 @@ function BoardRouteView({
           filter={route}
           busyVoteItemId={busyVoteItemId}
           voteError={voteError}
-          onDismissVoteError={() => setVoteError(null)}
+          onDismissVoteError={() => setVoteErrorState(null)}
           onChangeFilter={(filter) =>
             onReplaceRoute({
               kind: "board",

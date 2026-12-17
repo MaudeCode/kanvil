@@ -266,6 +266,82 @@ async function queryBoardItemsPage(
   }
   const queryTokens = isSearch ? tokenizeSearchText(searchQuery) : [];
 
+  // On upgraded deployments before backfillRequestMetadata finishes, unbackfilled items lack
+  // stored netScore/trendingScore index keys even though itemRankScore derives their effective score.
+  // A 1-row index probe detects this in O(1) so backfilled boards stay on the pure indexed stream.
+  const hasUnbackfilledRankedItems =
+    sort !== "recent" &&
+    (
+      await ctx.db
+        .query("feedbackItems")
+        .withIndex(
+          sort === "top" ? "by_project_and_net_score" : "by_project_and_trending_score",
+          (q) =>
+            sort === "top"
+              ? q.eq("projectSlug", board.slug).eq("netScore", undefined)
+              : q.eq("projectSlug", board.slug).eq("trendingScore", undefined),
+        )
+        .take(1)
+    ).length > 0;
+
+  if (hasUnbackfilledRankedItems) {
+    const legacyBase = status
+      ? ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_status_and_created_at", (q) =>
+            q.eq("projectSlug", board.slug).eq("status", status),
+          )
+          .order("desc")
+      : ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_and_created_at", (q) => q.eq("projectSlug", board.slug))
+          .order("desc");
+    const legacyStream = legacyBase.filter((q) => {
+      const conditions = [q.neq(q.field("visibility"), "removed")];
+      if (isSearch || !isManager) {
+        conditions.push(q.neq(q.field("published"), false));
+        conditions.push(q.neq(q.field("visibility"), "hidden"));
+      }
+      if (kind) {
+        if (kind === "feature") {
+          conditions.push(q.or(q.eq(q.field("kind"), "feature"), q.eq(q.field("kind"), undefined)));
+        } else {
+          conditions.push(q.eq(q.field("kind"), kind));
+        }
+      }
+      return conditions.length === 1 ? conditions[0]! : q.and(...conditions);
+    });
+    const matched: Doc<"feedbackItems">[] = [];
+    let scannedLegacy = 0;
+    for await (const item of legacyStream) {
+      scannedLegacy += 1;
+      if (isSearch && !isFeedbackItemPublished(board, item)) {
+        if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+        continue;
+      }
+      if (categoryKey) {
+        const itemCategoryKey = item.categoryKey ?? item.category.trim().toLowerCase();
+        if (itemCategoryKey !== categoryKey) {
+          if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+          continue;
+        }
+      }
+      if (queryTokens.length > 0 && !matchesSearchTokens(item, queryTokens)) {
+        if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+        continue;
+      }
+      const score = itemRankScore(item, sort, board);
+      if (
+        isBeforeRankedCursor(item, score, convexId(item), beforeScore, beforeCreatedAt, beforeId)
+      ) {
+        matched.push(item);
+      }
+      if (scannedLegacy >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+    }
+    matched.sort((a, b) => compareRanked(a, b, sort, board));
+    return matched.slice(0, limit + 1);
+  }
+
   const buildFilteredStream = (
     segment: "all" | "sameScore" | "lowerScore",
   ): AsyncIterable<Doc<"feedbackItems">> => {

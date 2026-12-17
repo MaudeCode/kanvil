@@ -202,6 +202,66 @@ describe("community portal query", () => {
     expect(secondBackfill).toEqual({ patched: 0, hasMore: false });
   });
 
+  it("ranks and paginates unbackfilled legacy items accurately before backfillRequestMetadata runs", async () => {
+    const t = convexTest(schema, modules);
+    await t.run(async (ctx) => {
+      const boardId = await ctx.db.insert("boards", {
+        slug: "legacy-rank",
+        name: "Legacy Rank",
+        summary: "Upgraded board with pre-backfill votes.",
+        published: true,
+        archived: false,
+      });
+      const base = 1_765_000_000_000;
+      const entries = [
+        { slug: "oldest-highest", votes: 100, createdAt: base + 1000 },
+        { slug: "mid-low", votes: 8, createdAt: base + 2000 },
+        { slug: "mid-high", votes: 9, createdAt: base + 3000 },
+        { slug: "newest-ten", votes: 10, createdAt: base + 4000 },
+      ];
+      for (const entry of entries) {
+        await ctx.db.insert("feedbackItems", {
+          boardId,
+          projectSlug: "legacy-rank",
+          slug: entry.slug,
+          title: `Legacy ${entry.slug}`,
+          summary: "Pre-backfill document without stored netScore.",
+          status: "under_review",
+          category: "General",
+          votes: entry.votes,
+          commentCount: 0,
+          authorName: "Synthetic Tester",
+          published: true,
+          createdAt: entry.createdAt,
+          comments: [],
+        });
+      }
+    });
+
+    const seen: string[] = [];
+    let beforeScore: number | undefined;
+    let beforeCreatedAt: number | undefined;
+    let beforeId: string | undefined;
+    for (let guard = 0; guard < 6; guard += 1) {
+      const page = await t.query(api.portal.getBoard, {
+        slug: "legacy-rank",
+        sort: "top",
+        limit: 1,
+        ...(beforeScore !== undefined ? { beforeScore } : {}),
+        ...(beforeCreatedAt !== undefined ? { beforeCreatedAt } : {}),
+        ...(beforeId !== undefined ? { beforeId } : {}),
+      });
+      expect(page).not.toBeNull();
+      if (!page) break;
+      seen.push(...page.items.map((item) => item.slug));
+      if (!page.hasMore) break;
+      beforeScore = page.nextBeforeScore;
+      beforeCreatedAt = page.nextBeforeCreatedAt;
+      beforeId = page.nextBeforeId;
+    }
+    expect(seen).toEqual(["oldest-highest", "newest-ten", "mid-high", "mid-low"]);
+  });
+
   it("advances search pagination newest-first across more than 200 matching requests on one board", async () => {
     const t = convexTest(schema, modules);
     const totalMatches = 225;
