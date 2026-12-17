@@ -198,6 +198,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_feedback_item", ["feedbackItemId", "position"])
+    .index("by_feedback_item_and_parent", ["feedbackItemId", "parentKind", "position"])
     .index("by_comment", ["commentId", "position"])
     .index("by_owner", ["ownerAuthUserId", "createdAt"])
     .index("by_storage_id", ["storageId"])

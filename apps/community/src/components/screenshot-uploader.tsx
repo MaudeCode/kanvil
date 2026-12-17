@@ -8,6 +8,8 @@ import type { AttachmentParentKind } from "../../convex/exampleContent.ts";
 import { COMMUNITY_ATTACHMENT_LIMITS } from "../../convex/policy.ts";
 import {
   formatAttachmentSize,
+  reconcileInterruptedAttachmentDrafts,
+  revokeAttachmentPreviewUrls,
   uploadBytesWithProgress,
   validateClientImageFile,
   type AttachmentUploadController,
@@ -30,13 +32,6 @@ function createPreviewObjectUrl(file: File): string | null {
     return URL.createObjectURL(file);
   } catch {
     return null;
-  }
-}
-
-function revokePreviewObjectUrl(url: string | null) {
-  if (!url) return;
-  if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
-    URL.revokeObjectURL(url);
   }
 }
 
@@ -87,22 +82,31 @@ export function ScreenshotUploader({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const mountedRef = useRef(true);
-  const previewUrlsRef = useRef<Set<string>>(new Set());
+  const setItemsRef = useRef(setItems);
+
+  useEffect(() => {
+    setItemsRef.current = setItems;
+  }, [setItems]);
 
   useEffect(() => {
     mountedRef.current = true;
     const controllers = controllersRef.current;
-    const previewUrls = previewUrlsRef.current;
     return () => {
       mountedRef.current = false;
-      for (const controller of controllers.values()) {
+      const abortedIds = new Set<string>();
+      for (const [localId, controller] of controllers.entries()) {
+        abortedIds.add(localId);
         controller.abort();
       }
       controllers.clear();
-      for (const url of previewUrls) {
-        revokePreviewObjectUrl(url);
+      // Reconcile any in-flight uploads into retryable error state so retained parent drafts
+      // (for example when a dialog closes mid-upload) never stay stuck in uploading/processing.
+      if (abortedIds.size > 0) {
+        const message = t("community.attachments.error.uploadFailed");
+        setItemsRef.current((current) =>
+          reconcileInterruptedAttachmentDrafts(current, abortedIds, message),
+        );
       }
-      previewUrls.clear();
     };
   }, []);
 
@@ -251,9 +255,6 @@ export function ScreenshotUploader({
 
     const newDrafts: StagedAttachmentDraft[] = acceptedFiles.map((file) => {
       const previewObjectUrl = createPreviewObjectUrl(file);
-      if (previewObjectUrl) {
-        previewUrlsRef.current.add(previewObjectUrl);
-      }
       return {
         localId: createLocalAttachmentId(),
         file,
@@ -296,10 +297,7 @@ export function ScreenshotUploader({
     if (item.stagedUploadId && uploader) {
       void uploader.discardUpload({ stagedUploadId: item.stagedUploadId }).catch(() => {});
     }
-    if (item.previewObjectUrl) {
-      previewUrlsRef.current.delete(item.previewObjectUrl);
-      revokePreviewObjectUrl(item.previewObjectUrl);
-    }
+    revokeAttachmentPreviewUrls([item]);
     setItems((current) => current.filter((entry) => entry.localId !== item.localId));
     onMutated?.();
   };

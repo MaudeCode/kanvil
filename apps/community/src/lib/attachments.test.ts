@@ -3,6 +3,7 @@ import { COMMUNITY_ATTACHMENT_LIMITS } from "../../convex/policy.ts";
 import {
   extractReadyAttachmentBindings,
   formatAttachmentSize,
+  reconcileInterruptedAttachmentDrafts,
   resolveCommunityAttachmentUrl,
   validateClientImageFile,
   type StagedAttachmentDraft,
@@ -96,6 +97,18 @@ describe("community attachment client helpers", () => {
     expect(extractReadyAttachmentBindings(drafts)).toEqual([
       { stagedUploadId: "staged-1", altText: "Narrow layout bug" },
     ]);
+    const reconciled = reconcileInterruptedAttachmentDrafts(
+      drafts,
+      new Set(["2"]),
+      "Upload interrupted",
+    );
+    expect(reconciled[0]?.status).toBe("ready");
+    expect(reconciled[1]).toMatchObject({
+      localId: "2",
+      status: "error",
+      progress: 0,
+      error: "Upload interrupted",
+    });
     expect(formatAttachmentSize(512)).toBe("512 B");
     expect(formatAttachmentSize(4096)).toBe("4 KB");
     expect(formatAttachmentSize(2 * 1024 * 1024)).toBe("2 MB");

@@ -46,6 +46,9 @@ export const finalizeUpload = action({
       stagedUploadId: args.stagedUploadId,
       rawStorageId: args.rawStorageId,
     });
+    if (!prepared.ok) {
+      throw communityError(prepared.errorCode, prepared.errorMessage, { field: "file" });
+    }
 
     const cleanupFailure = async () => {
       try {

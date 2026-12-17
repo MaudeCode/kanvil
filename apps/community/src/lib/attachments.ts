@@ -189,6 +189,44 @@ export function uploadBytesWithProgress(
   });
 }
 
+export function revokeAttachmentPreviewUrls(items: readonly StagedAttachmentDraft[]): void {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  for (const item of items) {
+    if (item.previewObjectUrl) {
+      URL.revokeObjectURL(item.previewObjectUrl);
+    }
+  }
+}
+
+export function reconcileInterruptedAttachmentDrafts(
+  items: readonly StagedAttachmentDraft[],
+  abortedIds: ReadonlySet<string>,
+  interruptedMessage: string,
+): readonly StagedAttachmentDraft[] {
+  let changed = false;
+  const next = items.map((entry): StagedAttachmentDraft => {
+    if (
+      !abortedIds.has(entry.localId) &&
+      entry.status !== "uploading" &&
+      entry.status !== "processing"
+    ) {
+      return entry;
+    }
+    changed = true;
+    return {
+      localId: entry.localId,
+      file: entry.file,
+      filename: entry.filename,
+      previewObjectUrl: entry.previewObjectUrl,
+      status: "error",
+      progress: 0,
+      altText: entry.altText,
+      error: interruptedMessage,
+    };
+  });
+  return changed ? next : items;
+}
+
 export function extractReadyAttachmentBindings(
   items: readonly StagedAttachmentDraft[],
 ): { readonly stagedUploadId: string; readonly altText: string }[] {

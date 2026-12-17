@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
+import { Button } from "@kanvil/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@kanvil/ui/dialog";
 import { IconButton } from "@kanvil/ui/icon-button";
 import type { PublicAttachment } from "../../convex/exampleContent.ts";
@@ -50,11 +51,12 @@ export function ScreenshotGallery({
           const accessibleLabel = attachment.altText || attachment.filename;
           return (
             <li key={attachment.id} className="max-w-full">
-              <button
+              <Button
                 type="button"
+                variant="outline"
                 aria-label={t("community.attachments.openPreview", { label: accessibleLabel })}
                 onClick={() => setActiveIndex(index)}
-                className="group block max-w-full overflow-hidden rounded-md border border-border/75 bg-muted/30 transition-colors outline-none hover:border-primary/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                className="group block h-auto max-w-full overflow-hidden rounded-md border-border/75 bg-muted/30 p-0 hover:border-primary/50 hover:bg-muted/30 dark:bg-muted/30 dark:hover:bg-muted/30"
               >
                 <img
                   src={src}
@@ -64,7 +66,7 @@ export function ScreenshotGallery({
                   loading="lazy"
                   className="block h-24 w-auto max-w-[180px] object-cover transition-transform duration-150 group-hover:scale-[1.02]"
                 />
-              </button>
+              </Button>
             </li>
           );
         })}

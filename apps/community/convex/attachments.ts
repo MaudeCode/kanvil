@@ -63,11 +63,13 @@ export async function loadAttachmentsForFeedbackItem(
   ctx: CommunityDbCtx,
   feedbackItemId: Id<"feedbackItems">,
 ): Promise<PublicAttachment[]> {
-  const rows = await ctx.db
+  const live = await ctx.db
     .query("feedbackAttachments")
-    .withIndex("by_feedback_item", (q) => q.eq("feedbackItemId", feedbackItemId))
-    .take(COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerSubmission * 4);
-  const live = rows.filter((row) => row.parentKind === "submission" && row.deletedAt === undefined);
+    .withIndex("by_feedback_item_and_parent", (q) =>
+      q.eq("feedbackItemId", feedbackItemId).eq("parentKind", "submission"),
+    )
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
+    .take(COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerSubmission);
   live.sort((a, b) => a.position - b.position || a.createdAt - b.createdAt);
   return live.map(toPublicAttachment);
 }
@@ -342,12 +344,20 @@ export const prepareFinalization = internalMutation({
     stagedUploadId: v.string(),
     rawStorageId: v.string(),
   },
-  returns: v.object({
-    stagedUploadId: v.id("stagedUploads"),
-    rawStorageId: v.id("_storage"),
-    filename: v.string(),
-    altText: v.string(),
-  }),
+  returns: v.union(
+    v.object({
+      ok: v.literal(true),
+      stagedUploadId: v.id("stagedUploads"),
+      rawStorageId: v.id("_storage"),
+      filename: v.string(),
+      altText: v.string(),
+    }),
+    v.object({
+      ok: v.literal(false),
+      errorCode: v.literal("file_too_large"),
+      errorMessage: v.string(),
+    }),
+  ),
   handler: async (ctx, args) => {
     const now = Date.now();
     const actor = await requireAuthenticatedActor(ctx);
@@ -422,13 +432,14 @@ export const prepareFinalization = internalMutation({
       );
     }
     if (storageMeta.size < 1 || storageMeta.size > COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes) {
+      // Return a rejection payload instead of throwing so the discarded status and raw storage deletion commit.
       await ctx.db.patch(stagedId!, { status: "discarded", updatedAt: now });
       await reclaimStorageIfUnreferenced(ctx, normalizedRawStorageId);
-      throw communityError(
-        "file_too_large",
-        `Screenshots must be at most ${Math.round(COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes / (1024 * 1024))} MB.`,
-        { field: "file" },
-      );
+      return {
+        ok: false as const,
+        errorCode: "file_too_large" as const,
+        errorMessage: `Screenshots must be at most ${Math.round(COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes / (1024 * 1024))} MB.`,
+      };
     }
 
     await ctx.db.patch(stagedId!, {
@@ -437,6 +448,7 @@ export const prepareFinalization = internalMutation({
     });
 
     return {
+      ok: true as const,
       stagedUploadId: stagedId!,
       rawStorageId: normalizedRawStorageId,
       filename: staged.filename,

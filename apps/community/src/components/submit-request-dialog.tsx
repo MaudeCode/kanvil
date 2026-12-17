@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { AlertCircle, ArrowUpRight, X } from "lucide-react";
 import { t } from "@kanvil/contracts/i18n";
@@ -17,7 +17,11 @@ import {
   COMMUNITY_QUERY_LIMITS,
   effectiveBoardCategories,
 } from "../../convex/policy.ts";
-import { extractReadyAttachmentBindings, type StagedAttachmentDraft } from "../lib/attachments.ts";
+import {
+  extractReadyAttachmentBindings,
+  revokeAttachmentPreviewUrls,
+  type StagedAttachmentDraft,
+} from "../lib/attachments.ts";
 import { formatCommunityError } from "../lib/auth-client.ts";
 import { feedbackKinds, itemPath, normalizeCategoryKey } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -73,6 +77,15 @@ export function SubmitRequestDialog({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [summary, setSummary] = useState("");
   const [attachments, setAttachments] = useState<readonly StagedAttachmentDraft[]>([]);
+  const attachmentsRef = useRef<readonly StagedAttachmentDraft[]>(attachments);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+  useEffect(() => {
+    return () => {
+      revokeAttachmentPreviewUrls(attachmentsRef.current);
+    };
+  }, []);
   const [kind, setKind] = useState<FeedbackKind>(defaultKind ?? "feature");
   const [category, setCategory] = useState<string>(() =>
     resolveDefaultCategory(categories, defaultCategory),
@@ -128,15 +141,7 @@ export function SubmitRequestDialog({
   );
 
   function resetDraft() {
-    for (const draft of attachments) {
-      if (
-        draft.previewObjectUrl &&
-        typeof URL !== "undefined" &&
-        typeof URL.revokeObjectURL === "function"
-      ) {
-        URL.revokeObjectURL(draft.previewObjectUrl);
-      }
-    }
+    revokeAttachmentPreviewUrls(attachments);
     setTitle("");
     setDebouncedQuery("");
     setSummary("");

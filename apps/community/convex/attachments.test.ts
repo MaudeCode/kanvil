@@ -426,7 +426,44 @@ describe("community screenshot attachments", () => {
     const badRawExists = await t.run(async (ctx) => (await ctx.storage.get(badRawId)) !== null);
     expect(badRawExists).toBe(false);
 
-    // Alice binds stagedA to her submission with a stable requestId.
+    // Oversize raw upload that bypassed declared size is rejected AND its cleanup commits (not rolled back).
+    const oversizeBegin = await alice.client.mutation(api.attachments.beginUpload, {
+      boardId: xenon.boardId,
+      targetKind: "submission",
+      filename: "oversize.png",
+      contentType: "image/png",
+      sizeBytes: 128,
+    });
+    const oversizeRawId = await t.run(async (ctx) => {
+      const oversizeBytes = new Uint8Array(COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes + 16);
+      return await ctx.storage.store(new Blob([oversizeBytes], { type: "image/png" }));
+    });
+    const oversizeFinalizeErr = await captureCommunityError(() =>
+      alice.client.action(api.attachmentActions.finalizeUpload, {
+        stagedUploadId: oversizeBegin.stagedUploadId,
+        rawStorageId: oversizeRawId,
+        claimedContentType: "image/png",
+      }),
+    );
+    expect(oversizeFinalizeErr.code).toBe("file_too_large");
+    expect(await t.run(async (ctx) => (await ctx.storage.get(oversizeRawId)) !== null)).toBe(false);
+    const oversizeStagedStatus = await t.run(async (ctx) => {
+      const row = await ctx.db.get(
+        ctx.db.normalizeId("stagedUploads", oversizeBegin.stagedUploadId)!,
+      );
+      return row?.status ?? null;
+    });
+    expect(oversizeStagedStatus).toBe("discarded");
+
+    // Alice binds two screenshots to her submission with a stable requestId.
+    const stagedA2 = await stageValidScreenshot(alice, {
+      boardId: xenon.boardId,
+      targetKind: "submission",
+      filename: "second-shot.png",
+      contentType: "image/png",
+      bytes: pngBytes,
+      altText: "Second submission screenshot",
+    });
     const createdItem = await alice.client.mutation(api.portal.submitFeedback, {
       boardId: xenon.boardId,
       title: "Sidebar overlaps narrow pane",
@@ -439,15 +476,67 @@ describe("community screenshot attachments", () => {
           stagedUploadId: stagedA.finalized.id,
           altText: "Sidebar edge clipped at 390px viewport",
         },
+        {
+          stagedUploadId: stagedA2.finalized.id,
+          altText: "Second submission screenshot",
+        },
       ],
     });
-    expect(createdItem.attachments).toHaveLength(1);
+    expect(createdItem.attachments).toHaveLength(2);
     const attached = createdItem.attachments![0]!;
     expect(attached.altText).toBe("Sidebar edge clipped at 390px viewport");
     expect(attached.url).toBe(
       `${COMMUNITY_ATTACHMENTS_BASE_PATH}/${encodeURIComponent(attached.id)}`,
     );
     expect(attached.url).not.toContain("convex.cloud/api/storage");
+
+    // Even when 18 comment attachments exist at position 0 on the same item, portal.getItem still
+    // returns ALL submission attachments (filtered by parentKind in the index before applying limits).
+    await t.run(async (ctx) => {
+      const itemId = ctx.db.normalizeId("feedbackItems", createdItem.id)!;
+      const boardId = ctx.db.normalizeId("boards", xenon.boardId)!;
+      const subRow = await ctx.db.get(ctx.db.normalizeId("feedbackAttachments", attached.id)!);
+      const commentId = await ctx.db.insert("feedbackComments", {
+        boardId,
+        feedbackItemId: itemId,
+        authorAuthUserId: alice.userId,
+        authorName: "Alice Member",
+        body: "Many screenshots in discussion",
+        visibility: "public",
+        version: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      for (let i = 0; i < 18; i += 1) {
+        await ctx.db.insert("feedbackAttachments", {
+          boardId,
+          parentKind: "comment",
+          feedbackItemId: itemId,
+          commentId,
+          ownerAuthUserId: alice.userId,
+          stagedUploadId: subRow!.stagedUploadId,
+          storageId: subRow!.storageId,
+          contentType: "image/png",
+          width: 12,
+          height: 8,
+          sizeBytes: subRow!.sizeBytes,
+          sha256: subRow!.sha256,
+          filename: `comment-shot-${i}.png`,
+          altText: `Comment shot ${i}`,
+          position: 0,
+          createdAt: Date.now() + i,
+        });
+      }
+    });
+    const loadedItemWithManyCommentShots = await t.query(api.portal.getItem, {
+      boardSlug: "xenon",
+      itemSlug: createdItem.slug,
+    });
+    expect(loadedItemWithManyCommentShots?.attachments).toHaveLength(2);
+    expect(loadedItemWithManyCommentShots?.attachments?.map((entry) => entry.altText)).toEqual([
+      "Sidebar edge clipped at 390px viewport",
+      "Second submission screenshot",
+    ]);
 
     // Idempotent retry with same requestId returns the same item and attachment without double-binding.
     const retriedItem = await alice.client.mutation(api.portal.submitFeedback, {
@@ -461,6 +550,10 @@ describe("community screenshot attachments", () => {
         {
           stagedUploadId: stagedA.finalized.id,
           altText: "Sidebar edge clipped at 390px viewport",
+        },
+        {
+          stagedUploadId: stagedA2.finalized.id,
+          altText: "Second submission screenshot",
         },
       ],
     });
@@ -486,7 +579,7 @@ describe("community screenshot attachments", () => {
       boardSlug: "xenon",
       itemSlug: createdItem.slug,
     });
-    expect(guestItem?.attachments).toHaveLength(1);
+    expect(guestItem?.attachments).toHaveLength(2);
     const guestImgRes = await t.fetch(attached.url);
     expect(guestImgRes.status).toBe(200);
     expect(guestImgRes.headers.get("content-type")).toBe("image/png");

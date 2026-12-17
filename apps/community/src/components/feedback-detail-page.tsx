@@ -38,6 +38,7 @@ import type {
 import { COMMUNITY_ATTACHMENT_LIMITS, COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
 import {
   extractReadyAttachmentBindings,
+  revokeAttachmentPreviewUrls,
   type AttachmentUploadController,
   type StagedAttachmentDraft,
 } from "../lib/attachments.ts";
@@ -427,6 +428,15 @@ export function FeedbackDetailPage({
   const feedbackUrl = boardPath(board.slug);
   const [replyDraft, setReplyDraft] = useState("");
   const [replyAttachments, setReplyAttachments] = useState<readonly StagedAttachmentDraft[]>([]);
+  const replyAttachmentsRef = useRef<readonly StagedAttachmentDraft[]>(replyAttachments);
+  useEffect(() => {
+    replyAttachmentsRef.current = replyAttachments;
+  }, [replyAttachments]);
+  useEffect(() => {
+    return () => {
+      revokeAttachmentPreviewUrls(replyAttachmentsRef.current);
+    };
+  }, []);
   const [replyRequestId, setReplyRequestId] = useState<string>(() => createCommentRequestId());
   const [replying, setReplying] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
@@ -519,15 +529,7 @@ export function FeedbackDetailPage({
         requestId: replyRequestId,
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       });
-      for (const draft of replyAttachments) {
-        if (
-          draft.previewObjectUrl &&
-          typeof URL !== "undefined" &&
-          typeof URL.revokeObjectURL === "function"
-        ) {
-          URL.revokeObjectURL(draft.previewObjectUrl);
-        }
-      }
+      revokeAttachmentPreviewUrls(replyAttachments);
       setReplyDraft("");
       setReplyAttachments([]);
       setReplyRequestId(createCommentRequestId());
