@@ -1,7 +1,8 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import {
   assertNotSuspendedOnBoard,
   countActiveOwnersExcluding,
@@ -172,21 +173,23 @@ async function findOpenQueueItemForTarget(
   commentId?: Id<"feedbackComments">,
 ): Promise<Doc<"moderationQueueItems"> | null> {
   if (targetKind === "comment" && commentId) {
-    const candidates = await ctx.db
+    return await ctx.db
       .query("moderationQueueItems")
       .withIndex("by_comment_and_disposition", (q) =>
         q.eq("commentId", commentId).eq("disposition", "open"),
       )
-      .take(4);
-    return candidates.find((entry) => entry.targetKind === "comment") ?? null;
+      .filter((q) => q.eq(q.field("targetKind"), "comment"))
+      .first();
   }
-  const candidates = await ctx.db
+  return await ctx.db
     .query("moderationQueueItems")
-    .withIndex("by_feedback_item_and_disposition", (q) =>
-      q.eq("feedbackItemId", feedbackItemId).eq("disposition", "open"),
+    .withIndex("by_feedback_item_kind_and_disposition", (q) =>
+      q
+        .eq("feedbackItemId", feedbackItemId)
+        .eq("targetKind", "submission")
+        .eq("disposition", "open"),
     )
-    .take(8);
-  return candidates.find((entry) => entry.targetKind === "submission") ?? null;
+    .first();
 }
 
 // Bounds rapid submission and comment bursts for non-managers and returns the short-window burst count
@@ -372,30 +375,53 @@ export async function flagSuspectedSpamIfNeeded(
   return signals;
 }
 
+async function deleteModerationRecordsBatch(
+  ctx: MutationCtx,
+  feedbackItemId: Id<"feedbackItems">,
+): Promise<boolean> {
+  const batchSize = COMMUNITY_MODERATION_LIMITS.cleanupBatchSize;
+  const reports = await ctx.db
+    .query("moderationReports")
+    .withIndex("by_feedback_item", (q) => q.eq("feedbackItemId", feedbackItemId))
+    .take(batchSize + 1);
+  for (const report of reports.slice(0, batchSize)) {
+    await ctx.db.delete(convexId(report));
+  }
+  const queueItems = await ctx.db
+    .query("moderationQueueItems")
+    .withIndex("by_feedback_item", (q) => q.eq("feedbackItemId", feedbackItemId))
+    .take(batchSize + 1);
+  for (const entry of queueItems.slice(0, batchSize)) {
+    await ctx.db.delete(convexId(entry));
+  }
+  return reports.length > batchSize || queueItems.length > batchSize;
+}
+
 export async function deleteModerationRecordsForFeedbackItem(
   ctx: MutationCtx,
   feedbackItemId: Id<"feedbackItems">,
 ): Promise<void> {
-  const reports = await ctx.db
-    .query("moderationReports")
-    .withIndex("by_feedback_item", (q) => q.eq("feedbackItemId", feedbackItemId))
-    .take(200);
-  for (const report of reports) {
-    await ctx.db.delete(convexId(report));
-  }
-  const dispositions: readonly ModerationDisposition[] = ["open", "dismissed", "actioned"];
-  for (const disposition of dispositions) {
-    const queueItems = await ctx.db
-      .query("moderationQueueItems")
-      .withIndex("by_feedback_item_and_disposition", (q) =>
-        q.eq("feedbackItemId", feedbackItemId).eq("disposition", disposition),
-      )
-      .take(100);
-    for (const entry of queueItems) {
-      await ctx.db.delete(convexId(entry));
-    }
+  const hasMore = await deleteModerationRecordsBatch(ctx, feedbackItemId);
+  if (hasMore) {
+    await ctx.scheduler.runAfter(0, internal.moderation.cleanupDeletedItemModeration, {
+      feedbackItemId,
+    });
   }
 }
+
+export const cleanupDeletedItemModeration = internalMutation({
+  args: { feedbackItemId: v.id("feedbackItems") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const hasMore = await deleteModerationRecordsBatch(ctx, args.feedbackItemId);
+    if (hasMore) {
+      await ctx.scheduler.runAfter(0, internal.moderation.cleanupDeletedItemModeration, {
+        feedbackItemId: args.feedbackItemId,
+      });
+    }
+    return null;
+  },
+});
 
 // Single authoritative chokepoint for installation-wide participant suspension/reinstatement.
 export async function applyInstallationSuspension(

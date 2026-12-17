@@ -186,6 +186,7 @@ export const COMMUNITY_MODERATION_LIMITS = {
   maxQueueLimit: 100,
   maxReportsPerQueueItemPreview: 10,
   maxBoardSuspensionsLimit: 100,
+  cleanupBatchSize: 100,
 } as const;
 
 export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([

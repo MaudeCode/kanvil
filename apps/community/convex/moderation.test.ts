@@ -1166,4 +1166,185 @@ describe("community moderation, abuse reporting, and participant suspensions", (
     });
     expect(afterGlobalReinstate.body).toBe("Restored across installation");
   });
+
+  it("finds open submission cases past many open comment cases and drains all moderation records on item deletion", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-17T16:00:00.000Z"));
+    const { t, registerVerifiedMember } = createHarness();
+    const owner = await registerVerifiedMember("cleanup-owner@example.test", "Cleanup Owner");
+    const author = await registerVerifiedMember("cleanup-author@example.test", "Cleanup Author");
+    const reporterA = await registerVerifiedMember("cleanup-rep-a@example.test", "Reporter A");
+    const reporterB = await registerVerifiedMember("cleanup-rep-b@example.test", "Reporter B");
+
+    const { token } = await t.mutation(internal.access.issueBootstrapToken, {});
+    await owner.client.mutation(api.access.claimOwnerBootstrap, { token });
+    const board = await owner.client.mutation(api.access.createBoard, {
+      slug: "cleanup-board",
+      name: "Cleanup Board",
+      summary: "Regression coverage for submission lookup and batch deletion.",
+      categories: ["General"],
+    });
+    const item = await author.client.mutation(api.portal.submitFeedback, {
+      boardId: board.boardId,
+      title: "Heavily discussed request",
+      summary: "Has many open comment moderation cases alongside its own submission case.",
+      kind: "feature",
+      category: "General",
+    });
+
+    // Seed 120 open comment queue items + 121 reports + 1 open submission queue item
+    // so the submission case sits well past the old take(8) lookup and deletion exceeds cleanupBatchSize (100).
+    const seededSubmissionQueueId = await t.run(async (ctx) => {
+      const boardId = ctx.db.normalizeId("boards", board.boardId)!;
+      const feedbackItemId = ctx.db.normalizeId("feedbackItems", item.id)!;
+      const now = Date.now();
+      for (let i = 0; i < 120; i += 1) {
+        const commentId = await ctx.db.insert("feedbackComments", {
+          boardId,
+          feedbackItemId,
+          authorAuthUserId: author.userId,
+          authorHandle: author.handle,
+          authorName: "Cleanup Author",
+          body: `Comment ${i}`,
+          visibility: "public",
+          version: 1,
+          createdAt: now + i,
+          updatedAt: now + i,
+        });
+        const qId = await ctx.db.insert("moderationQueueItems", {
+          boardId,
+          boardSlug: "cleanup-board",
+          boardName: "Cleanup Board",
+          targetKind: "comment",
+          sourceKind: "report",
+          disposition: "open",
+          feedbackItemId,
+          commentId,
+          targetSlug: item.slug,
+          targetTitle: item.title,
+          targetExcerpt: `Comment ${i}`,
+          targetAuthorAuthUserId: author.userId,
+          targetAuthorHandle: author.handle,
+          targetAuthorDisplayName: "Cleanup Author",
+          reportCount: 1,
+          spamSignals: [],
+          latestReasonCategory: "spam",
+          latestReason: `Comment report ${i}`,
+          version: 1,
+          createdAt: now + i,
+          updatedAt: now + i,
+        });
+        await ctx.db.insert("moderationReports", {
+          boardId,
+          queueItemId: qId,
+          targetKind: "comment",
+          feedbackItemId,
+          commentId,
+          reporterAuthUserId: reporterA.userId,
+          reporterHandle: reporterA.handle,
+          reporterDisplayName: "Reporter A",
+          reasonCategory: "spam",
+          reason: `Comment report ${i}`,
+          createdAt: now + i,
+        });
+      }
+      const submissionQueueId = await ctx.db.insert("moderationQueueItems", {
+        boardId,
+        boardSlug: "cleanup-board",
+        boardName: "Cleanup Board",
+        targetKind: "submission",
+        sourceKind: "report",
+        disposition: "open",
+        feedbackItemId,
+        targetSlug: item.slug,
+        targetTitle: item.title,
+        targetExcerpt: item.summary,
+        targetAuthorAuthUserId: author.userId,
+        targetAuthorHandle: author.handle,
+        targetAuthorDisplayName: "Cleanup Author",
+        reportCount: 1,
+        spamSignals: [],
+        latestReasonCategory: "spam",
+        latestReason: "Initial submission report",
+        version: 1,
+        createdAt: now + 500,
+        updatedAt: now + 500,
+      });
+      await ctx.db.insert("moderationReports", {
+        boardId,
+        queueItemId: submissionQueueId,
+        targetKind: "submission",
+        feedbackItemId,
+        reporterAuthUserId: reporterA.userId,
+        reporterHandle: reporterA.handle,
+        reporterDisplayName: "Reporter A",
+        reasonCategory: "spam",
+        reason: "Initial submission report",
+        createdAt: now + 500,
+      });
+      return submissionQueueId;
+    });
+
+    // Duplicate report by Reporter A still finds and suppresses on the existing submission case despite 120 open comment cases.
+    const dup = await reporterA.client.mutation(api.moderation.reportContent, {
+      boardId: board.boardId,
+      targetKind: "submission",
+      targetId: item.id,
+      reasonCategory: "spam",
+      reason: "Duplicate submission report",
+    });
+    expect(dup).toEqual({
+      queueItemId: seededSubmissionQueueId,
+      status: "duplicate_suppressed",
+      suppressed: true,
+    });
+
+    // Second reporter aggregates onto the same submission case rather than creating a second one.
+    const agg = await reporterB.client.mutation(api.moderation.reportContent, {
+      boardId: board.boardId,
+      targetKind: "submission",
+      targetId: item.id,
+      reasonCategory: "spam",
+      reason: "Second reporter confirms spam",
+    });
+    expect(agg).toEqual({
+      queueItemId: seededSubmissionQueueId,
+      status: "submitted",
+      suppressed: false,
+    });
+
+    // Direct submission moderation finds and resolves that exact open submission case.
+    await owner.client.mutation(api.moderation.moderateContent, {
+      boardId: board.boardId,
+      targetKind: "submission",
+      targetId: item.id,
+      action: "hide",
+      expectedVersion: item.version,
+      reason: "Hidden via direct moderation",
+    });
+    const resolvedSubmissionCase = await t.run(async (ctx) => ctx.db.get(seededSubmissionQueueId));
+    expect(resolvedSubmissionCase?.disposition).toBe("actioned");
+    expect(resolvedSubmissionCase?.outcome).toBe("content_hidden");
+
+    // Deleting the request drains all 121 queue items and 122 reports across scheduled batches, leaving zero orphans.
+    await owner.client.mutation(api.portal.deleteFeedbackItem, {
+      boardId: board.boardId,
+      itemSlug: item.slug,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    const remaining = await t.run(async (ctx) => {
+      const feedbackItemId = ctx.db.normalizeId("feedbackItems", item.id)!;
+      const queueRows = await ctx.db
+        .query("moderationQueueItems")
+        .withIndex("by_feedback_item", (q) => q.eq("feedbackItemId", feedbackItemId))
+        .collect();
+      const reportRows = await ctx.db
+        .query("moderationReports")
+        .withIndex("by_feedback_item", (q) => q.eq("feedbackItemId", feedbackItemId))
+        .collect();
+      return { queueCount: queueRows.length, reportCount: reportRows.length };
+    });
+    expect(remaining).toEqual({ queueCount: 0, reportCount: 0 });
+  });
 });

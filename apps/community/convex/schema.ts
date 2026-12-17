@@ -346,7 +346,8 @@ export default defineSchema({
       "sourceKind",
       "createdAt",
     ])
-    .index("by_feedback_item_and_disposition", ["feedbackItemId", "disposition"])
+    .index("by_feedback_item", ["feedbackItemId"])
+    .index("by_feedback_item_kind_and_disposition", ["feedbackItemId", "targetKind", "disposition"])
     .index("by_comment_and_disposition", ["commentId", "disposition"]),
   // Individual private abuse reports associated with a moderation queue item.
   moderationReports: defineTable({
