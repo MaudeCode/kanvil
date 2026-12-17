@@ -37,7 +37,11 @@ export const COMMUNITY_COOKIE_PREFIX = "kanvil-community";
 export const COMMUNITY_OTP_EXPIRES_SECONDS = 600;
 export const COMMUNITY_OTP_MAX_ATTEMPTS = 3;
 export const COMMUNITY_OTP_SEND_MAX_REQUESTS = 3;
+export const COMMUNITY_OTP_SEND_SOURCE_MAX_REQUESTS = 10;
+export const COMMUNITY_OTP_SEND_GLOBAL_MAX_REQUESTS = 30;
 export const COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS = 5;
+export const COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS = 20;
+export const COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS = 60;
 export const COMMUNITY_OTP_WINDOW_MS = 15 * 60_000;
 
 const allowedEmailOtpPaths = new Set([
@@ -107,6 +111,20 @@ async function resolveSession(hookCtx: Parameters<typeof getSessionFromCtx>[0]) 
   return await getSessionFromCtx(hookCtx);
 }
 
+function extractClientSource(headers: Headers | undefined): string | null {
+  if (!headers) return null;
+  const cfIp = headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwardedFor = headers.get("x-forwarded-for");
+  if (forwardedFor) {
+    const first = forwardedFor.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return null;
+}
+
 async function hashBucketValue(prefix: string, raw: string): Promise<string> {
   const bytes = new TextEncoder().encode(raw.trim().toLowerCase());
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -139,8 +157,8 @@ export function createCommunityAuth(
     throw new Error("COMMUNITY_AUTH_SECRET must be at least 32 characters");
   }
   const now = options.now ?? (() => Date.now());
-  const pendingSendSlot = new Map<string, { bucketKey: string; timestampMs: number }>();
-  const pendingVerifySlot = new Map<string, { bucketKey: string; timestampMs: number }>();
+  const pendingSendSlot = new Map<string, { bucketKeys: string[]; timestampMs: number }>();
+  const pendingVerifySlot = new Map<string, { bucketKeys: string[]; timestampMs: number }>();
   let pendingEmailLinkUserId: string | null = null;
   let mailDeliveryFailed = false;
 
@@ -336,17 +354,35 @@ export function createCommunityAuth(
             }
           }
 
-          // Bound code requests before checking account existence so throttling cannot enumerate emails.
+          // Bound code requests per email, per source, and instance-wide before checking account existence.
           if (isActionCtx(ctx)) {
             const timestampMs = now();
-            const bucketKey = await hashBucketValue(
+            const emailBucketKey = await hashBucketValue(
               `otp-send:${parsed.data.type}`,
               normalizedEmail,
             );
+            const buckets = [
+              {
+                bucketKey: emailBucketKey,
+                maxRequests: COMMUNITY_OTP_SEND_MAX_REQUESTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              },
+              {
+                bucketKey: "otp-send:global",
+                maxRequests: COMMUNITY_OTP_SEND_GLOBAL_MAX_REQUESTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              },
+            ];
+            const clientSource = extractClientSource(hookCtx.request?.headers ?? hookCtx.headers);
+            if (clientSource) {
+              buckets.push({
+                bucketKey: await hashBucketValue("otp-send:source", clientSource),
+                maxRequests: COMMUNITY_OTP_SEND_SOURCE_MAX_REQUESTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              });
+            }
             const limit = await ctx.runMutation(internal.participants.consumeRateLimit, {
-              bucketKey,
-              maxRequests: COMMUNITY_OTP_SEND_MAX_REQUESTS,
-              windowMs: COMMUNITY_OTP_WINDOW_MS,
+              buckets,
               nowMs: timestampMs,
             });
             if (!limit.allowed) {
@@ -356,7 +392,7 @@ export function createCommunityAuth(
               });
             }
             pendingSendSlot.set(`${parsed.data.type}:${normalizedEmail}`, {
-              bucketKey,
+              bucketKeys: buckets.map((bucket) => bucket.bucketKey),
               timestampMs,
             });
           }
@@ -400,16 +436,37 @@ export function createCommunityAuth(
             pendingEmailLinkUserId = session.user.id;
           }
 
-          // Bound verification attempts across both existing and unknown emails to prevent probing.
+          // Bound verification attempts across existing and unknown emails, sources, and globally.
           if (isActionCtx(ctx)) {
             const verifyPurpose =
               hookCtx.path === "/sign-in/email-otp" ? "sign-in" : "email-verification";
             const timestampMs = now();
-            const bucketKey = await hashBucketValue(`otp-verify:${verifyPurpose}`, normalizedEmail);
+            const emailBucketKey = await hashBucketValue(
+              `otp-verify:${verifyPurpose}`,
+              normalizedEmail,
+            );
+            const buckets = [
+              {
+                bucketKey: emailBucketKey,
+                maxRequests: COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              },
+              {
+                bucketKey: "otp-verify:global",
+                maxRequests: COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              },
+            ];
+            const clientSource = extractClientSource(hookCtx.request?.headers ?? hookCtx.headers);
+            if (clientSource) {
+              buckets.push({
+                bucketKey: await hashBucketValue("otp-verify:source", clientSource),
+                maxRequests: COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              });
+            }
             const limit = await ctx.runMutation(internal.participants.consumeRateLimit, {
-              bucketKey,
-              maxRequests: COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS,
-              windowMs: COMMUNITY_OTP_WINDOW_MS,
+              buckets,
               nowMs: timestampMs,
             });
             if (!limit.allowed) {
@@ -419,7 +476,7 @@ export function createCommunityAuth(
               });
             }
             pendingVerifySlot.set(`${verifyPurpose}:${normalizedEmail}`, {
-              bucketKey,
+              bucketKeys: buckets.map((bucket) => bucket.bucketKey),
               timestampMs,
             });
           }

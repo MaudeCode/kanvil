@@ -43,5 +43,8 @@ export default defineSchema({
     bucketKey: v.string(),
     timestamps: v.array(v.number()),
     updatedAt: v.number(),
-  }).index("by_bucket_key", ["bucketKey"]),
+    expiresAt: v.number(),
+  })
+    .index("by_bucket_key", ["bucketKey"])
+    .index("by_expires_at", ["expiresAt"]),
 });

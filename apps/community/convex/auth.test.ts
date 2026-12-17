@@ -726,6 +726,57 @@ describe("community authentication via Convex Better Auth adapter", () => {
       body: { email: "carol@example.test" },
     });
     expect(unused.status).toBe(404);
+
+    // 7. Cross-address rate limits (per-source and instance-wide) and stale-bucket cleanup.
+    providers.setFailMail(false);
+    vi.advanceTimersByTime(COMMUNITY_OTP_WINDOW_MS + 1000);
+
+    // Rotating distinct addresses from one client source hits the per-source cap (10).
+    for (let i = 0; i < 10; i++) {
+      const res = await authFetch("/email-otp/send-verification-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "203.0.113.10" },
+        body: { email: `source-rot-${i}@example.test`, type: "sign-in" },
+      });
+      expect(res.status).toBe(200);
+    }
+    const sourceThrottled = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.10" },
+      body: { email: "source-rot-blocked@example.test", type: "sign-in" },
+    });
+    expect(sourceThrottled.status).toBe(429);
+
+    // Rotating both addresses and client sources still hits the instance-wide cap (30 total).
+    for (let i = 10; i < 30; i++) {
+      const res = await authFetch("/email-otp/send-verification-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": `203.0.113.${i + 20}` },
+        body: { email: `global-rot-${i}@example.test`, type: "sign-in" },
+      });
+      expect(res.status).toBe(200);
+    }
+    const mailCountAtCap = providers.sentMail.length;
+    const rowsAtCap = await t.run((ctx) => ctx.db.query("authRateLimits").collect());
+    const globalThrottled = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.250" },
+      body: { email: "global-rot-blocked@example.test", type: "sign-in" },
+    });
+    expect(globalThrottled.status).toBe(429);
+    expect(providers.sentMail).toHaveLength(mailCountAtCap);
+    const rowsAfterBlocked = await t.run((ctx) => ctx.db.query("authRateLimits").collect());
+    expect(rowsAfterBlocked).toHaveLength(rowsAtCap.length);
+
+    // Advancing past the window prunes expired authRateLimits buckets on subsequent requests.
+    vi.advanceTimersByTime(COMMUNITY_OTP_WINDOW_MS + 1000);
+    const recoveredSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      body: { email: "fresh-after-expiry@example.test", type: "sign-in" },
+    });
+    expect(recoveredSend.status).toBe(200);
+    const rowsAfterPrune = await t.run((ctx) => ctx.db.query("authRateLimits").collect());
+    expect(rowsAfterPrune.length).toBeLessThan(rowsAtCap.length);
   });
 
   it("refuses unsafe redirect origins and handles OAuth cancellation and provider errors cleanly", async () => {

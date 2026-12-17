@@ -119,11 +119,17 @@ export const markEmailCodeEnabled = internalMutation({
   },
 });
 
+const rateLimitBucketValidator = v.object({
+  bucketKey: v.string(),
+  maxRequests: v.number(),
+  windowMs: v.number(),
+});
+
+const RATE_LIMIT_PRUNE_BATCH = 32;
+
 export const consumeRateLimit = internalMutation({
   args: {
-    bucketKey: v.string(),
-    maxRequests: v.number(),
-    windowMs: v.number(),
+    buckets: v.array(rateLimitBucketValidator),
     nowMs: v.number(),
   },
   returns: v.object({
@@ -131,29 +137,66 @@ export const consumeRateLimit = internalMutation({
     retryAfterMs: v.number(),
   }),
   handler: async (ctx, args) => {
-    const cutoff = args.nowMs - args.windowMs;
-    const existing = await ctx.db
+    const expiredRows = await ctx.db
       .query("authRateLimits")
-      .withIndex("by_bucket_key", (q) => q.eq("bucketKey", args.bucketKey))
-      .unique();
-    const active = (existing?.timestamps ?? []).filter((timestamp) => timestamp > cutoff);
-    if (active.length >= args.maxRequests) {
-      const oldest = active[0] ?? args.nowMs;
-      const retryAfterMs = Math.max(1000, oldest + args.windowMs - args.nowMs);
-      if (existing) {
-        await ctx.db.patch(convexId(existing), { timestamps: active, updatedAt: args.nowMs });
-      }
-      return { allowed: false, retryAfterMs };
+      .withIndex("by_expires_at", (q) => q.lte("expiresAt", args.nowMs))
+      .take(RATE_LIMIT_PRUNE_BATCH);
+    for (const row of expiredRows) {
+      await ctx.db.delete(convexId(row));
     }
-    const next = [...active, args.nowMs];
-    if (existing) {
-      await ctx.db.patch(convexId(existing), { timestamps: next, updatedAt: args.nowMs });
-    } else {
-      await ctx.db.insert("authRateLimits", {
-        bucketKey: args.bucketKey,
-        timestamps: next,
-        updatedAt: args.nowMs,
-      });
+
+    const loaded = await Promise.all(
+      args.buckets.map(async (bucket) => {
+        const existing = await ctx.db
+          .query("authRateLimits")
+          .withIndex("by_bucket_key", (q) => q.eq("bucketKey", bucket.bucketKey))
+          .unique();
+        const cutoff = args.nowMs - bucket.windowMs;
+        const active = (existing?.timestamps ?? []).filter((timestamp) => timestamp > cutoff);
+        return { bucket, existing, active };
+      }),
+    );
+
+    let maxRetryAfterMs = 0;
+    for (const { bucket, active } of loaded) {
+      if (active.length >= bucket.maxRequests) {
+        const oldest = active[0] ?? args.nowMs;
+        const retryAfterMs = Math.max(1000, oldest + bucket.windowMs - args.nowMs);
+        if (retryAfterMs > maxRetryAfterMs) {
+          maxRetryAfterMs = retryAfterMs;
+        }
+      }
+    }
+
+    if (maxRetryAfterMs > 0) {
+      for (const { existing, active } of loaded) {
+        if (!existing) continue;
+        if (active.length === 0) {
+          await ctx.db.delete(convexId(existing));
+        } else if (active.length !== existing.timestamps.length) {
+          await ctx.db.patch(convexId(existing), { timestamps: active, updatedAt: args.nowMs });
+        }
+      }
+      return { allowed: false, retryAfterMs: maxRetryAfterMs };
+    }
+
+    for (const { bucket, existing, active } of loaded) {
+      const next = [...active, args.nowMs];
+      const expiresAt = args.nowMs + bucket.windowMs;
+      if (existing) {
+        await ctx.db.patch(convexId(existing), {
+          timestamps: next,
+          updatedAt: args.nowMs,
+          expiresAt,
+        });
+      } else {
+        await ctx.db.insert("authRateLimits", {
+          bucketKey: bucket.bucketKey,
+          timestamps: next,
+          updatedAt: args.nowMs,
+          expiresAt,
+        });
+      }
     }
     return { allowed: true, retryAfterMs: 0 };
   },
@@ -161,23 +204,28 @@ export const consumeRateLimit = internalMutation({
 
 export const releaseRateLimit = internalMutation({
   args: {
-    bucketKey: v.string(),
+    bucketKeys: v.array(v.string()),
     timestampMs: v.number(),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query("authRateLimits")
-      .withIndex("by_bucket_key", (q) => q.eq("bucketKey", args.bucketKey))
-      .unique();
-    if (!existing) return null;
-    const index = existing.timestamps.lastIndexOf(args.timestampMs);
-    if (index === -1) return null;
-    const next = [...existing.timestamps.slice(0, index), ...existing.timestamps.slice(index + 1)];
-    if (next.length === 0) {
-      await ctx.db.delete(convexId(existing));
-    } else {
-      await ctx.db.patch(convexId(existing), { timestamps: next, updatedAt: Date.now() });
+    for (const bucketKey of args.bucketKeys) {
+      const existing = await ctx.db
+        .query("authRateLimits")
+        .withIndex("by_bucket_key", (q) => q.eq("bucketKey", bucketKey))
+        .unique();
+      if (!existing) continue;
+      const index = existing.timestamps.lastIndexOf(args.timestampMs);
+      if (index === -1) continue;
+      const next = [
+        ...existing.timestamps.slice(0, index),
+        ...existing.timestamps.slice(index + 1),
+      ];
+      if (next.length === 0) {
+        await ctx.db.delete(convexId(existing));
+      } else {
+        await ctx.db.patch(convexId(existing), { timestamps: next, updatedAt: Date.now() });
+      }
     }
     return null;
   },
