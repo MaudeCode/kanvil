@@ -1311,6 +1311,7 @@ describe("community authorization and participation limits", () => {
     for (const payload of [
       { title: "<script>alert(1)</script> Broken tabs", summary: "Plain body", field: "title" },
       { title: "Safe title", summary: "Click <img src=x onerror=alert(1)>", field: "summary" },
+      { title: "Safe title", summary: "Hidden comment --!> leak", field: "summary" },
       { title: "Safe title", summary: "![x](https://evil.example/pixel.png)", field: "summary" },
       { title: "Safe title", summary: "Open javascript:alert(1) link", field: "summary" },
     ]) {

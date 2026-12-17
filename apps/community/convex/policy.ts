@@ -92,7 +92,7 @@ export const COMMUNITY_QUERY_LIMITS = {
   defaultSimilarLimit: 5,
   maxSimilarLimit: 10,
   maxSimilarScan: 40,
-  maxSearchScan: 200,
+  maxBoardScan: 600,
   defaultAuditLimit: 50,
   maxAuditLimit: 100,
   defaultParticipantsLimit: 50,
@@ -469,13 +469,18 @@ export function assertFeedbackItemVersion(
   return currentVersion;
 }
 
-const htmlTagOrCommentPattern = /<!--|-->|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/;
+const htmlTagPattern = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/;
 const markdownImagePattern = /!\[[^\]]*\]\([^)]*\)/;
 const unsafeUriSchemePattern = /(?:javascript|vbscript|data)\s*:/i;
 
+function hasHtmlComment(value: string): boolean {
+  return value.includes("<!--") || value.includes("-->") || value.includes("--!>");
+}
+
 export function assertNoUnsupportedMarkup(value: string, field: string): void {
   if (
-    htmlTagOrCommentPattern.test(value) ||
+    hasHtmlComment(value) ||
+    htmlTagPattern.test(value) ||
     markdownImagePattern.test(value) ||
     unsafeUriSchemePattern.test(value)
   ) {

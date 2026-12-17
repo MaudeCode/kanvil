@@ -1,6 +1,6 @@
 import { convexTest } from "convex-test";
 import { describe, expect, it } from "vite-plus/test";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { exampleBoards, exampleFeedbackItems } from "./exampleContent";
 import schema from "./schema";
 
@@ -169,5 +169,94 @@ describe("community portal query", () => {
     });
     expect(typeof Reflect.get(item ?? {}, "id")).toBe("string");
     expect(Reflect.get(item ?? {}, "authorHandle")).toBeUndefined();
+
+    // Legacy unbackfilled items (without searchText, visibility, categoryKey, kind) stay searchable,
+    // category-filterable (case-insensitively), and discoverable in similar-request suggestions.
+    const legacySearch = await t.query(api.portal.getBoard, {
+      slug: "xenon",
+      q: "pinned tabs",
+      category: "navigation",
+    });
+    expect(legacySearch?.items.map((entry) => entry.slug)).toEqual(["canonical-check"]);
+
+    const legacySuggestions = await t.query(api.portal.suggestSimilar, {
+      boardSlug: "xenon",
+      query: "pinned tabs",
+    });
+    expect(legacySuggestions.map((entry) => entry.slug)).toEqual(["canonical-check"]);
+
+    // Idempotent operator backfill populates metadata on legacy documents.
+    const firstBackfill = await t.mutation(internal.portal.backfillRequestMetadata, { limit: 10 });
+    expect(firstBackfill).toEqual({ patched: 1, hasMore: false });
+    const secondBackfill = await t.mutation(internal.portal.backfillRequestMetadata, { limit: 10 });
+    expect(secondBackfill).toEqual({ patched: 0, hasMore: false });
+  });
+
+  it("advances search pagination newest-first across more than 200 matching requests on one board", async () => {
+    const t = convexTest(schema, modules);
+    const totalMatches = 225;
+    await t.run(async (ctx) => {
+      const boardId = await ctx.db.insert("boards", {
+        slug: "scale-board",
+        name: "Scale Board",
+        summary: "Board with >200 matching search results.",
+        categories: ["Sync"],
+        published: true,
+        archived: false,
+      });
+      const base = 1_765_000_000_000;
+      for (let i = 1; i <= totalMatches; i += 1) {
+        await ctx.db.insert("feedbackItems", {
+          boardId,
+          projectSlug: "scale-board",
+          slug: `sync-request-${i}`,
+          title: `Sync request ${i}`,
+          summary: `Body for sync request ${i}`,
+          kind: "feature",
+          status: "under_review",
+          category: "Sync",
+          categoryKey: "sync",
+          visibility: "public",
+          version: 1,
+          votes: 1,
+          commentCount: 0,
+          authorName: "Synthetic Member",
+          published: true,
+          createdAt: base + i * 1000,
+          updatedAt: base + i * 1000,
+          searchText: `sync request ${i} body for sync request ${i} sync`,
+          comments: [],
+        });
+      }
+    });
+
+    const seenSlugs: string[] = [];
+    let beforeCreatedAt: number | undefined;
+    let beforeId: string | undefined;
+    let pages = 0;
+
+    while (pages < 10) {
+      pages += 1;
+      const page = await t.query(api.portal.getBoard, {
+        slug: "scale-board",
+        q: "sync",
+        limit: 50,
+        ...(beforeCreatedAt !== undefined ? { beforeCreatedAt } : {}),
+        ...(beforeId !== undefined ? { beforeId } : {}),
+      });
+      expect(page).not.toBeNull();
+      if (!page) break;
+      for (const item of page.items) {
+        seenSlugs.push(item.slug);
+      }
+      if (!page.hasMore) break;
+      beforeCreatedAt = page.nextBeforeCreatedAt;
+      beforeId = page.nextBeforeId;
+    }
+
+    expect(seenSlugs).toHaveLength(totalMatches);
+    expect(new Set(seenSlugs).size).toBe(totalMatches);
+    expect(seenSlugs[0]).toBe(`sync-request-${totalMatches}`);
+    expect(seenSlugs[totalMatches - 1]).toBe("sync-request-1");
   });
 });

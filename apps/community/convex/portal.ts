@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import {
   enforceWriteRateLimit,
   ensureParticipantRecord,
@@ -141,7 +141,6 @@ async function queryBoardItemsPage(
     readonly status?: FeedbackStatus | undefined;
     readonly kind?: FeedbackKind | undefined;
     readonly categoryKey?: string | undefined;
-    readonly rawCategory?: string | undefined;
     readonly limit: number;
     readonly beforeCreatedAt?: number | undefined;
     readonly beforeId?: string | undefined;
@@ -154,42 +153,20 @@ async function queryBoardItemsPage(
     status,
     kind,
     categoryKey,
-    rawCategory,
     limit,
     beforeCreatedAt,
     beforeId,
   } = options;
 
-  if (searchQuery.length > 0) {
-    // Indexed text search strictly excludes unavailable content via search-index visibility filtering.
-    const candidates = await ctx.db
-      .query("feedbackItems")
-      .withSearchIndex("search_board_items", (sq) => {
-        const base = sq
-          .search("searchText", searchQuery)
-          .eq("projectSlug", board.slug)
-          .eq("visibility", "public");
-        const withStatus = status ? base.eq("status", status) : base;
-        const withKind = kind ? withStatus.eq("kind", kind) : withStatus;
-        return categoryKey ? withKind.eq("categoryKey", categoryKey) : withKind;
-      })
-      .take(COMMUNITY_QUERY_LIMITS.maxSearchScan);
-
-    const queryTokens = tokenizeSearchText(searchQuery);
-    const matched = candidates.filter(
-      (item) =>
-        isFeedbackItemPublished(board, item) &&
-        matchesSearchTokens(item, queryTokens) &&
-        isBeforeCursor(item, convexId(item), beforeCreatedAt, beforeId),
-    );
-    matched.sort(compareNewestFirst);
-    return matched;
+  const isSearch = searchQuery.length > 0;
+  if (isSearch && !isBoardPublished(board)) {
+    return [];
   }
+  const queryTokens = isSearch ? tokenizeSearchText(searchQuery) : [];
 
-  const fetchSize = limit + 32;
-  const useCategoryIndex = !status && Boolean(categoryKey);
-  const useKindIndex = !status && !useCategoryIndex && Boolean(kind && kind !== "feature");
-
+  // Always stream from the board's createdAt-desc index starting at the cursor so:
+  // 1) pagination advances cleanly past 200+ matches in exact (createdAt desc, id desc) order,
+  // 2) pre-existing unbackfilled requests without searchText/visibility/categoryKey remain reachable.
   const baseQuery = status
     ? ctx.db
         .query("feedbackItems")
@@ -201,69 +178,73 @@ async function queryBoardItemsPage(
             : scoped.lt("createdAt", beforeCreatedAt);
         })
         .order("desc")
-    : useCategoryIndex && categoryKey
-      ? ctx.db
-          .query("feedbackItems")
-          .withIndex("by_project_category_and_created_at", (q) => {
-            const scoped = q.eq("projectSlug", board.slug).eq("categoryKey", categoryKey);
-            if (beforeCreatedAt === undefined) return scoped;
-            return beforeId !== undefined
-              ? scoped.lte("createdAt", beforeCreatedAt)
-              : scoped.lt("createdAt", beforeCreatedAt);
-          })
-          .order("desc")
-      : useKindIndex && kind
-        ? ctx.db
-            .query("feedbackItems")
-            .withIndex("by_project_kind_and_created_at", (q) => {
-              const scoped = q.eq("projectSlug", board.slug).eq("kind", kind);
-              if (beforeCreatedAt === undefined) return scoped;
-              return beforeId !== undefined
-                ? scoped.lte("createdAt", beforeCreatedAt)
-                : scoped.lt("createdAt", beforeCreatedAt);
-            })
-            .order("desc")
-        : ctx.db
-            .query("feedbackItems")
-            .withIndex("by_project_and_created_at", (q) => {
-              const scoped = q.eq("projectSlug", board.slug);
-              if (beforeCreatedAt === undefined) return scoped;
-              return beforeId !== undefined
-                ? scoped.lte("createdAt", beforeCreatedAt)
-                : scoped.lt("createdAt", beforeCreatedAt);
-            })
-            .order("desc");
+    : ctx.db
+        .query("feedbackItems")
+        .withIndex("by_project_and_created_at", (q) => {
+          const scoped = q.eq("projectSlug", board.slug);
+          if (beforeCreatedAt === undefined) return scoped;
+          return beforeId !== undefined
+            ? scoped.lte("createdAt", beforeCreatedAt)
+            : scoped.lt("createdAt", beforeCreatedAt);
+        })
+        .order("desc");
 
-  // Apply visibility and attribute filters BEFORE bounding so unavailable or non-matching records never stall pagination.
   const filteredQuery = baseQuery.filter((q) => {
     const conditions = [q.neq(q.field("visibility"), "removed")];
-    if (!isManager) {
+    if (isSearch || !isManager) {
       conditions.push(q.neq(q.field("published"), false));
       conditions.push(q.neq(q.field("visibility"), "hidden"));
     }
-    if (kind && !useKindIndex) {
+    if (kind) {
       if (kind === "feature") {
         conditions.push(q.or(q.eq(q.field("kind"), "feature"), q.eq(q.field("kind"), undefined)));
       } else {
         conditions.push(q.eq(q.field("kind"), kind));
       }
     }
-    if (categoryKey && !useCategoryIndex) {
-      if (rawCategory) {
-        conditions.push(
-          q.or(q.eq(q.field("categoryKey"), categoryKey), q.eq(q.field("category"), rawCategory)),
-        );
-      } else {
-        conditions.push(q.eq(q.field("categoryKey"), categoryKey));
-      }
-    }
     return conditions.length === 1 ? conditions[0]! : q.and(...conditions);
   });
 
-  const rawBatch = await filteredQuery.take(fetchSize);
-  return mergeDescendingByCreatedAt([rawBatch], rawBatch.length).filter((item) =>
-    isBeforeCursor(item, convexId(item), beforeCreatedAt, beforeId),
-  );
+  const collected: Doc<"feedbackItems">[] = [];
+  let scanned = 0;
+  let boundaryCreatedAt: number | undefined;
+
+  for await (const item of filteredQuery) {
+    scanned += 1;
+    if (boundaryCreatedAt !== undefined && item.createdAt < boundaryCreatedAt) {
+      break;
+    }
+    if (!isBeforeCursor(item, convexId(item), beforeCreatedAt, beforeId)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+      continue;
+    }
+    if (isSearch && !isFeedbackItemPublished(board, item)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+      continue;
+    }
+    if (categoryKey) {
+      const itemCategoryKey = item.categoryKey ?? item.category.trim().toLowerCase();
+      if (itemCategoryKey !== categoryKey) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+        continue;
+      }
+    }
+    if (queryTokens.length > 0 && !matchesSearchTokens(item, queryTokens)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) break;
+      continue;
+    }
+    collected.push(item);
+    if (collected.length > limit && boundaryCreatedAt === undefined) {
+      // Finish scanning the current millisecond group so equal-timestamp tie-breakers stay deterministic.
+      boundaryCreatedAt = item.createdAt;
+    }
+    if (scanned >= COMMUNITY_QUERY_LIMITS.maxBoardScan) {
+      break;
+    }
+  }
+
+  collected.sort(compareNewestFirst);
+  return collected;
 }
 
 export const status = query({
@@ -406,7 +387,6 @@ export const getBoard = query({
             status: args.status,
             kind: args.kind,
             categoryKey,
-            rawCategory,
             limit,
             beforeCreatedAt: args.beforeCreatedAt,
             beforeId: args.beforeId,
@@ -464,17 +444,42 @@ export const suggestSimilar = query({
       return [];
     }
 
-    const candidates = await ctx.db
-      .query("feedbackItems")
-      .withSearchIndex("search_board_items", (sq) =>
-        sq
-          .search("searchText", tokens.join(" "))
-          .eq("projectSlug", board.slug)
-          .eq("visibility", "public"),
-      )
-      .take(COMMUNITY_QUERY_LIMITS.maxSimilarScan);
+    const [indexedCandidates, legacyCandidates] = await Promise.all([
+      ctx.db
+        .query("feedbackItems")
+        .withSearchIndex("search_board_items", (sq) =>
+          sq
+            .search("searchText", tokens.join(" "))
+            .eq("projectSlug", board.slug)
+            .eq("visibility", "public"),
+        )
+        .take(COMMUNITY_QUERY_LIMITS.maxSimilarScan),
+      // Retain bounded visibility for legacy unbackfilled requests until backfillRequestMetadata completes.
+      ctx.db
+        .query("feedbackItems")
+        .withIndex("by_project_and_created_at", (q) => q.eq("projectSlug", board.slug))
+        .order("desc")
+        .filter((q) =>
+          q.and(
+            q.or(q.eq(q.field("searchText"), undefined), q.eq(q.field("visibility"), undefined)),
+            q.neq(q.field("published"), false),
+            q.neq(q.field("visibility"), "hidden"),
+            q.neq(q.field("visibility"), "removed"),
+          ),
+        )
+        .take(COMMUNITY_QUERY_LIMITS.maxSimilarScan),
+    ]);
 
-    const scored = candidates
+    const seenIds = new Set<string>();
+    const combined: Doc<"feedbackItems">[] = [];
+    for (const item of [...indexedCandidates, ...legacyCandidates]) {
+      const id = convexId(item);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      combined.push(item);
+    }
+
+    const scored = combined
       .filter((item) => isFeedbackItemPublished(board, item))
       .map((item) => ({
         item,
@@ -771,6 +776,53 @@ export const deleteFeedbackItem = mutation({
       boardId: convexId(board),
       itemSlug: item.slug,
       deleted: true as const,
+    };
+  },
+});
+
+// Idempotent operator backfill for deployments upgrading from pre-KAN-139 feedbackItems
+// that lacked kind, visibility, categoryKey, version, updatedAt, or searchText.
+export const backfillRequestMetadata = internalMutation({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    patched: v.number(),
+    hasMore: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const limit =
+      args.limit !== undefined
+        ? validateRateLimitNumber(args.limit, { field: "limit", min: 1, max: 200 })
+        : 100;
+    const candidates = await ctx.db
+      .query("feedbackItems")
+      .filter((q) =>
+        q.or(
+          q.eq(q.field("kind"), undefined),
+          q.eq(q.field("visibility"), undefined),
+          q.eq(q.field("categoryKey"), undefined),
+          q.eq(q.field("version"), undefined),
+          q.eq(q.field("updatedAt"), undefined),
+          q.eq(q.field("searchText"), undefined),
+        ),
+      )
+      .take(limit + 1);
+    const batch = candidates.slice(0, limit);
+    for (const item of batch) {
+      await ctx.db.patch(convexId(item), {
+        kind: item.kind ?? "feature",
+        visibility: getFeedbackItemVisibility(item),
+        categoryKey: item.categoryKey ?? item.category.trim().toLowerCase(),
+        version: item.version ?? 1,
+        updatedAt: item.updatedAt ?? item.createdAt,
+        searchText:
+          item.searchText ?? buildFeedbackSearchText(item.title, item.summary, item.category),
+      });
+    }
+    return {
+      patched: batch.length,
+      hasMore: candidates.length > limit,
     };
   },
 });
