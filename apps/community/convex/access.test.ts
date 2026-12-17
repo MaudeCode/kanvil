@@ -5,7 +5,7 @@ import { z } from "zod";
 import { api, internal } from "./_generated/api";
 import { communityAuthBasePath } from "./auth.config";
 import { convexId } from "./participantsHelpers";
-import { COMMUNITY_INPUT_LIMITS } from "./policy";
+import { COMMUNITY_INPUT_LIMITS, COMMUNITY_QUERY_LIMITS } from "./policy";
 import schema from "./schema";
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
@@ -794,5 +794,175 @@ describe("community authorization and participation limits", () => {
     // Global portal.status stays bounded even when a board is at max capacity.
     const boundedStatus = await t.query(api.portal.status, {});
     expect(boundedStatus.items.length).toBeLessThanOrEqual(50);
+
+    // Direct item lookup still reaches older items omitted from portal.status.
+    const oldestItem = await t.query(api.portal.getItem, {
+      boardSlug: "limits-board",
+      itemSlug: "seed-item-0",
+    });
+    expect(oldestItem?.slug).toBe("seed-item-0");
+
+    // Non-manager cannot delete items; owner can delete items to free capacity and record an audit log.
+    const forbiddenDelete = await captureCommunityError(() =>
+      memberA.client.mutation(api.portal.deleteFeedbackItem, {
+        boardId: board.boardId,
+        itemSlug: "seed-item-0",
+      }),
+    );
+    expect(forbiddenDelete.code).toBe("forbidden");
+
+    // Delete 5 items so board capacity opens, then verify per-account quota (50) and manager cleanup.
+    for (let i = 0; i < 5; i += 1) {
+      vi.advanceTimersByTime(25_000);
+      const deleted = await owner.client.mutation(api.portal.deleteFeedbackItem, {
+        boardId: board.boardId,
+        itemSlug: `seed-item-${i}`,
+      });
+      expect(deleted.deleted).toBe(true);
+    }
+    const deletedLookup = await t.query(api.portal.getItem, {
+      boardSlug: "limits-board",
+      itemSlug: "seed-item-0",
+    });
+    expect(deletedLookup).toBeNull();
+    const deleteAudit = await owner.client.query(api.access.listAuditLogs, {
+      boardId: board.boardId,
+      action: "feedback.delete",
+    });
+    expect(deleteAudit.entries.length).toBe(5);
+
+    // Seed memberB to the per-account per-board quota on a fresh board and confirm account quota + deletion recovery.
+    const quotaBoard = await owner.client.mutation(api.access.createBoard, {
+      slug: "quota-board",
+      name: "Quota Board",
+      summary: "Per-account quota and unpublished pagination test board",
+      published: true,
+    });
+    const memberBViewer = await memberB.client.query(api.auth.viewer, {});
+    const memberBHandle = memberBViewer.authenticated ? memberBViewer.participant.handle : "";
+    expect(memberBHandle).not.toBe("");
+    await t.run(async (ctx) => {
+      const boardDocId = ctx.db.normalizeId("boards", quotaBoard.boardId);
+      const base = Date.now() - 500_000;
+      for (let i = 0; i < COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerAccountPerBoard; i += 1) {
+        await ctx.db.insert("feedbackItems", {
+          ...(boardDocId ? { boardId: boardDocId } : {}),
+          projectSlug: "quota-board",
+          slug: `memberb-item-${i}`,
+          title: `Member B item ${i}`,
+          summary: "Quota item",
+          status: "under_review",
+          category: "General",
+          votes: 1,
+          commentCount: 0,
+          authorName: "Member B",
+          authorHandle: memberBHandle,
+          published: true,
+          createdAt: base + i,
+          comments: [],
+        });
+      }
+      // Insert 90 newer unpublished items (> limit + 32) to verify guest pagination does not stall.
+      for (let i = 0; i < 90; i += 1) {
+        await ctx.db.insert("feedbackItems", {
+          ...(boardDocId ? { boardId: boardDocId } : {}),
+          projectSlug: "quota-board",
+          slug: `hidden-item-${i}`,
+          title: `Hidden item ${i}`,
+          summary: "Unpublished item",
+          status: "under_review",
+          category: "General",
+          votes: 1,
+          commentCount: 0,
+          authorName: "Owner",
+          published: false,
+          createdAt: base + 10_000 + i,
+          comments: [],
+        });
+      }
+    });
+
+    // Guest pagination skips all 90 unpublished records and returns published items with hasMore=true.
+    const guestQuotaPage = await t.query(api.portal.getBoard, { slug: "quota-board", limit: 2 });
+    expect(guestQuotaPage?.items.map((item) => item.slug)).toEqual([
+      "memberb-item-49",
+      "memberb-item-48",
+    ]);
+    expect(guestQuotaPage?.hasMore).toBe(true);
+    // Guest cannot read unpublished item via portal.getItem, while owner can.
+    expect(
+      await t.query(api.portal.getItem, { boardSlug: "quota-board", itemSlug: "hidden-item-0" }),
+    ).toBeNull();
+    expect(
+      (
+        await owner.client.query(api.portal.getItem, {
+          boardSlug: "quota-board",
+          itemSlug: "hidden-item-0",
+        })
+      )?.slug,
+    ).toBe("hidden-item-0");
+
+    // Member B is blocked at per-account quota while Member A can still post on the same board.
+    vi.advanceTimersByTime(30_000);
+    const accountQuotaErr = await captureCommunityError(() =>
+      memberB.client.mutation(api.portal.submitFeedback, {
+        boardId: quotaBoard.boardId,
+        title: "Over account quota",
+        summary: "Blocked by per-account board quota",
+        category: "General",
+      }),
+    );
+    expect(accountQuotaErr.code).toBe("board_capacity_reached");
+    expect(accountQuotaErr.scope).toBe("account");
+
+    const otherMemberPost = await memberA.client.mutation(api.portal.submitFeedback, {
+      boardId: quotaBoard.boardId,
+      title: "Member A still allowed",
+      summary: "Other accounts are unaffected by Member B's quota",
+      category: "General",
+    });
+    expect(otherMemberPost.title).toBe("Member A still allowed");
+
+    // Deleting one of Member B's items restores their ability to submit.
+    vi.advanceTimersByTime(25_000);
+    await owner.client.mutation(api.portal.deleteFeedbackItem, {
+      boardId: quotaBoard.boardId,
+      itemSlug: "memberb-item-0",
+    });
+    const memberBAfterDelete = await memberB.client.mutation(api.portal.submitFeedback, {
+      boardId: quotaBoard.boardId,
+      title: "Member B after cleanup",
+      summary: "Allowed after manager removed one item",
+      category: "General",
+    });
+    expect(memberBAfterDelete.title).toBe("Member B after cleanup");
+
+    // Installation board capacity limit rejects creating board #101.
+    await t.run(async (ctx) => {
+      const existingCount = (await ctx.db.query("boards").collect()).length;
+      const now = Date.now();
+      for (let i = existingCount; i < COMMUNITY_QUERY_LIMITS.maxBoards; i += 1) {
+        await ctx.db.insert("boards", {
+          slug: `seeded-board-${i}`,
+          name: `Seeded Board ${i}`,
+          summary: "Capacity filler",
+          published: true,
+          archived: false,
+          submissionsEnabled: true,
+          discussionsEnabled: true,
+          votingEnabled: true,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    });
+    const maxBoardsErr = await captureCommunityError(() =>
+      owner.client.mutation(api.access.createBoard, {
+        slug: "overflow-board",
+        name: "Overflow Board",
+        summary: "Should be rejected at installation board limit",
+      }),
+    );
+    expect(maxBoardsErr.code).toBe("board_capacity_reached");
   });
 });

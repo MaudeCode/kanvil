@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Urutkan berdasarkan suara",
     sortRecent: "Urutkan berdasarkan terbaru",
+    loadMore: "Muat lebih banyak",
   },
   unavailable: {
     unconfigured: "Atur URL Convex publik untuk menghubungkan portal ini.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Batas diperbarui",
       boardCreate: "Papan dibuat",
       boardUpdatePolicy: "Papan diperbarui",
+      feedbackDelete: "Masukan dihapus",
     },
     auditSummary: {
       bootstrapTokenIssue: "Operator menerbitkan token bootstrap pemilik sekali pakai",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Batas penulisan instalasi diperbarui",
       boardCreate: "Papan {{board}} dibuat",
       boardUpdatePolicy: "Kebijakan papan {{board}} diperbarui",
+      feedbackDelete: "Item masukan dihapus dari {{board}}",
     },
     error: {
       unauthenticated: "Masuk untuk mengelola papan dan akses.",

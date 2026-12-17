@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Sorteren op stemmen",
     sortRecent: "Sorteren op nieuwste",
+    loadMore: "Meer laden",
   },
   unavailable: {
     unconfigured: "Stel een openbare Convex-URL in om dit portaal te verbinden.",
@@ -187,6 +188,7 @@ export default {
       settingsUpdate: "Limieten bijgewerkt",
       boardCreate: "Bord aangemaakt",
       boardUpdatePolicy: "Bord bijgewerkt",
+      feedbackDelete: "Feedback verwijderd",
     },
     auditSummary: {
       bootstrapTokenIssue: "Beheerder heeft een eenmalig bootstrap-token voor eigenaar uitgegeven",
@@ -200,6 +202,7 @@ export default {
       settingsUpdate: "Schrijflimieten van installatie bijgewerkt",
       boardCreate: "Bord {{board}} aangemaakt",
       boardUpdatePolicy: "Beleid voor bord {{board}} bijgewerkt",
+      feedbackDelete: "Feedbackitem verwijderd van {{board}}",
     },
     error: {
       unauthenticated: "Log in om borden en rechten te beheren.",

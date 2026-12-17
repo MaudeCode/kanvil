@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "सर्वाधिक वोट से क्रमबद्ध करें",
     sortRecent: "नवीनतम से क्रमबद्ध करें",
+    loadMore: "और लोड करें",
   },
   unavailable: {
     unconfigured: "इस पोर्टल को कनेक्ट करने के लिए एक सार्वजनिक Convex URL सेट करें।",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "सीमाएँ अपडेट",
       boardCreate: "बोर्ड बनाया गया",
       boardUpdatePolicy: "बोर्ड अपडेट",
+      feedbackDelete: "फ़ीडबैक हटाया गया",
     },
     auditSummary: {
       bootstrapTokenIssue: "ऑपरेटर ने एक-बार का स्वामी बूटस्ट्रैप टोकन जारी किया",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "इंस्टॉलेशन लेखन सीमाएँ अपडेट की गईं",
       boardCreate: "बोर्ड {{board}} बनाया गया",
       boardUpdatePolicy: "बोर्ड {{board}} की नीति अपडेट की गई",
+      feedbackDelete: "{{board}} से फ़ीडबैक आइटम हटाया गया",
     },
     error: {
       unauthenticated: "बोर्ड और पहुँच प्रबंधित करने के लिए साइन इन करें।",

@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Ταξινόμηση κατά ψήφους",
     sortRecent: "Ταξινόμηση κατά νεότερα",
+    loadMore: "Φόρτωση περισσότερων",
   },
   unavailable: {
     unconfigured: "Ορίστε ένα δημόσιο URL του Convex για να συνδέσετε αυτήν την πύλη.",
@@ -189,6 +190,7 @@ export default {
       settingsUpdate: "Ενημέρωση ορίων",
       boardCreate: "Δημιουργία πίνακα",
       boardUpdatePolicy: "Ενημέρωση πίνακα",
+      feedbackDelete: "Διαγραφή σχολίου",
     },
     auditSummary: {
       bootstrapTokenIssue: "Ο διαχειριστής εξέδωσε κωδικό αρχικοποίησης κατόχου μίας χρήσης",
@@ -202,6 +204,7 @@ export default {
       settingsUpdate: "Ενημερώθηκαν τα όρια εγγραφών εγκατάστασης",
       boardCreate: "Δημιουργήθηκε ο πίνακας {{board}}",
       boardUpdatePolicy: "Ενημερώθηκε η πολιτική για τον πίνακα {{board}}",
+      feedbackDelete: "Αφαιρέθηκε σχόλιο από τον πίνακα {{board}}",
     },
     error: {
       unauthenticated: "Συνδέσου για να διαχειριστείς πίνακες και δικαιώματα.",

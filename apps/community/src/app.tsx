@@ -4,6 +4,7 @@ import { ConvexReactClient, useConvexConnectionState, useMutation, useQuery } fr
 import { AlertCircle, ArrowLeft, Inbox, RefreshCw, X } from "lucide-react";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@kanvil/ui/alert";
+import { Button } from "@kanvil/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Skeleton } from "@kanvil/ui/skeleton";
@@ -11,6 +12,8 @@ import { Spinner } from "@kanvil/ui/spinner";
 import { ThemeProvider } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
+import type { FeedbackItem, PortalBoard } from "../convex/exampleContent.ts";
+import { COMMUNITY_QUERY_LIMITS } from "../convex/policy.ts";
 import {
   AccountDialog,
   AuthDialog,
@@ -191,6 +194,309 @@ function AuthErrorBanner({ errorCode, onDismiss }: { errorCode: string; onDismis
   );
 }
 
+interface BoardPaginationState {
+  extraItems: readonly FeedbackItem[];
+  hasMore: boolean;
+  nextBeforeCreatedAt?: number;
+  nextBeforeId?: string;
+}
+
+function mergeUniqueFeedbackItems(
+  primary: readonly FeedbackItem[],
+  extra: readonly FeedbackItem[],
+): readonly FeedbackItem[] {
+  if (extra.length === 0) return primary;
+  const seen = new Set(primary.map((item) => item.slug));
+  const merged = [...primary];
+  for (const item of extra) {
+    if (!seen.has(item.slug)) {
+      seen.add(item.slug);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function ItemRouteView({
+  boardSlug,
+  itemSlug,
+  configured,
+  boards,
+  fallbackBoard,
+  fallbackItem,
+  hubBranding,
+  votedKeys,
+  onToggleVote,
+  onNavigate,
+  authControls,
+  inlineAuthBanner,
+  authDialogs,
+}: {
+  boardSlug: string;
+  itemSlug: string;
+  configured: boolean;
+  boards: readonly PortalBoard[];
+  fallbackBoard: PortalBoard | null;
+  fallbackItem: FeedbackItem | null;
+  hubBranding: PortalBranding;
+  votedKeys: ReadonlySet<string>;
+  onToggleVote: (itemKey: string) => void;
+  onNavigate: (href: string) => void;
+  authControls: ReactNode;
+  inlineAuthBanner: ReactNode;
+  authDialogs: ReactNode;
+}) {
+  const boardPage = useQuery(
+    api.portal.getBoard,
+    configured && !fallbackBoard ? { slug: boardSlug, limit: 1 } : "skip",
+  );
+  const queriedItem = useQuery(api.portal.getItem, configured ? { boardSlug, itemSlug } : "skip");
+
+  if (configured && !fallbackBoard && boardPage === undefined) {
+    return (
+      <PortalShell branding={hubBranding} onNavigate={onNavigate} authControls={authControls}>
+        <LoadingState />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
+
+  const activeBoard = fallbackBoard ?? boardPage?.board ?? null;
+  if (!activeBoard) {
+    return (
+      <PortalShell branding={hubBranding} onNavigate={onNavigate} authControls={authControls}>
+        {inlineAuthBanner}
+        <BoardNotFound onNavigate={onNavigate} />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
+
+  const boardBranding: PortalBranding = {
+    name: activeBoard.name,
+    brandMarkUrl: activeBoard.brandMarkUrl ?? null,
+    accentColor: activeBoard.accentColor ?? null,
+  };
+
+  if (configured && queriedItem === undefined && !fallbackItem) {
+    return (
+      <PortalShell
+        branding={boardBranding}
+        activeBoard={activeBoard}
+        boards={boards}
+        activeView={null}
+        onNavigate={onNavigate}
+        authControls={authControls}
+      >
+        <LoadingState />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
+
+  const activeItem = configured
+    ? queriedItem !== undefined
+      ? queriedItem
+      : fallbackItem
+    : fallbackItem;
+  const itemKey = activeItem ? `${activeItem.projectSlug}/${activeItem.slug}` : "";
+
+  return (
+    <PortalShell
+      branding={boardBranding}
+      pageTitle={activeItem?.title}
+      activeBoard={activeBoard}
+      boards={boards}
+      activeView={null}
+      onNavigate={onNavigate}
+      authControls={authControls}
+    >
+      {inlineAuthBanner}
+      <FeedbackDetailPage
+        board={activeBoard}
+        item={activeItem}
+        voted={activeItem ? votedKeys.has(itemKey) : false}
+        onToggleVote={onToggleVote}
+        onNavigate={onNavigate}
+      />
+      {authDialogs}
+    </PortalShell>
+  );
+}
+
+function BoardRouteView({
+  route,
+  configured,
+  boards,
+  fallbackBoard,
+  fallbackItems,
+  hubBranding,
+  convexClient,
+  votedKeys,
+  onToggleVote,
+  onNavigate,
+  onReplaceRoute,
+  authControls,
+  inlineAuthBanner,
+  authDialogs,
+}: {
+  route: Extract<PortalRouteState, { kind: "board" }>;
+  configured: boolean;
+  boards: readonly PortalBoard[];
+  fallbackBoard: PortalBoard | null;
+  fallbackItems: readonly FeedbackItem[];
+  hubBranding: PortalBranding;
+  convexClient: ConvexReactClient;
+  votedKeys: ReadonlySet<string>;
+  onToggleVote: (itemKey: string) => void;
+  onNavigate: (href: string) => void;
+  onReplaceRoute: (next: PortalRouteState) => void;
+  authControls: ReactNode;
+  inlineAuthBanner: ReactNode;
+  authDialogs: ReactNode;
+}) {
+  const boardPage = useQuery(
+    api.portal.getBoard,
+    configured
+      ? { slug: route.boardSlug, limit: COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit }
+      : "skip",
+  );
+  const [pagination, setPagination] = useState<BoardPaginationState | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  if (configured && !fallbackBoard && boardPage === undefined) {
+    return (
+      <PortalShell branding={hubBranding} onNavigate={onNavigate} authControls={authControls}>
+        <LoadingState />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
+
+  const activeBoard = configured
+    ? boardPage === null
+      ? null
+      : (boardPage?.board ?? fallbackBoard)
+    : fallbackBoard;
+
+  if (!activeBoard) {
+    return (
+      <PortalShell branding={hubBranding} onNavigate={onNavigate} authControls={authControls}>
+        {inlineAuthBanner}
+        <BoardNotFound onNavigate={onNavigate} />
+        {authDialogs}
+      </PortalShell>
+    );
+  }
+
+  const boardBranding: PortalBranding = {
+    name: activeBoard.name,
+    brandMarkUrl: activeBoard.brandMarkUrl ?? null,
+    accentColor: activeBoard.accentColor ?? null,
+  };
+
+  const primaryItems = configured && boardPage ? boardPage.items : fallbackItems;
+  const boardItems = mergeUniqueFeedbackItems(primaryItems, pagination?.extraItems ?? []);
+  const hasMore = configured
+    ? pagination
+      ? pagination.hasMore
+      : (boardPage?.hasMore ?? false)
+    : false;
+  const nextBeforeCreatedAt = pagination
+    ? pagination.nextBeforeCreatedAt
+    : boardPage?.nextBeforeCreatedAt;
+  const nextBeforeId = pagination ? pagination.nextBeforeId : boardPage?.nextBeforeId;
+
+  const handleLoadMore = async () => {
+    if (!hasMore || loadingMore || nextBeforeCreatedAt === undefined) return;
+    setLoadingMore(true);
+    try {
+      const nextPage = await convexClient.query(api.portal.getBoard, {
+        slug: activeBoard.slug,
+        limit: COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit,
+        beforeCreatedAt: nextBeforeCreatedAt,
+        ...(nextBeforeId !== undefined ? { beforeId: nextBeforeId } : {}),
+      });
+      if (!nextPage) {
+        setPagination((current) => ({
+          extraItems: current?.extraItems ?? [],
+          hasMore: false,
+        }));
+        return;
+      }
+      setPagination((current) => ({
+        extraItems: mergeUniqueFeedbackItems(current?.extraItems ?? [], nextPage.items),
+        hasMore: nextPage.hasMore,
+        ...(nextPage.nextBeforeCreatedAt !== undefined
+          ? { nextBeforeCreatedAt: nextPage.nextBeforeCreatedAt }
+          : {}),
+        ...(nextPage.nextBeforeId !== undefined ? { nextBeforeId: nextPage.nextBeforeId } : {}),
+      }));
+    } catch {
+      // Keep the current cursor so the user can retry after a transient failure.
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  return (
+    <PortalShell
+      branding={boardBranding}
+      activeBoard={activeBoard}
+      boards={boards}
+      activeView={route.view}
+      onNavigate={onNavigate}
+      authControls={authControls}
+    >
+      {inlineAuthBanner}
+      {route.view === "feedback" && (
+        <FeedbackListView
+          boardSlug={activeBoard.slug}
+          items={boardItems}
+          filter={route}
+          votedSlugs={votedKeys}
+          onChangeFilter={(filter) =>
+            onReplaceRoute({
+              kind: "board",
+              boardSlug: activeBoard.slug,
+              view: "feedback",
+              ...filter,
+            })
+          }
+          onToggleVote={onToggleVote}
+          onNavigate={onNavigate}
+        />
+      )}
+      {route.view === "roadmap" && (
+        <RoadmapView
+          boardSlug={activeBoard.slug}
+          items={boardItems}
+          votedSlugs={votedKeys}
+          onToggleVote={onToggleVote}
+          onNavigate={onNavigate}
+        />
+      )}
+      {route.view === "changelog" && (
+        <ChangelogView boardSlug={activeBoard.slug} items={boardItems} onNavigate={onNavigate} />
+      )}
+      {hasMore && (
+        <div className="mt-6 flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loadingMore}
+            onClick={() => void handleLoadMore()}
+          >
+            {loadingMore ? t("community.state.loading") : t("community.feedback.loadMore")}
+          </Button>
+        </div>
+      )}
+      {authDialogs}
+    </PortalShell>
+  );
+}
+
 function PortalStatusView({
   hubBranding,
   onRetry,
@@ -354,93 +660,51 @@ function PortalStatusView({
     );
   }
 
-  const activeBoard = status.boards.find((candidate) => candidate.slug === route.boardSlug) ?? null;
-
-  if (!activeBoard) {
-    return (
-      <PortalShell branding={hubBranding} onNavigate={navigate} authControls={authControls}>
-        {inlineAuthBanner}
-        <BoardNotFound onNavigate={navigate} />
-        {authDialogs}
-      </PortalShell>
-    );
-  }
-
-  const boardBranding: PortalBranding = {
-    name: activeBoard.name,
-    brandMarkUrl: activeBoard.brandMarkUrl ?? null,
-    accentColor: activeBoard.accentColor ?? null,
-  };
-  const boardItems = status.items.filter((item) => item.projectSlug === activeBoard.slug);
+  const fallbackBoard =
+    status.boards.find((candidate) => candidate.slug === route.boardSlug) ?? null;
+  const fallbackItems = status.items.filter((item) => item.projectSlug === route.boardSlug);
 
   if (route.kind === "item") {
-    const activeItem = boardItems.find((candidate) => candidate.slug === route.itemSlug) ?? null;
-    const itemKey = activeItem ? `${activeItem.projectSlug}/${activeItem.slug}` : "";
+    const fallbackItem =
+      fallbackItems.find((candidate) => candidate.slug === route.itemSlug) ?? null;
     return (
-      <PortalShell
-        branding={boardBranding}
-        pageTitle={activeItem?.title}
-        activeBoard={activeBoard}
+      <ItemRouteView
+        key={`${route.boardSlug}/${route.itemSlug}`}
+        boardSlug={route.boardSlug}
+        itemSlug={route.itemSlug}
+        configured={status.configured}
         boards={status.boards}
-        activeView={null}
+        fallbackBoard={fallbackBoard}
+        fallbackItem={fallbackItem}
+        hubBranding={hubBranding}
+        votedKeys={votedKeys}
+        onToggleVote={toggleVote}
         onNavigate={navigate}
         authControls={authControls}
-      >
-        {inlineAuthBanner}
-        <FeedbackDetailPage
-          board={activeBoard}
-          item={activeItem}
-          voted={activeItem ? votedKeys.has(itemKey) : false}
-          onToggleVote={toggleVote}
-          onNavigate={navigate}
-        />
-        {authDialogs}
-      </PortalShell>
+        inlineAuthBanner={inlineAuthBanner}
+        authDialogs={authDialogs}
+      />
     );
   }
 
   return (
-    <PortalShell
-      branding={boardBranding}
-      activeBoard={activeBoard}
+    <BoardRouteView
+      key={route.boardSlug}
+      route={route}
+      configured={status.configured}
       boards={status.boards}
-      activeView={route.view}
+      fallbackBoard={fallbackBoard}
+      fallbackItems={fallbackItems}
+      hubBranding={hubBranding}
+      convexClient={convexClient}
+      votedKeys={votedKeys}
+      onToggleVote={toggleVote}
       onNavigate={navigate}
+      onReplaceRoute={replaceRoute}
       authControls={authControls}
-    >
-      {inlineAuthBanner}
-      {route.view === "feedback" && (
-        <FeedbackListView
-          boardSlug={activeBoard.slug}
-          items={boardItems}
-          filter={route}
-          votedSlugs={votedKeys}
-          onChangeFilter={(filter) =>
-            replaceRoute({
-              kind: "board",
-              boardSlug: activeBoard.slug,
-              view: "feedback",
-              ...filter,
-            })
-          }
-          onToggleVote={toggleVote}
-          onNavigate={navigate}
-        />
-      )}
-      {route.view === "roadmap" && (
-        <RoadmapView
-          boardSlug={activeBoard.slug}
-          items={boardItems}
-          votedSlugs={votedKeys}
-          onToggleVote={toggleVote}
-          onNavigate={navigate}
-        />
-      )}
-      {route.view === "changelog" && (
-        <ChangelogView boardSlug={activeBoard.slug} items={boardItems} onNavigate={navigate} />
-      )}
-      {authDialogs}
-    </PortalShell>
+      inlineAuthBanner={inlineAuthBanner}
+      authDialogs={authDialogs}
+    />
   );
 }
 

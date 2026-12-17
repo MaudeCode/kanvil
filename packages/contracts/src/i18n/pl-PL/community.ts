@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Sortuj według głosów",
     sortRecent: "Sortuj od najnowszych",
+    loadMore: "Załaduj więcej",
   },
   unavailable: {
     unconfigured: "Ustaw publiczny adres URL Convex, aby połączyć ten portal.",
@@ -187,6 +188,7 @@ export default {
       settingsUpdate: "Zaktualizowano limity",
       boardCreate: "Utworzono tablicę",
       boardUpdatePolicy: "Zaktualizowano tablicę",
+      feedbackDelete: "Usunięto zgłoszenie",
     },
     auditSummary: {
       bootstrapTokenIssue: "Operator wydał jednorazowy token inicjalizacji właściciela",
@@ -200,6 +202,7 @@ export default {
       settingsUpdate: "Zaktualizowano limity zapisu instalacji",
       boardCreate: "Utworzono tablicę {{board}}",
       boardUpdatePolicy: "Zaktualizowano zasady tablicy {{board}}",
+      feedbackDelete: "Usunięto zgłoszenie z {{board}}",
     },
     error: {
       unauthenticated: "Zaloguj się, aby zarządzać tablicami i uprawnieniami.",

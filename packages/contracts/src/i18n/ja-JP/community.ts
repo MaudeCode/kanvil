@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "投票数順に並べ替え",
     sortRecent: "新着順に並べ替え",
+    loadMore: "さらに読み込む",
   },
   unavailable: {
     unconfigured: "このポータルを接続するには公開 Convex URL を設定してください。",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "制限を更新",
       boardCreate: "ボード作成",
       boardUpdatePolicy: "ボード更新",
+      feedbackDelete: "フィードバック削除",
     },
     auditSummary: {
       bootstrapTokenIssue: "運用者が1回限りのオーナー初期設定トークンを発行しました",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "インストールの書き込み制限を更新しました",
       boardCreate: "ボード {{board}} を作成しました",
       boardUpdatePolicy: "ボード {{board}} のポリシーを更新しました",
+      feedbackDelete: "{{board}} からフィードバック項目を削除しました",
     },
     error: {
       unauthenticated: "ボードと権限を管理するにはサインインしてください。",

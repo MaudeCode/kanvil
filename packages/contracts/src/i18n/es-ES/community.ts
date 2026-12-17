@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Ordenar por votos",
     sortRecent: "Ordenar por más recientes",
+    loadMore: "Cargar más",
   },
   unavailable: {
     unconfigured: "Configura una URL pública de Convex para conectar este portal.",
@@ -187,6 +188,7 @@ export default {
       settingsUpdate: "Límites actualizados",
       boardCreate: "Tablero creado",
       boardUpdatePolicy: "Tablero actualizado",
+      feedbackDelete: "Comentario eliminado",
     },
     auditSummary: {
       bootstrapTokenIssue:
@@ -201,6 +203,7 @@ export default {
       settingsUpdate: "Límites de escritura de la instalación actualizados",
       boardCreate: "Tablero {{board}} creado",
       boardUpdatePolicy: "Política del tablero {{board}} actualizada",
+      feedbackDelete: "Se eliminó un elemento de comentarios de {{board}}",
     },
     error: {
       unauthenticated: "Inicia sesión para administrar tableros y permisos.",

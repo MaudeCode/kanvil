@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Ordenar por votos",
     sortRecent: "Ordenar por mais recentes",
+    loadMore: "Carregar mais",
   },
   unavailable: {
     unconfigured: "Defina uma URL pública do Convex para conectar este portal.",
@@ -187,6 +188,7 @@ export default {
       settingsUpdate: "Limites atualizados",
       boardCreate: "Quadro criado",
       boardUpdatePolicy: "Quadro atualizado",
+      feedbackDelete: "Feedback excluído",
     },
     auditSummary: {
       bootstrapTokenIssue: "O operador emitiu um token único de inicialização de proprietário",
@@ -200,6 +202,7 @@ export default {
       settingsUpdate: "Limites de escrita da instalação atualizados",
       boardCreate: "Quadro {{board}} criado",
       boardUpdatePolicy: "Política do quadro {{board}} atualizada",
+      feedbackDelete: "Item de feedback removido de {{board}}",
     },
     error: {
       unauthenticated: "Entre para gerenciar quadros e permissões.",

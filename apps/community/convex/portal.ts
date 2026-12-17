@@ -4,6 +4,8 @@ import { mutation, query } from "./_generated/server";
 import {
   enforceWriteRateLimit,
   ensureParticipantRecord,
+  recordAuditLog,
+  requireBoardManager,
   requireBoardParticipation,
   resolveActor,
 } from "./authz";
@@ -17,11 +19,11 @@ import { convexId } from "./participantsHelpers";
 import {
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_QUERY_LIMITS,
+  canManageBoard,
   canReadBoard,
   canReadFeedbackItem,
   communityError,
   isBoardPublished,
-  isFeedbackItemPublished,
   mergeDescendingByCreatedAt,
   slugifyFeedbackTitle,
   validateBoundedText,
@@ -61,6 +63,18 @@ function randomSlugSuffix(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function isBeforeCursor(
+  row: { readonly createdAt: number },
+  rowId: string,
+  beforeCreatedAt: number | undefined,
+  beforeId: string | undefined,
+): boolean {
+  if (beforeCreatedAt === undefined) return true;
+  if (row.createdAt < beforeCreatedAt) return true;
+  if (row.createdAt > beforeCreatedAt) return false;
+  return beforeId !== undefined && rowId < beforeId;
+}
+
 export const status = query({
   args: {},
   returns: v.object({
@@ -96,14 +110,14 @@ export const status = query({
       ),
     );
     const perBoardItems = await Promise.all(
-      publishedBoards.map(async (board) => {
-        const rows = await ctx.db
+      publishedBoards.map(async (board) =>
+        ctx.db
           .query("feedbackItems")
           .withIndex("by_project_and_created_at", (q) => q.eq("projectSlug", board.slug))
           .order("desc")
-          .take(perBoardCap);
-        return rows.filter((item) => isFeedbackItemPublished(board, item));
-      }),
+          .filter((q) => q.neq(q.field("published"), false))
+          .take(perBoardCap),
+      ),
     );
 
     const visibleItems = mergeDescendingByCreatedAt(
@@ -119,18 +133,6 @@ export const status = query({
     };
   },
 });
-
-function isBeforeCursor(
-  row: { readonly createdAt: number },
-  rowId: string,
-  beforeCreatedAt: number | undefined,
-  beforeId: string | undefined,
-): boolean {
-  if (beforeCreatedAt === undefined) return true;
-  if (row.createdAt < beforeCreatedAt) return true;
-  if (row.createdAt > beforeCreatedAt) return false;
-  return beforeId !== undefined && rowId < beforeId;
-}
 
 export const getBoard = query({
   args: {
@@ -178,7 +180,10 @@ export const getBoard = query({
 
     const beforeCreatedAt = args.beforeCreatedAt;
     const beforeId = args.beforeId;
-    const rawBatch = await ctx.db
+    const isManager = canManageBoard(actor, convexId(board));
+
+    // Apply published visibility BEFORE bounding the result set so unpublished records never stall guest pagination.
+    const indexed = ctx.db
       .query("feedbackItems")
       .withIndex("by_project_and_created_at", (q) => {
         const scoped = q.eq("projectSlug", board.slug);
@@ -187,8 +192,11 @@ export const getBoard = query({
           ? scoped.lte("createdAt", beforeCreatedAt)
           : scoped.lt("createdAt", beforeCreatedAt);
       })
-      .order("desc")
-      .take(limit + 32);
+      .order("desc");
+
+    const rawBatch = isManager
+      ? await indexed.take(limit + 32)
+      : await indexed.filter((q) => q.neq(q.field("published"), false)).take(limit + 32);
 
     const ordered = mergeDescendingByCreatedAt([rawBatch], rawBatch.length);
     const filtered = ordered.filter(
@@ -217,6 +225,38 @@ export const getBoard = query({
   },
 });
 
+export const getItem = query({
+  args: {
+    boardSlug: v.string(),
+    itemSlug: v.string(),
+  },
+  returns: v.union(v.null(), feedbackItemValidator),
+  handler: async (ctx, args) => {
+    const normalizedBoardSlug = args.boardSlug.trim().toLowerCase();
+    const normalizedItemSlug = args.itemSlug.trim();
+    const [actor, board] = await Promise.all([
+      resolveActor(ctx),
+      ctx.db
+        .query("boards")
+        .withIndex("by_slug", (q) => q.eq("slug", normalizedBoardSlug))
+        .unique(),
+    ]);
+    if (!board || !canReadBoard(actor, board)) {
+      return null;
+    }
+    const item = await ctx.db
+      .query("feedbackItems")
+      .withIndex("by_project_and_slug", (q) =>
+        q.eq("projectSlug", board.slug).eq("slug", normalizedItemSlug),
+      )
+      .unique();
+    if (!item || !canReadFeedbackItem(actor, board, item)) {
+      return null;
+    }
+    return toFeedbackItem(item);
+  },
+});
+
 export const submitFeedback = mutation({
   args: {
     boardId: v.string(),
@@ -229,6 +269,26 @@ export const submitFeedback = mutation({
     const now = Date.now();
     const { actor, board } = await requireBoardParticipation(ctx, args.boardId, "submission");
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    const participant = await ensureParticipantRecord(ctx, actor, now);
+    const isManager = canManageBoard(actor, convexId(board));
+
+    // Prevent a single participant from filling a board's entire capacity quota.
+    if (!isManager) {
+      const accountBoardItems = await ctx.db
+        .query("feedbackItems")
+        .withIndex("by_project_and_author", (q) =>
+          q.eq("projectSlug", board.slug).eq("authorHandle", participant.handle),
+        )
+        .take(COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerAccountPerBoard);
+      if (accountBoardItems.length >= COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerAccountPerBoard) {
+        throw communityError(
+          "board_capacity_reached",
+          "This account has reached its submission limit on this board.",
+          { scope: "account" },
+        );
+      }
+    }
 
     const existing = await ctx.db
       .query("feedbackItems")
@@ -261,7 +321,6 @@ export const submitFeedback = mutation({
       collapseSpaces: true,
     });
 
-    const participant = await ensureParticipantRecord(ctx, actor, now);
     const slug = slugifyFeedbackTitle(title, randomSlugSuffix());
 
     await ctx.db.insert("feedbackItems", {
@@ -293,6 +352,55 @@ export const submitFeedback = mutation({
       authorName: participant.displayName,
       createdAt: now,
       comments: [],
+    };
+  },
+});
+
+export const deleteFeedbackItem = mutation({
+  args: {
+    boardId: v.string(),
+    itemSlug: v.string(),
+  },
+  returns: v.object({
+    boardId: v.string(),
+    itemSlug: v.string(),
+    deleted: v.literal(true),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const { actor, board } = await requireBoardManager(ctx, args.boardId);
+    await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    const itemSlug = validateBoundedText(args.itemSlug, {
+      field: "itemSlug",
+      min: 1,
+      max: 120,
+    });
+    const item = await ctx.db
+      .query("feedbackItems")
+      .withIndex("by_project_and_slug", (q) => q.eq("projectSlug", board.slug).eq("slug", itemSlug))
+      .unique();
+    if (!item) {
+      throw communityError("not_found", "Feedback item not found.");
+    }
+
+    await ctx.db.delete(convexId(item));
+
+    await recordAuditLog(ctx, {
+      action: "feedback.delete",
+      actor,
+      boardId: convexId(board),
+      boardSlug: board.slug,
+      boardName: board.name,
+      summary: `Removed feedback item ${item.slug} from ${board.name}`,
+      metadata: { itemSlug: item.slug },
+      nowMs: now,
+    });
+
+    return {
+      boardId: convexId(board),
+      itemSlug: item.slug,
+      deleted: true as const,
     };
   },
 });

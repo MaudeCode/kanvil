@@ -733,6 +733,15 @@ export const createBoard = mutation({
       collapseSpaces: true,
     });
 
+    const existingBoards = await ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards);
+    if (existingBoards.length >= COMMUNITY_QUERY_LIMITS.maxBoards) {
+      throw communityError(
+        "board_capacity_reached",
+        "This installation has reached its board limit.",
+        { scope: "board" },
+      );
+    }
+
     const existing = await ctx.db
       .query("boards")
       .withIndex("by_slug", (q) => q.eq("slug", slug))

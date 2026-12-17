@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Nach Stimmen sortieren",
     sortRecent: "Nach Neuesten sortieren",
+    loadMore: "Mehr laden",
   },
   unavailable: {
     unconfigured: "Legen Sie eine öffentliche Convex-URL fest, um dieses Portal zu verbinden.",
@@ -188,6 +189,7 @@ export default {
       settingsUpdate: "Limits aktualisiert",
       boardCreate: "Board erstellt",
       boardUpdatePolicy: "Board aktualisiert",
+      feedbackDelete: "Feedback gelöscht",
     },
     auditSummary: {
       bootstrapTokenIssue: "Betreiber hat einen einmaligen Inhaber-Bootstrap-Token erstellt",
@@ -201,6 +203,7 @@ export default {
       settingsUpdate: "Schreiblimits der Installation aktualisiert",
       boardCreate: "Board {{board}} erstellt",
       boardUpdatePolicy: "Richtlinie für Board {{board}} aktualisiert",
+      feedbackDelete: "Feedback-Eintrag aus {{board}} entfernt",
     },
     error: {
       unauthenticated: "Melde dich an, um Boards und Zugriffe zu verwalten.",

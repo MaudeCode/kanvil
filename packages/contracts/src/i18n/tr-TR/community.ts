@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "En çok oy alana göre sırala",
     sortRecent: "En yeniye göre sırala",
+    loadMore: "Daha fazla yükle",
   },
   unavailable: {
     unconfigured: "Bu portalı bağlamak için herkese açık bir Convex URL ayarlayın.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Sınırlar güncellendi",
       boardCreate: "Pano oluşturuldu",
       boardUpdatePolicy: "Pano güncellendi",
+      feedbackDelete: "Geri bildirim silindi",
     },
     auditSummary: {
       bootstrapTokenIssue: "Operatör tek kullanımlık sahip başlangıç anahtarı oluşturdu",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Kurulum yazma sınırları güncellendi",
       boardCreate: "{{board}} panosu oluşturuldu",
       boardUpdatePolicy: "{{board}} panosunun kuralları güncellendi",
+      feedbackDelete: "{{board}} panosundan geri bildirim öğesi kaldırıldı",
     },
     error: {
       unauthenticated: "Panoları ve yetkileri yönetmek için oturum aç.",

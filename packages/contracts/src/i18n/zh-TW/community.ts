@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "依投票數排序",
     sortRecent: "依最新排序",
+    loadMore: "載入更多",
   },
   unavailable: {
     unconfigured: "請設定公開的 Convex URL 以連線至此入口網站。",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "更新限制",
       boardCreate: "建立看板",
       boardUpdatePolicy: "更新看板",
+      feedbackDelete: "已刪除回饋",
     },
     auditSummary: {
       bootstrapTokenIssue: "維運人員核發了一次性擁有者初始化權杖",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "已更新安裝寫入限制",
       boardCreate: "已建立看板 {{board}}",
       boardUpdatePolicy: "已更新看板 {{board}} 的原則",
+      feedbackDelete: "已從 {{board}} 移除回饋項目",
     },
     error: {
       unauthenticated: "請先登入以管理看板與權限。",

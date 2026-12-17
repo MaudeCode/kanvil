@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Sort by most voted",
     sortRecent: "Sort by newest",
+    loadMore: "Load more",
   },
   unavailable: {
     unconfigured: "Set a public Convex URL to connect this portal.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Limits updated",
       boardCreate: "Board created",
       boardUpdatePolicy: "Board updated",
+      feedbackDelete: "Feedback deleted",
     },
     auditSummary: {
       bootstrapTokenIssue: "Operator issued a one-use owner bootstrap token",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Updated installation write limits",
       boardCreate: "Created board {{board}}",
       boardUpdatePolicy: "Updated policy for board {{board}}",
+      feedbackDelete: "Removed feedback item from {{board}}",
     },
     error: {
       unauthenticated: "Sign in to manage boards and access.",

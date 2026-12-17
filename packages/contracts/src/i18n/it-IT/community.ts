@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Ordina per voti",
     sortRecent: "Ordina per più recenti",
+    loadMore: "Carica altri",
   },
   unavailable: {
     unconfigured: "Imposta un URL pubblico di Convex per connettere questo portale.",
@@ -188,6 +189,7 @@ export default {
       settingsUpdate: "Limiti aggiornati",
       boardCreate: "Bacheca creata",
       boardUpdatePolicy: "Bacheca aggiornata",
+      feedbackDelete: "Feedback eliminato",
     },
     auditSummary: {
       bootstrapTokenIssue:
@@ -202,6 +204,7 @@ export default {
       settingsUpdate: "Limiti di scrittura dell’installazione aggiornati",
       boardCreate: "Bacheca {{board}} creata",
       boardUpdatePolicy: "Politica della bacheca {{board}} aggiornata",
+      feedbackDelete: "Elemento di feedback rimosso da {{board}}",
     },
     error: {
       unauthenticated: "Accedi per gestire bacheche e permessi.",

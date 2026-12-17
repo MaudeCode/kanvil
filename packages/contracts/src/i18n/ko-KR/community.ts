@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "추천순 정렬",
     sortRecent: "최신순 정렬",
+    loadMore: "더 불러오기",
   },
   unavailable: {
     unconfigured: "이 포털을 연결하려면 공개 Convex URL을 설정하세요.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "제한 업데이트",
       boardCreate: "보드 생성",
       boardUpdatePolicy: "보드 업데이트",
+      feedbackDelete: "피드백 삭제됨",
     },
     auditSummary: {
       bootstrapTokenIssue: "운영자가 일회용 소유자 부트스트랩 토큰을 발급했습니다",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "설치 쓰기 제한을 업데이트했습니다",
       boardCreate: "보드 {{board}} 생성됨",
       boardUpdatePolicy: "보드 {{board}} 정책이 업데이트되었습니다",
+      feedbackDelete: "{{board}}에서 피드백 항목을 삭제했습니다",
     },
     error: {
       unauthenticated: "보드와 권한을 관리하려면 로그인하세요.",

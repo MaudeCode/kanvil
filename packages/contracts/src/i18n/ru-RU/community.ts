@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Сортировать по голосам",
     sortRecent: "Сортировать по новизне",
+    loadMore: "Загрузить ещё",
   },
   unavailable: {
     unconfigured: "Укажите публичный URL Convex для подключения этого портала.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Лимиты обновлены",
       boardCreate: "Доска создана",
       boardUpdatePolicy: "Доска обновлена",
+      feedbackDelete: "Отзыв удалён",
     },
     auditSummary: {
       bootstrapTokenIssue: "Оператор выдал одноразовый токен инициализации владельца",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Лимиты записи установки обновлены",
       boardCreate: "Создана доска {{board}}",
       boardUpdatePolicy: "Обновлена политика доски {{board}}",
+      feedbackDelete: "Удалён отзыв с доски {{board}}",
     },
     error: {
       unauthenticated: "Войдите, чтобы управлять досками и доступом.",

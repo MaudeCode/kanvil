@@ -39,6 +39,7 @@ export default defineSchema({
   })
     .index("by_project", ["projectSlug"])
     .index("by_project_and_created_at", ["projectSlug", "createdAt"])
+    .index("by_project_and_author", ["projectSlug", "authorHandle"])
     .index("by_project_and_slug", ["projectSlug", "slug"]),
   // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
   participants: defineTable({

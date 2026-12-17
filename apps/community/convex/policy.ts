@@ -69,6 +69,7 @@ export const COMMUNITY_INPUT_LIMITS = {
   commentBodyMin: 1,
   commentBodyMax: 2000,
   maxFeedbackItemsPerBoard: 500,
+  maxFeedbackItemsPerAccountPerBoard: 50,
 } as const;
 
 export const COMMUNITY_QUERY_LIMITS = {
@@ -127,6 +128,7 @@ export const communityAuditActions = [
   "settings.update",
   "board.create",
   "board.update_policy",
+  "feedback.delete",
 ] as const;
 
 export type CommunityAuditAction = (typeof communityAuditActions)[number];
@@ -143,6 +145,7 @@ export const communityAuditActionValidator = v.union(
   v.literal("settings.update"),
   v.literal("board.create"),
   v.literal("board.update_policy"),
+  v.literal("feedback.delete"),
 );
 
 export type ParticipationKind = "submission" | "discussion" | "vote";

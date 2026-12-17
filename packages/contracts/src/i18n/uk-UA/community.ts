@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Сортувати за голосами",
     sortRecent: "Сортувати за новизною",
+    loadMore: "Завантажити ще",
   },
   unavailable: {
     unconfigured: "Укажіть публічний URL Convex, щоб підключити цей портал.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Ліміти оновлено",
       boardCreate: "Дошку створено",
       boardUpdatePolicy: "Дошку оновлено",
+      feedbackDelete: "Відгук видалено",
     },
     auditSummary: {
       bootstrapTokenIssue: "Оператор видав одноразовий токен ініціалізації власника",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Ліміти запису інсталяції оновлено",
       boardCreate: "Створено дошку {{board}}",
       boardUpdatePolicy: "Оновлено політику дошки {{board}}",
+      feedbackDelete: "Видалено відгук із дошки {{board}}",
     },
     error: {
       unauthenticated: "Увійдіть, щоб керувати дошками та правами.",

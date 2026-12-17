@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "按投票数排序",
     sortRecent: "按最新排序",
+    loadMore: "加载更多",
   },
   unavailable: {
     unconfigured: "请配置公开的 Convex URL 以连接此门户。",
@@ -185,6 +186,7 @@ export default {
       settingsUpdate: "更新限制",
       boardCreate: "创建看板",
       boardUpdatePolicy: "更新看板",
+      feedbackDelete: "已删除反馈",
     },
     auditSummary: {
       bootstrapTokenIssue: "运维人员发放了一次性所有者初始化令牌",
@@ -198,6 +200,7 @@ export default {
       settingsUpdate: "已更新安装写入限制",
       boardCreate: "已创建看板 {{board}}",
       boardUpdatePolicy: "已更新看板 {{board}} 的策略",
+      feedbackDelete: "已从 {{board}} 移除反馈条目",
     },
     error: {
       unauthenticated: "请先登录以管理看板和权限。",

@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Sắp xếp theo lượt bình chọn",
     sortRecent: "Sắp xếp theo mới nhất",
+    loadMore: "Tải thêm",
   },
   unavailable: {
     unconfigured: "Đặt URL Convex công khai để kết nối cổng thông tin này.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Cập nhật giới hạn",
       boardCreate: "Đã tạo bảng",
       boardUpdatePolicy: "Đã cập nhật bảng",
+      feedbackDelete: "Đã xóa phản hồi",
     },
     auditSummary: {
       bootstrapTokenIssue: "Quản trị viên đã cấp mã khởi tạo chủ sở hữu dùng một lần",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Đã cập nhật giới hạn ghi của cài đặt",
       boardCreate: "Đã tạo bảng {{board}}",
       boardUpdatePolicy: "Đã cập nhật chính sách cho bảng {{board}}",
+      feedbackDelete: "Đã xóa mục phản hồi khỏi {{board}}",
     },
     error: {
       unauthenticated: "Đăng nhập để quản lý bảng và quyền truy cập.",

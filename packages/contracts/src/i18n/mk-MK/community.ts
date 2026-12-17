@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Подреди по гласови",
     sortRecent: "Подреди по најнови",
+    loadMore: "Вчитај повеќе",
   },
   unavailable: {
     unconfigured: "Поставете јавен Convex URL за да го поврзете овој портал.",
@@ -187,6 +188,7 @@ export default {
       settingsUpdate: "Ограничувања ажурирани",
       boardCreate: "Табла создадена",
       boardUpdatePolicy: "Табла ажурирана",
+      feedbackDelete: "Повратна информација избришана",
     },
     auditSummary: {
       bootstrapTokenIssue: "Операторот издаде еднократен токен за сопственик",
@@ -200,6 +202,7 @@ export default {
       settingsUpdate: "Ажурирани ограничувања за запишување",
       boardCreate: "Создадена табла {{board}}",
       boardUpdatePolicy: "Ажурирана политика за табла {{board}}",
+      feedbackDelete: "Отстранета ставка за повратни информации од {{board}}",
     },
     error: {
       unauthenticated: "Најави се за да управуваш со табли и права.",

@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Trier par votes",
     sortRecent: "Trier par date",
+    loadMore: "Charger plus",
   },
   unavailable: {
     unconfigured: "Définissez une URL Convex publique pour connecter ce portail.",
@@ -188,6 +189,7 @@ export default {
       settingsUpdate: "Limites mises à jour",
       boardCreate: "Tableau créé",
       boardUpdatePolicy: "Tableau mis à jour",
+      feedbackDelete: "Retour supprimé",
     },
     auditSummary: {
       bootstrapTokenIssue:
@@ -202,6 +204,7 @@ export default {
       settingsUpdate: "Limites d’écriture de l’installation mises à jour",
       boardCreate: "Tableau {{board}} créé",
       boardUpdatePolicy: "Politique du tableau {{board}} mise à jour",
+      feedbackDelete: "Élément de retour supprimé de {{board}}",
     },
     error: {
       unauthenticated: "Connectez-vous pour gérer les tableaux et les accès.",

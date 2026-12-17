@@ -30,6 +30,7 @@ export default {
     },
     sortTop: "Ən çox səsə görə sırala",
     sortRecent: "Ən yeniyə görə sırala",
+    loadMore: "Daha çox yüklə",
   },
   unavailable: {
     unconfigured: "Bu portalı qoşmaq üçün ictimai Convex URL təyin edin.",
@@ -186,6 +187,7 @@ export default {
       settingsUpdate: "Limitlər yeniləndi",
       boardCreate: "Lövhə yaradıldı",
       boardUpdatePolicy: "Lövhə yeniləndi",
+      feedbackDelete: "Rəy silindi",
     },
     auditSummary: {
       bootstrapTokenIssue: "Operator birdəfəlik sahib quraşdırma açarı yaratdı",
@@ -199,6 +201,7 @@ export default {
       settingsUpdate: "Quraşdırma yazma limitləri yeniləndi",
       boardCreate: "{{board}} lövhəsi yaradıldı",
       boardUpdatePolicy: "{{board}} lövhəsinin qaydaları yeniləndi",
+      feedbackDelete: "{{board}} lövhəsindən rəy silindi",
     },
     error: {
       unauthenticated: "Lövhələri və icazələri idarə etmək üçün daxil ol.",

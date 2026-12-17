@@ -513,6 +513,104 @@ export async function startCommunityFixture(
       };
     }
 
+    if (udfPath === "portal:getBoard") {
+      const parsed = z
+        .object({
+          slug: z.string(),
+          limit: z.number().optional(),
+          beforeCreatedAt: z.number().optional(),
+          beforeId: z.string().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false as const,
+          errorMessage: "Arguments failed validation for portal:getBoard",
+        };
+      }
+      const slug = parsed.data.slug.trim().toLowerCase();
+      const target = boards.find((board) => board.slug === slug);
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const isManager =
+        resolved !== null &&
+        (isUserOwner(resolved.user) ||
+          (target !== undefined && maintainerBoardIdsFor(resolved.user).includes(target.id)));
+      if (!target || (!isManager && (!target.published || target.archived))) {
+        return { ok: true as const, value: null };
+      }
+      const limit = parsed.data.limit ?? 50;
+      const beforeCreatedAt = parsed.data.beforeCreatedAt;
+      const beforeId = parsed.data.beforeId;
+      const matched = exampleFeedbackItems
+        .filter((item) => item.projectSlug === target.slug)
+        .toSorted((a, b) =>
+          b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : b.slug.localeCompare(a.slug),
+        )
+        .filter((item) => {
+          if (beforeCreatedAt === undefined) return true;
+          if (item.createdAt < beforeCreatedAt) return true;
+          if (item.createdAt > beforeCreatedAt) return false;
+          return beforeId !== undefined && item.slug < beforeId;
+        });
+      const page = matched.slice(0, limit);
+      const hasMore = matched.length > limit;
+      const last = page.at(-1);
+      return {
+        ok: true as const,
+        value: {
+          id: target.id,
+          board: {
+            slug: target.slug,
+            name: target.name,
+            summary: target.summary,
+            ...(target.brandMarkUrl ? { brandMarkUrl: target.brandMarkUrl } : {}),
+            ...(target.accentColor ? { accentColor: target.accentColor } : {}),
+          },
+          published: target.published,
+          archived: target.archived,
+          submissionsEnabled: target.submissionsEnabled,
+          discussionsEnabled: target.discussionsEnabled,
+          votingEnabled: target.votingEnabled,
+          items: page,
+          hasMore,
+          ...(hasMore && last
+            ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: last.slug }
+            : {}),
+        },
+      };
+    }
+
+    if (udfPath === "portal:getItem") {
+      const parsed = z
+        .object({
+          boardSlug: z.string(),
+          itemSlug: z.string(),
+        })
+        .safeParse(args[0] ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false as const,
+          errorMessage: "Arguments failed validation for portal:getItem",
+        };
+      }
+      const boardSlug = parsed.data.boardSlug.trim().toLowerCase();
+      const itemSlug = parsed.data.itemSlug.trim();
+      const target = boards.find((board) => board.slug === boardSlug);
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const isManager =
+        resolved !== null &&
+        (isUserOwner(resolved.user) ||
+          (target !== undefined && maintainerBoardIdsFor(resolved.user).includes(target.id)));
+      if (!target || (!isManager && (!target.published || target.archived))) {
+        return { ok: true as const, value: null };
+      }
+      const item =
+        exampleFeedbackItems.find(
+          (candidate) => candidate.projectSlug === target.slug && candidate.slug === itemSlug,
+        ) ?? null;
+      return { ok: true as const, value: item };
+    }
+
     if (udfPath === "auth:methods") {
       return {
         ok: true as const,
