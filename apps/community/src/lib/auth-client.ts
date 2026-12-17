@@ -160,6 +160,9 @@ export function mapCommunityAuthError(
   if (normalized === "participation_disabled") {
     return t("community.manage.error.participationDisabled");
   }
+  if (normalized === "board_capacity_reached") {
+    return t("community.manage.error.boardCapacityReached");
+  }
   if (normalized === "bootstrap_already_completed") {
     return t("community.manage.error.bootstrapCompleted");
   }

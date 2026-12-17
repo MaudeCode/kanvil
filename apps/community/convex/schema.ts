@@ -38,6 +38,7 @@ export default defineSchema({
     comments: v.array(feedbackCommentValidator),
   })
     .index("by_project", ["projectSlug"])
+    .index("by_project_and_created_at", ["projectSlug", "createdAt"])
     .index("by_project_and_slug", ["projectSlug", "slug"]),
   // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
   participants: defineTable({
@@ -116,12 +117,16 @@ export default defineSchema({
     actorDisplayName: v.optional(v.string()),
     targetAuthUserId: v.optional(v.string()),
     targetHandle: v.optional(v.string()),
+    targetDisplayName: v.optional(v.string()),
     boardId: v.optional(v.id("boards")),
     boardSlug: v.optional(v.string()),
+    boardName: v.optional(v.string()),
     summary: v.string(),
     metadata: v.optional(v.string()),
     createdAt: v.number(),
   })
     .index("by_created_at", ["createdAt"])
-    .index("by_board_and_created_at", ["boardId", "createdAt"]),
+    .index("by_action_and_created_at", ["action", "createdAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"])
+    .index("by_board_action_and_created_at", ["boardId", "action", "createdAt"]),
 });

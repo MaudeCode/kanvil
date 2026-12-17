@@ -424,6 +424,18 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
       page.getByText("Granted maintainer access on Xenon to Sam Maintainer"),
     ).toBeVisible();
 
+    // Switching language translates generated audit summaries while preserving board and display names.
+    await page.getByRole("button", { name: "Language", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Deutsch", exact: true }).click();
+    await expect(
+      page.getByText("Betreuer-Zugriff auf Xenon an Sam Maintainer erteilt"),
+    ).toBeVisible();
+    await page.getByRole("button", { name: de("common.language.label"), exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "English", exact: true }).click();
+    await expect(
+      page.getByText("Granted maintainer access on Xenon to Sam Maintainer"),
+    ).toBeVisible();
+
     // Verify management UI fits desktop, phone 390px, and foldable viewports in light and dark modes.
     for (const mode of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "Appearance", exact: true }).click();

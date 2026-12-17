@@ -168,6 +168,7 @@ export default {
     saveLimits: "Guardar límites",
     auditHeading: "Registro de auditoría",
     noAuditEntries: "No hay eventos de auditoría",
+    loadOlderAudit: "Cargar más antiguos",
     noBoards: "Aún no hay tableros",
     boardFilterLabel: "Tablero",
     allBoards: "Todos los tableros",
@@ -187,6 +188,20 @@ export default {
       boardCreate: "Tablero creado",
       boardUpdatePolicy: "Tablero actualizado",
     },
+    auditSummary: {
+      bootstrapTokenIssue:
+        "El operador emitió un token de inicialización de propietario de un solo uso",
+      ownerBootstrap: "Propietario de instalación inicializado: {{target}}",
+      ownerGrant: "Rol de propietario de instalación concedido a {{target}}",
+      ownerRevoke: "Rol de propietario de instalación revocado a {{target}}",
+      boardGrant: "Acceso de mantenedor en {{board}} concedido a {{target}}",
+      boardRevoke: "Acceso de mantenedor en {{board}} revocado a {{target}}",
+      participantSuspend: "Cuenta suspendida: {{target}}",
+      participantUnsuspend: "Cuenta restaurada: {{target}}",
+      settingsUpdate: "Límites de escritura de la instalación actualizados",
+      boardCreate: "Tablero {{board}} creado",
+      boardUpdatePolicy: "Política del tablero {{board}} actualizada",
+    },
     error: {
       unauthenticated: "Inicia sesión para administrar tableros y permisos.",
       accountSuspended: "Tu cuenta está suspendida y no puede administrar ni participar.",
@@ -195,6 +210,7 @@ export default {
       invalidInput: "Revisa los valores introducidos e inténtalo de nuevo.",
       conflict: "Ya existe un tablero con ese slug.",
       participationDisabled: "La participación está desactivada en este tablero.",
+      boardCapacityReached: "Este tablero alcanzó su límite de elementos de comentarios.",
       rateLimitedRetry:
         "Límite de escritura alcanzado. Inténtalo de nuevo en {{seconds, number}} s.",
       bootstrapCompleted: "Ya existe un propietario de la instalación.",

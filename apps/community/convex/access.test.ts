@@ -5,6 +5,7 @@ import { z } from "zod";
 import { api, internal } from "./_generated/api";
 import { communityAuthBasePath } from "./auth.config";
 import { convexId } from "./participantsHelpers";
+import { COMMUNITY_INPUT_LIMITS } from "./policy";
 import schema from "./schema";
 
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
@@ -303,12 +304,12 @@ describe("community authorization and participation limits", () => {
 
     // Verify audit logs never contain the raw bootstrap token or email addresses.
     const audit = await other.client.query(api.access.listAuditLogs, {});
-    const serializedAudit = JSON.stringify(audit);
+    const serializedAudit = JSON.stringify(audit.entries);
     expect(serializedAudit).not.toContain(fresh.token);
     expect(serializedAudit).not.toContain(expiring.token);
     expect(serializedAudit).not.toContain("alice@example.test");
     expect(serializedAudit).not.toContain("bob@example.test");
-    expect(audit.map((entry) => entry.action)).toEqual(
+    expect(audit.entries.map((entry) => entry.action)).toEqual(
       expect.arrayContaining([
         "bootstrap_token.issue",
         "owner.bootstrap",
@@ -316,6 +317,9 @@ describe("community authorization and participation limits", () => {
         "owner.revoke",
       ]),
     );
+    expect(
+      audit.entries.find((entry) => entry.action === "owner.bootstrap")?.targetDisplayName,
+    ).toBeTruthy();
   });
 
   it("supports env-backed one-use bootstrap token without allowing reuse", async () => {
@@ -410,6 +414,39 @@ describe("community authorization and participation limits", () => {
     expect(maintainerOverview.installationSettings).toBeNull();
     expect(maintainerOverview.owners).toEqual([]);
     expect(maintainerOverview.participants).toEqual([]);
+
+    // Regression: >200 newer audit entries on unrelated Beta MUST NOT crowd out Alpha's audit trail.
+    await t.run(async (ctx) => {
+      const betaId = ctx.db.normalizeId("boards", beta.boardId);
+      if (!betaId) throw new Error("Expected normalized beta board ID");
+      const baseTime = Date.now() + 10_000;
+      for (let i = 0; i < 210; i += 1) {
+        await ctx.db.insert("auditLogs", {
+          action: "board.update_policy",
+          boardId: betaId,
+          boardSlug: "beta",
+          boardName: "Beta Board",
+          summary: `Beta noise ${i}`,
+          createdAt: baseTime + i,
+        });
+      }
+    });
+    const overviewWithNoise = await maintainer.client.query(api.access.managementOverview, {});
+    expect(overviewWithNoise.auditLogs.length).toBeGreaterThanOrEqual(2);
+    expect(overviewWithNoise.auditLogs.every((entry) => entry.boardSlug === "alpha")).toBe(true);
+    const pagedAudit = await maintainer.client.query(api.access.listAuditLogs, { limit: 1 });
+    expect(pagedAudit.entries).toHaveLength(1);
+    expect(pagedAudit.hasMore).toBe(true);
+    expect(pagedAudit.nextBeforeCreatedAt).toBeDefined();
+    const secondAuditPage = await maintainer.client.query(api.access.listAuditLogs, {
+      limit: 10,
+      ...(pagedAudit.nextBeforeCreatedAt !== undefined
+        ? { beforeCreatedAt: pagedAudit.nextBeforeCreatedAt }
+        : {}),
+      ...(pagedAudit.nextBeforeId !== undefined ? { beforeId: pagedAudit.nextBeforeId } : {}),
+    });
+    expect(secondAuditPage.entries.length).toBeGreaterThanOrEqual(1);
+    expect(secondAuditPage.entries.every((entry) => entry.boardSlug === "alpha")).toBe(true);
 
     // Maintainer CANNOT manage Beta, archive Alpha, change rate limits, grant roles, or inspect Beta logs.
     expect(
@@ -704,5 +741,58 @@ describe("community authorization and participation limits", () => {
       category: "General",
     });
     expect(allowedAgain.title).toBe("After 21s");
+
+    // Verify bounded pagination on portal.getBoard and per-board submission capacity limit.
+    const page1 = await t.query(api.portal.getBoard, { slug: "limits-board", limit: 2 });
+    expect(page1?.items).toHaveLength(2);
+    expect(page1?.hasMore).toBe(true);
+    expect(page1?.nextBeforeCreatedAt).toBeDefined();
+    const page2 = await t.query(api.portal.getBoard, {
+      slug: "limits-board",
+      limit: 10,
+      ...(page1?.nextBeforeCreatedAt !== undefined
+        ? { beforeCreatedAt: page1.nextBeforeCreatedAt }
+        : {}),
+      ...(page1?.nextBeforeId !== undefined ? { beforeId: page1.nextBeforeId } : {}),
+    });
+    expect(page2?.items).toHaveLength(2);
+    expect(page2?.hasMore).toBe(false);
+
+    await t.run(async (ctx) => {
+      const boardDocId = ctx.db.normalizeId("boards", board.boardId);
+      const base = Date.now() - 1_000_000;
+      for (let i = 0; i < COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerBoard; i += 1) {
+        await ctx.db.insert("feedbackItems", {
+          ...(boardDocId ? { boardId: boardDocId } : {}),
+          projectSlug: "limits-board",
+          slug: `seed-item-${i}`,
+          title: `Seed item ${i}`,
+          summary: "Seeded capacity item",
+          status: "under_review",
+          category: "General",
+          votes: 1,
+          commentCount: 0,
+          authorName: "Seeder",
+          published: true,
+          createdAt: base + i,
+          comments: [],
+        });
+      }
+    });
+    vi.advanceTimersByTime(30_000);
+    const capacityErr = await captureCommunityError(() =>
+      memberA.client.mutation(api.portal.submitFeedback, {
+        boardId: board.boardId,
+        title: "Over capacity post",
+        summary: "Should be blocked by per-board capacity cap",
+        category: "General",
+      }),
+    );
+    expect(capacityErr.code).toBe("board_capacity_reached");
+    expect(capacityErr.scope).toBe("board");
+
+    // Global portal.status stays bounded even when a board is at max capacity.
+    const boundedStatus = await t.query(api.portal.status, {});
+    expect(boundedStatus.items.length).toBeLessThanOrEqual(50);
   });
 });

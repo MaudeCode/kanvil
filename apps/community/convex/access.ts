@@ -1,7 +1,8 @@
 import { v } from "convex/values";
 import { z } from "zod";
 import { components } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { readCommunityAuthConfig } from "./authEnv";
 import {
@@ -20,19 +21,23 @@ import {
   resolveActor,
   resolveExistingBoard,
   sha256Hex,
+  type AuthenticatedActor,
 } from "./authz";
 import {
   COMMUNITY_BOOTSTRAP_TOKEN_TTL_BOUNDS,
   COMMUNITY_INPUT_LIMITS,
+  COMMUNITY_QUERY_LIMITS,
   COMMUNITY_RATE_LIMIT_BOUNDS,
   COMMUNITY_RATE_LIMIT_DEFAULTS,
   canManageBoard,
   communityAuditActionValidator,
   communityAuditActions,
   communityError,
+  mergeDescendingByCreatedAt,
   validateBoardSlug,
   validateBoundedText,
   validateRateLimitNumber,
+  type CommunityAuditAction,
 } from "./policy";
 import { convexId } from "./participantsHelpers";
 
@@ -89,12 +94,154 @@ const auditLogEntryValidator = v.object({
   actorHandle: v.optional(v.string()),
   actorDisplayName: v.optional(v.string()),
   targetHandle: v.optional(v.string()),
+  targetDisplayName: v.optional(v.string()),
   boardId: v.optional(v.string()),
   boardSlug: v.optional(v.string()),
+  boardName: v.optional(v.string()),
   summary: v.string(),
   metadata: v.optional(v.string()),
   createdAt: v.number(),
 });
+
+function toAuditLogEntry(entry: Doc<"auditLogs">) {
+  return {
+    id: convexId(entry),
+    action: entry.action,
+    ...(entry.actorHandle ? { actorHandle: entry.actorHandle } : {}),
+    ...(entry.actorDisplayName ? { actorDisplayName: entry.actorDisplayName } : {}),
+    ...(entry.targetHandle ? { targetHandle: entry.targetHandle } : {}),
+    ...(entry.targetDisplayName ? { targetDisplayName: entry.targetDisplayName } : {}),
+    ...(entry.boardId ? { boardId: entry.boardId } : {}),
+    ...(entry.boardSlug ? { boardSlug: entry.boardSlug } : {}),
+    ...(entry.boardName ? { boardName: entry.boardName } : {}),
+    summary: entry.summary,
+    ...(entry.metadata ? { metadata: entry.metadata } : {}),
+    createdAt: entry.createdAt,
+  };
+}
+
+function isAuditBeforeCursor(
+  row: Doc<"auditLogs">,
+  beforeCreatedAt: number | undefined,
+  beforeId: string | undefined,
+): boolean {
+  if (beforeCreatedAt === undefined) return true;
+  if (row.createdAt < beforeCreatedAt) return true;
+  if (row.createdAt > beforeCreatedAt) return false;
+  return beforeId !== undefined && convexId(row) < beforeId;
+}
+
+async function queryAuditLogsForBoard(
+  ctx: QueryCtx,
+  boardId: Id<"boards">,
+  action: CommunityAuditAction | null,
+  limit: number,
+  beforeCreatedAt: number | undefined,
+  beforeId: string | undefined,
+): Promise<Doc<"auditLogs">[]> {
+  if (action) {
+    return await ctx.db
+      .query("auditLogs")
+      .withIndex("by_board_action_and_created_at", (q) => {
+        const scoped = q.eq("boardId", boardId).eq("action", action);
+        if (beforeCreatedAt === undefined) return scoped;
+        return beforeId !== undefined
+          ? scoped.lte("createdAt", beforeCreatedAt)
+          : scoped.lt("createdAt", beforeCreatedAt);
+      })
+      .order("desc")
+      .take(limit);
+  }
+  return await ctx.db
+    .query("auditLogs")
+    .withIndex("by_board_and_created_at", (q) => {
+      const scoped = q.eq("boardId", boardId);
+      if (beforeCreatedAt === undefined) return scoped;
+      return beforeId !== undefined
+        ? scoped.lte("createdAt", beforeCreatedAt)
+        : scoped.lt("createdAt", beforeCreatedAt);
+    })
+    .order("desc")
+    .take(limit);
+}
+
+// Applies permission, board, and action filters via indexes BEFORE bounding the result count,
+// so activity on unrelated boards can never crowd out a maintainer's or filtered board's audit trail.
+async function queryScopedAuditLogs(
+  ctx: QueryCtx,
+  options: {
+    readonly actor: AuthenticatedActor;
+    readonly scopedBoardId?: Id<"boards"> | undefined;
+    readonly action?: CommunityAuditAction | null | undefined;
+    readonly limit: number;
+    readonly beforeCreatedAt?: number | undefined;
+    readonly beforeId?: string | undefined;
+  },
+) {
+  const { actor, scopedBoardId, action = null, limit, beforeCreatedAt, beforeId } = options;
+  const fetchSize = limit + (beforeId !== undefined ? 32 : 1);
+  let rows: Doc<"auditLogs">[];
+
+  if (scopedBoardId) {
+    rows = await queryAuditLogsForBoard(
+      ctx,
+      scopedBoardId,
+      action,
+      fetchSize,
+      beforeCreatedAt,
+      beforeId,
+    );
+  } else if (actor.isOwner) {
+    if (action) {
+      rows = await ctx.db
+        .query("auditLogs")
+        .withIndex("by_action_and_created_at", (q) => {
+          const scoped = q.eq("action", action);
+          if (beforeCreatedAt === undefined) return scoped;
+          return beforeId !== undefined
+            ? scoped.lte("createdAt", beforeCreatedAt)
+            : scoped.lt("createdAt", beforeCreatedAt);
+        })
+        .order("desc")
+        .take(fetchSize);
+    } else {
+      rows = await ctx.db
+        .query("auditLogs")
+        .withIndex("by_created_at", (q) => {
+          if (beforeCreatedAt === undefined) return q;
+          return beforeId !== undefined
+            ? q.lte("createdAt", beforeCreatedAt)
+            : q.lt("createdAt", beforeCreatedAt);
+        })
+        .order("desc")
+        .take(fetchSize);
+    }
+  } else {
+    const grantedBoardIds = [...actor.maintainerBoardIds]
+      .map((rawId) => ctx.db.normalizeId("boards", rawId))
+      .filter((id): id is Id<"boards"> => id !== null);
+    const perBoard = await Promise.all(
+      grantedBoardIds.map((boardId) =>
+        queryAuditLogsForBoard(ctx, boardId, action, fetchSize, beforeCreatedAt, beforeId),
+      ),
+    );
+    rows = mergeDescendingByCreatedAt(perBoard, fetchSize);
+  }
+
+  const ordered = mergeDescendingByCreatedAt([rows], rows.length).filter((row) =>
+    isAuditBeforeCursor(row, beforeCreatedAt, beforeId),
+  );
+  const hasMore = ordered.length > limit;
+  const page = ordered.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    entries: page.map(toAuditLogEntry),
+    hasMore,
+    ...(hasMore && last
+      ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: convexId(last) }
+      : {}),
+  };
+}
 
 // Operator-only internal mutation callable via `npx convex run access:issueBootstrapToken`
 // on both managed Convex Cloud and self-hosted Convex deployments.
@@ -323,6 +470,7 @@ export const claimOwnerBootstrap = mutation({
       actorParticipant: participant,
       targetAuthUserId: actor.authUserId,
       targetHandle: participant.handle,
+      targetDisplayName: participant.displayName,
       summary: `Bootstrapped installation owner ${participant.displayName}`,
       nowMs: now,
     });
@@ -339,6 +487,7 @@ export const managementOverview = query({
     boardSlug: v.optional(v.string()),
     auditAction: v.optional(v.string()),
     auditLimit: v.optional(v.number()),
+    auditBeforeCreatedAt: v.optional(v.number()),
   },
   returns: v.object({
     viewerRole: v.union(v.literal("owner"), v.literal("maintainer")),
@@ -356,26 +505,30 @@ export const managementOverview = query({
       }),
     ),
     auditLogs: v.array(auditLogEntryValidator),
+    hasMoreAuditLogs: v.boolean(),
+    nextAuditBeforeCreatedAt: v.optional(v.number()),
   }),
   handler: async (ctx, args) => {
     const actor = await requireRestrictedViewer(ctx);
     const limit =
       args.auditLimit !== undefined
-        ? validateRateLimitNumber(args.auditLimit, { field: "auditLimit", min: 1, max: 100 })
-        : 50;
+        ? validateRateLimitNumber(args.auditLimit, {
+            field: "auditLimit",
+            min: 1,
+            max: COMMUNITY_QUERY_LIMITS.maxAuditLimit,
+          })
+        : COMMUNITY_QUERY_LIMITS.defaultAuditLimit;
 
-    const [allBoards, allParticipants, allOwners, allGrants, limits, rawAuditLogs] =
-      await Promise.all([
-        ctx.db.query("boards").collect(),
-        ctx.db.query("participants").collect(),
-        ctx.db
-          .query("installationRoles")
-          .withIndex("by_role", (q) => q.eq("role", "owner"))
-          .collect(),
-        ctx.db.query("boardGrants").collect(),
-        getEffectiveWriteLimits(ctx),
-        ctx.db.query("auditLogs").withIndex("by_created_at").order("desc").take(200),
-      ]);
+    const [allBoards, allParticipants, allOwners, allGrants, limits] = await Promise.all([
+      ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards),
+      ctx.db.query("participants").collect(),
+      ctx.db
+        .query("installationRoles")
+        .withIndex("by_role", (q) => q.eq("role", "owner"))
+        .collect(),
+      ctx.db.query("boardGrants").collect(),
+      getEffectiveWriteLimits(ctx),
+    ]);
 
     const participantByAuthUserId = new Map<string, Doc<"participants">>();
     for (const participant of allParticipants) {
@@ -386,14 +539,20 @@ export const managementOverview = query({
       ? allBoards
       : allBoards.filter((board) => actor.maintainerBoardIds.has(convexId(board)));
 
+    let scopedBoardId: Id<"boards"> | undefined;
     if (args.boardSlug) {
       if (actor.isOwner) {
         const targetBoard = allBoards.find((board) => board.slug === args.boardSlug);
         if (!targetBoard) {
           throw communityError("not_found", "Board not found.");
         }
-      } else if (!visibleBoards.some((board) => board.slug === args.boardSlug)) {
-        throw communityError("forbidden", "You do not have management access to this board.");
+        scopedBoardId = convexId(targetBoard);
+      } else {
+        const targetBoard = visibleBoards.find((board) => board.slug === args.boardSlug);
+        if (!targetBoard) {
+          throw communityError("forbidden", "You do not have management access to this board.");
+        }
+        scopedBoardId = convexId(targetBoard);
       }
     }
 
@@ -465,35 +624,16 @@ export const managementOverview = query({
         }))
       : [];
 
-    const validActionFilter =
-      args.auditAction && communityAuditActions.some((candidate) => candidate === args.auditAction)
-        ? args.auditAction
-        : null;
+    const validActionFilter: CommunityAuditAction | null =
+      communityAuditActions.find((candidate) => candidate === args.auditAction) ?? null;
 
-    const auditLogs = rawAuditLogs
-      .filter((entry) => {
-        if (!actor.isOwner) {
-          if (!entry.boardId || !actor.maintainerBoardIds.has(entry.boardId)) {
-            return false;
-          }
-        }
-        if (args.boardSlug && entry.boardSlug !== args.boardSlug) return false;
-        if (validActionFilter && entry.action !== validActionFilter) return false;
-        return true;
-      })
-      .slice(0, limit)
-      .map((entry) => ({
-        id: convexId(entry),
-        action: entry.action,
-        ...(entry.actorHandle ? { actorHandle: entry.actorHandle } : {}),
-        ...(entry.actorDisplayName ? { actorDisplayName: entry.actorDisplayName } : {}),
-        ...(entry.targetHandle ? { targetHandle: entry.targetHandle } : {}),
-        ...(entry.boardId ? { boardId: entry.boardId } : {}),
-        ...(entry.boardSlug ? { boardSlug: entry.boardSlug } : {}),
-        summary: entry.summary,
-        ...(entry.metadata ? { metadata: entry.metadata } : {}),
-        createdAt: entry.createdAt,
-      }));
+    const auditPage = await queryScopedAuditLogs(ctx, {
+      actor,
+      scopedBoardId,
+      action: validActionFilter,
+      limit,
+      beforeCreatedAt: args.auditBeforeCreatedAt,
+    });
 
     return {
       viewerRole: actor.isOwner ? ("owner" as const) : ("maintainer" as const),
@@ -501,7 +641,11 @@ export const managementOverview = query({
       owners,
       participants,
       installationSettings: actor.isOwner ? limits : null,
-      auditLogs,
+      auditLogs: auditPage.entries,
+      hasMoreAuditLogs: auditPage.hasMore,
+      ...(auditPage.nextBeforeCreatedAt !== undefined
+        ? { nextAuditBeforeCreatedAt: auditPage.nextBeforeCreatedAt }
+        : {}),
     };
   },
 });
@@ -511,57 +655,46 @@ export const listAuditLogs = query({
     boardId: v.optional(v.string()),
     action: v.optional(communityAuditActionValidator),
     limit: v.optional(v.number()),
+    beforeCreatedAt: v.optional(v.number()),
+    beforeId: v.optional(v.string()),
   },
-  returns: v.array(auditLogEntryValidator),
+  returns: v.object({
+    entries: v.array(auditLogEntryValidator),
+    hasMore: v.boolean(),
+    nextBeforeCreatedAt: v.optional(v.number()),
+    nextBeforeId: v.optional(v.string()),
+  }),
   handler: async (ctx, args) => {
     const actor = await requireRestrictedViewer(ctx);
     const limit =
       args.limit !== undefined
-        ? validateRateLimitNumber(args.limit, { field: "limit", min: 1, max: 100 })
-        : 50;
+        ? validateRateLimitNumber(args.limit, {
+            field: "limit",
+            min: 1,
+            max: COMMUNITY_QUERY_LIMITS.maxAuditLimit,
+          })
+        : COMMUNITY_QUERY_LIMITS.defaultAuditLimit;
 
-    let scopedBoard: Doc<"boards"> | null = null;
+    let scopedBoardId: Id<"boards"> | undefined;
     if (args.boardId !== undefined) {
       if (!actor.isOwner && !actor.maintainerBoardIds.has(args.boardId)) {
         throw communityError("forbidden", "You do not have access to this board's audit trail.");
       }
-      scopedBoard = await resolveExistingBoard(ctx, args.boardId);
+      const scopedBoard = await resolveExistingBoard(ctx, args.boardId);
       if (!canManageBoard(actor, convexId(scopedBoard))) {
         throw communityError("forbidden", "You do not have access to this board's audit trail.");
       }
+      scopedBoardId = convexId(scopedBoard);
     }
 
-    const entries = scopedBoard
-      ? await ctx.db
-          .query("auditLogs")
-          .withIndex("by_board_and_created_at", (q) => q.eq("boardId", convexId(scopedBoard)))
-          .order("desc")
-          .take(200)
-      : await ctx.db.query("auditLogs").withIndex("by_created_at").order("desc").take(200);
-
-    return entries
-      .filter((entry) => {
-        if (!actor.isOwner) {
-          if (!entry.boardId || !actor.maintainerBoardIds.has(entry.boardId)) {
-            return false;
-          }
-        }
-        if (args.action && entry.action !== args.action) return false;
-        return true;
-      })
-      .slice(0, limit)
-      .map((entry) => ({
-        id: convexId(entry),
-        action: entry.action,
-        ...(entry.actorHandle ? { actorHandle: entry.actorHandle } : {}),
-        ...(entry.actorDisplayName ? { actorDisplayName: entry.actorDisplayName } : {}),
-        ...(entry.targetHandle ? { targetHandle: entry.targetHandle } : {}),
-        ...(entry.boardId ? { boardId: entry.boardId } : {}),
-        ...(entry.boardSlug ? { boardSlug: entry.boardSlug } : {}),
-        summary: entry.summary,
-        ...(entry.metadata ? { metadata: entry.metadata } : {}),
-        createdAt: entry.createdAt,
-      }));
+    return await queryScopedAuditLogs(ctx, {
+      actor,
+      scopedBoardId,
+      action: args.action ?? null,
+      limit,
+      beforeCreatedAt: args.beforeCreatedAt,
+      beforeId: args.beforeId,
+    });
   },
 });
 
@@ -628,6 +761,7 @@ export const createBoard = mutation({
       actor,
       boardId,
       boardSlug: slug,
+      boardName: name,
       summary: `Created board ${name} (${slug})`,
       metadata: { published },
       nowMs: now,
@@ -722,6 +856,7 @@ export const updateBoardPolicy = mutation({
       actor,
       boardId,
       boardSlug: board.slug,
+      boardName: board.name,
       summary: `Updated policy for board ${board.name}`,
       metadata: {
         published: nextPublished,
@@ -813,8 +948,10 @@ export const grantBoardMaintainer = mutation({
       actor,
       targetAuthUserId: target.authUserId,
       targetHandle: target.handle,
+      targetDisplayName: target.displayName,
       boardId,
       boardSlug: board.slug,
+      boardName: board.name,
       summary: `Granted maintainer access on ${board.name} to ${target.displayName}`,
       nowMs: now,
     });
@@ -875,8 +1012,10 @@ export const revokeBoardMaintainer = mutation({
       actor,
       targetAuthUserId: target.authUserId,
       targetHandle: target.handle,
+      targetDisplayName: target.displayName,
       boardId,
       boardSlug: board.slug,
+      boardName: board.name,
       summary: `Revoked maintainer access on ${board.name} from ${target.displayName}`,
       nowMs: now,
     });
@@ -955,6 +1094,7 @@ export const grantOwner = mutation({
       actor,
       targetAuthUserId: target.authUserId,
       targetHandle: target.handle,
+      targetDisplayName: target.displayName,
       summary: `Granted installation owner role to ${target.displayName}`,
       nowMs: now,
     });
@@ -1016,6 +1156,7 @@ export const revokeOwner = mutation({
       actor,
       targetAuthUserId: target.authUserId,
       targetHandle: target.handle,
+      targetDisplayName: target.displayName,
       summary: `Revoked installation owner role from ${target.displayName}`,
       nowMs: now,
     });
@@ -1090,6 +1231,7 @@ export const setParticipantSuspension = mutation({
         actor,
         targetAuthUserId: target.authUserId,
         targetHandle: target.handle,
+        targetDisplayName: target.displayName,
         summary: `Suspended account ${target.displayName}`,
         ...(reason ? { metadata: { reason } } : {}),
         nowMs: now,
@@ -1106,6 +1248,7 @@ export const setParticipantSuspension = mutation({
         actor,
         targetAuthUserId: target.authUserId,
         targetHandle: target.handle,
+        targetDisplayName: target.displayName,
         summary: `Restored account ${target.displayName}`,
         nowMs: now,
       });

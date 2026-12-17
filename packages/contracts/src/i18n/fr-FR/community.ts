@@ -169,6 +169,7 @@ export default {
     saveLimits: "Enregistrer les limites",
     auditHeading: "Journal d’audit",
     noAuditEntries: "Aucun événement d’audit",
+    loadOlderAudit: "Charger plus anciens",
     noBoards: "Aucun tableau pour le moment",
     boardFilterLabel: "Tableau",
     allBoards: "Tous les tableaux",
@@ -188,6 +189,20 @@ export default {
       boardCreate: "Tableau créé",
       boardUpdatePolicy: "Tableau mis à jour",
     },
+    auditSummary: {
+      bootstrapTokenIssue:
+        "L’opérateur a émis un jeton d’initialisation propriétaire à usage unique",
+      ownerBootstrap: "Propriétaire d’installation initialisé : {{target}}",
+      ownerGrant: "Rôle de propriétaire d’installation accordé à {{target}}",
+      ownerRevoke: "Rôle de propriétaire d’installation révoqué pour {{target}}",
+      boardGrant: "Accès responsable sur {{board}} accordé à {{target}}",
+      boardRevoke: "Accès responsable sur {{board}} révoqué pour {{target}}",
+      participantSuspend: "Compte suspendu : {{target}}",
+      participantUnsuspend: "Compte rétabli : {{target}}",
+      settingsUpdate: "Limites d’écriture de l’installation mises à jour",
+      boardCreate: "Tableau {{board}} créé",
+      boardUpdatePolicy: "Politique du tableau {{board}} mise à jour",
+    },
     error: {
       unauthenticated: "Connectez-vous pour gérer les tableaux et les accès.",
       accountSuspended: "Votre compte est suspendu et ne peut ni gérer ni contribuer.",
@@ -196,6 +211,7 @@ export default {
       invalidInput: "Vérifiez les valeurs saisies et réessayez.",
       conflict: "Un tableau portant ce slug existe déjà.",
       participationDisabled: "La participation est désactivée sur ce tableau.",
+      boardCapacityReached: "Ce tableau a atteint sa limite de retours.",
       rateLimitedRetry: "Limite d’écriture atteinte. Réessayez dans {{seconds, number}} s.",
       bootstrapCompleted: "Un propriétaire d’installation existe déjà.",
       bootstrapNotConfigured:

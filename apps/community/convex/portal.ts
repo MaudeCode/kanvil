@@ -16,12 +16,16 @@ import {
 import { convexId } from "./participantsHelpers";
 import {
   COMMUNITY_INPUT_LIMITS,
+  COMMUNITY_QUERY_LIMITS,
   canReadBoard,
   canReadFeedbackItem,
+  communityError,
   isBoardPublished,
   isFeedbackItemPublished,
+  mergeDescendingByCreatedAt,
   slugifyFeedbackTitle,
   validateBoundedText,
+  validateRateLimitNumber,
 } from "./policy";
 
 function toPortalBoard(board: Doc<"boards">) {
@@ -66,10 +70,7 @@ export const status = query({
     items: v.array(feedbackItemValidator),
   }),
   handler: async (ctx) => {
-    const [storedBoards, storedItems] = await Promise.all([
-      ctx.db.query("boards").collect(),
-      ctx.db.query("feedbackItems").collect(),
-    ]);
+    const storedBoards = await ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards);
     const configured = storedBoards.length > 0;
     if (!configured) {
       return {
@@ -83,13 +84,32 @@ export const status = query({
       };
     }
 
-    // Guests and public discovery read published, non-archived boards and published items only.
+    // Guests and public discovery read published, non-archived boards and bounded published items only.
     const publishedBoards = storedBoards.filter((board) => isBoardPublished(board));
-    const boardBySlug = new Map(publishedBoards.map((board) => [board.slug, board]));
-    const visibleItems = storedItems.filter((item) => {
-      const board = boardBySlug.get(item.projectSlug);
-      return board ? isFeedbackItemPublished(board, item) : false;
-    });
+    const perBoardCap = Math.max(
+      1,
+      Math.min(
+        COMMUNITY_QUERY_LIMITS.maxPortalStatusItemsPerBoard,
+        Math.ceil(
+          COMMUNITY_QUERY_LIMITS.maxPortalStatusItemsTotal / Math.max(1, publishedBoards.length),
+        ),
+      ),
+    );
+    const perBoardItems = await Promise.all(
+      publishedBoards.map(async (board) => {
+        const rows = await ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project_and_created_at", (q) => q.eq("projectSlug", board.slug))
+          .order("desc")
+          .take(perBoardCap);
+        return rows.filter((item) => isFeedbackItemPublished(board, item));
+      }),
+    );
+
+    const visibleItems = mergeDescendingByCreatedAt(
+      perBoardItems,
+      COMMUNITY_QUERY_LIMITS.maxPortalStatusItemsTotal,
+    );
 
     return {
       state: "ready" as const,
@@ -100,9 +120,24 @@ export const status = query({
   },
 });
 
+function isBeforeCursor(
+  row: { readonly createdAt: number },
+  rowId: string,
+  beforeCreatedAt: number | undefined,
+  beforeId: string | undefined,
+): boolean {
+  if (beforeCreatedAt === undefined) return true;
+  if (row.createdAt < beforeCreatedAt) return true;
+  if (row.createdAt > beforeCreatedAt) return false;
+  return beforeId !== undefined && rowId < beforeId;
+}
+
 export const getBoard = query({
   args: {
     slug: v.string(),
+    limit: v.optional(v.number()),
+    beforeCreatedAt: v.optional(v.number()),
+    beforeId: v.optional(v.string()),
   },
   returns: v.union(
     v.null(),
@@ -115,9 +150,21 @@ export const getBoard = query({
       discussionsEnabled: v.boolean(),
       votingEnabled: v.boolean(),
       items: v.array(feedbackItemValidator),
+      hasMore: v.boolean(),
+      nextBeforeCreatedAt: v.optional(v.number()),
+      nextBeforeId: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, args) => {
+    const limit =
+      args.limit !== undefined
+        ? validateRateLimitNumber(args.limit, {
+            field: "limit",
+            min: 1,
+            max: COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit,
+          })
+        : COMMUNITY_QUERY_LIMITS.defaultBoardItemsLimit;
+
     const [actor, board] = await Promise.all([
       resolveActor(ctx),
       ctx.db
@@ -128,11 +175,31 @@ export const getBoard = query({
     if (!board || !canReadBoard(actor, board)) {
       return null;
     }
-    const storedItems = await ctx.db
+
+    const beforeCreatedAt = args.beforeCreatedAt;
+    const beforeId = args.beforeId;
+    const rawBatch = await ctx.db
       .query("feedbackItems")
-      .withIndex("by_project", (q) => q.eq("projectSlug", board.slug))
-      .collect();
-    const visibleItems = storedItems.filter((item) => canReadFeedbackItem(actor, board, item));
+      .withIndex("by_project_and_created_at", (q) => {
+        const scoped = q.eq("projectSlug", board.slug);
+        if (beforeCreatedAt === undefined) return scoped;
+        return beforeId !== undefined
+          ? scoped.lte("createdAt", beforeCreatedAt)
+          : scoped.lt("createdAt", beforeCreatedAt);
+      })
+      .order("desc")
+      .take(limit + 32);
+
+    const ordered = mergeDescendingByCreatedAt([rawBatch], rawBatch.length);
+    const filtered = ordered.filter(
+      (item) =>
+        isBeforeCursor(item, convexId(item), beforeCreatedAt, beforeId) &&
+        canReadFeedbackItem(actor, board, item),
+    );
+    const hasMore = filtered.length > limit;
+    const page = filtered.slice(0, limit);
+    const last = page[page.length - 1];
+
     return {
       id: convexId(board),
       board: toPortalBoard(board),
@@ -141,7 +208,11 @@ export const getBoard = query({
       submissionsEnabled: board.submissionsEnabled !== false,
       discussionsEnabled: board.discussionsEnabled !== false,
       votingEnabled: board.votingEnabled !== false,
-      items: visibleItems.map(toFeedbackItem),
+      items: page.map(toFeedbackItem),
+      hasMore,
+      ...(hasMore && last
+        ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: convexId(last) }
+        : {}),
     };
   },
 });
@@ -158,6 +229,18 @@ export const submitFeedback = mutation({
     const now = Date.now();
     const { actor, board } = await requireBoardParticipation(ctx, args.boardId, "submission");
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    const existing = await ctx.db
+      .query("feedbackItems")
+      .withIndex("by_project", (q) => q.eq("projectSlug", board.slug))
+      .take(COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerBoard);
+    if (existing.length >= COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerBoard) {
+      throw communityError(
+        "board_capacity_reached",
+        "This board has reached its feedback item limit.",
+        { scope: "board" },
+      );
+    }
 
     const title = validateBoundedText(args.title, {
       field: "title",

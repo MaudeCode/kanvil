@@ -423,8 +423,10 @@ export async function recordAuditLog(
     readonly actorParticipant?: Doc<"participants"> | null;
     readonly targetAuthUserId?: string | undefined;
     readonly targetHandle?: string | undefined;
+    readonly targetDisplayName?: string | undefined;
     readonly boardId?: Id<"boards"> | undefined;
     readonly boardSlug?: string | undefined;
+    readonly boardName?: string | undefined;
     readonly summary: string;
     readonly metadata?: Record<string, unknown> | undefined;
     readonly nowMs?: number;
@@ -441,8 +443,10 @@ export async function recordAuditLog(
     ...(actorParticipant?.displayName ? { actorDisplayName: actorParticipant.displayName } : {}),
     ...(entry.targetAuthUserId ? { targetAuthUserId: entry.targetAuthUserId } : {}),
     ...(entry.targetHandle ? { targetHandle: entry.targetHandle } : {}),
+    ...(entry.targetDisplayName ? { targetDisplayName: entry.targetDisplayName } : {}),
     ...(entry.boardId ? { boardId: entry.boardId } : {}),
     ...(entry.boardSlug ? { boardSlug: entry.boardSlug } : {}),
+    ...(entry.boardName ? { boardName: entry.boardName } : {}),
     summary: redactSensitiveText(entry.summary).slice(0, 280),
     ...(serializedMetadata ? { metadata: serializedMetadata } : {}),
     createdAt: entry.nowMs ?? Date.now(),

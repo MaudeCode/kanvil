@@ -10,6 +10,7 @@ export type CommunityErrorCode =
   | "invalid_display_name"
   | "conflict"
   | "participation_disabled"
+  | "board_capacity_reached"
   | "rate_limited"
   | "bootstrap_already_completed"
   | "bootstrap_not_configured"
@@ -67,6 +68,17 @@ export const COMMUNITY_INPUT_LIMITS = {
   feedbackCategoryMax: 40,
   commentBodyMin: 1,
   commentBodyMax: 2000,
+  maxFeedbackItemsPerBoard: 500,
+} as const;
+
+export const COMMUNITY_QUERY_LIMITS = {
+  maxBoards: 100,
+  maxPortalStatusItemsPerBoard: 50,
+  maxPortalStatusItemsTotal: 200,
+  defaultBoardItemsLimit: 50,
+  maxBoardItemsLimit: 200,
+  defaultAuditLimit: 50,
+  maxAuditLimit: 100,
 } as const;
 
 export const COMMUNITY_RATE_LIMIT_DEFAULTS = {
@@ -285,4 +297,39 @@ export function slugifyFeedbackTitle(title: string, suffix: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   return `${base || "post"}-${suffix}`;
+}
+
+export function mergeDescendingByCreatedAt<
+  T extends { readonly createdAt: number; readonly _id: string },
+>(sortedLists: readonly (readonly T[])[], limit: number): T[] {
+  const cursors = sortedLists.map(() => 0);
+  const merged: T[] = [];
+  while (merged.length < limit) {
+    let bestList = -1;
+    let bestItem: T | undefined;
+    for (let i = 0; i < sortedLists.length; i += 1) {
+      const list = sortedLists[i];
+      const cursor = cursors[i] ?? 0;
+      const candidate = list?.[cursor];
+      if (!candidate) continue;
+      const { _id: candidateId } = candidate;
+      let bestId = "";
+      if (bestItem) {
+        const { _id: id } = bestItem;
+        bestId = id;
+      }
+      if (
+        !bestItem ||
+        candidate.createdAt > bestItem.createdAt ||
+        (candidate.createdAt === bestItem.createdAt && candidateId > bestId)
+      ) {
+        bestItem = candidate;
+        bestList = i;
+      }
+    }
+    if (bestList === -1 || !bestItem) break;
+    merged.push(bestItem);
+    cursors[bestList] = (cursors[bestList] ?? 0) + 1;
+  }
+  return merged;
 }

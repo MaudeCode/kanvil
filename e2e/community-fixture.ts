@@ -190,8 +190,10 @@ interface FixtureAuditLog {
   actorHandle?: string;
   actorDisplayName?: string;
   targetHandle?: string;
+  targetDisplayName?: string;
   boardId?: string;
   boardSlug?: string;
+  boardName?: string;
   summary: string;
   createdAt: number;
 }
@@ -674,7 +676,84 @@ export async function startCommunityFixture(
                 ...(bootstrappedAt !== undefined ? { bootstrappedAt } : {}),
               }
             : null,
-          auditLogs: filteredAudit,
+          auditLogs: filteredAudit.slice(0, 50),
+          hasMoreAuditLogs: filteredAudit.length > 50,
+          ...(filteredAudit.length > 50 && filteredAudit[49]
+            ? { nextAuditBeforeCreatedAt: filteredAudit[49].createdAt }
+            : {}),
+        },
+      };
+    }
+
+    if (udfPath === "access:listAuditLogs") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Sign in to manage boards and access.",
+          errorData: { code: "unauthenticated", message: "Sign in to manage boards and access." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "This account is suspended.",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      const isOwner = isUserOwner(resolved.user);
+      const maintainerIds = new Set(maintainerBoardIdsFor(resolved.user));
+      if (!isOwner && maintainerIds.size === 0) {
+        return {
+          ok: false as const,
+          errorMessage: "Management access is required.",
+          errorData: { code: "forbidden", message: "Management access is required." },
+        };
+      }
+      const arg = z
+        .object({
+          boardId: z.string().optional(),
+          action: z.string().optional(),
+          limit: z.number().optional(),
+          beforeCreatedAt: z.number().optional(),
+          beforeId: z.string().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      const boardId = arg.success ? arg.data.boardId : undefined;
+      const action = arg.success ? arg.data.action : undefined;
+      const limit = arg.success && arg.data.limit ? arg.data.limit : 50;
+      const beforeCreatedAt = arg.success ? arg.data.beforeCreatedAt : undefined;
+      const beforeId = arg.success ? arg.data.beforeId : undefined;
+      if (boardId && !isOwner && !maintainerIds.has(boardId)) {
+        return {
+          ok: false as const,
+          errorMessage: "Forbidden",
+          errorData: { code: "forbidden", message: "Forbidden" },
+        };
+      }
+      const matched = auditLogs.filter((entry) => {
+        if (!isOwner && (!entry.boardId || !maintainerIds.has(entry.boardId))) return false;
+        if (boardId && entry.boardId !== boardId) return false;
+        if (action && entry.action !== action) return false;
+        if (beforeCreatedAt !== undefined) {
+          if (entry.createdAt > beforeCreatedAt) return false;
+          if (entry.createdAt === beforeCreatedAt && (!beforeId || entry.id >= beforeId)) {
+            return false;
+          }
+        }
+        return true;
+      });
+      const page = matched.slice(0, limit);
+      const hasMore = matched.length > limit;
+      const last = page.at(-1);
+      return {
+        ok: true as const,
+        value: {
+          entries: page,
+          hasMore,
+          ...(hasMore && last
+            ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: last.id }
+            : {}),
         },
       };
     }
@@ -1239,6 +1318,7 @@ export async function startCommunityFixture(
               actorHandle: resolved.user.handle,
               actorDisplayName: resolved.user.displayName,
               targetHandle: resolved.user.handle,
+              targetDisplayName: resolved.user.displayName,
               summary: `Bootstrapped installation owner ${resolved.user.displayName}`,
             });
             finishMutation({ role: "owner", bootstrappedAt: now });
@@ -1269,8 +1349,10 @@ export async function startCommunityFixture(
               actorHandle: resolved.user.handle,
               actorDisplayName: resolved.user.displayName,
               targetHandle: target.handle,
+              targetDisplayName: target.displayName,
               boardId: board.id,
               boardSlug: board.slug,
+              boardName: board.name,
               summary: `Granted maintainer access on ${board.name} to ${target.displayName}`,
             });
             finishMutation({
@@ -1303,8 +1385,10 @@ export async function startCommunityFixture(
               actorHandle: resolved.user.handle,
               actorDisplayName: resolved.user.displayName,
               targetHandle: target.handle,
+              targetDisplayName: target.displayName,
               boardId: board.id,
               boardSlug: board.slug,
+              boardName: board.name,
               summary: `Revoked maintainer access on ${board.name} from ${target.displayName}`,
             });
             finishMutation({ boardId: board.id, participantHandle: target.handle, revoked: true });
@@ -1357,6 +1441,7 @@ export async function startCommunityFixture(
               actorDisplayName: resolved.user.displayName,
               boardId: board.id,
               boardSlug: board.slug,
+              boardName: board.name,
               summary: `Updated policy for board ${board.name}`,
             });
             finishMutation({
@@ -1403,6 +1488,7 @@ export async function startCommunityFixture(
               actorHandle: resolved.user.handle,
               actorDisplayName: resolved.user.displayName,
               targetHandle: target.handle,
+              targetDisplayName: target.displayName,
               summary: `Revoked installation owner role from ${target.displayName}`,
             });
             finishMutation({ participantHandle: target.handle, revoked: true });
@@ -1478,6 +1564,7 @@ export async function startCommunityFixture(
               actorHandle: resolved.user.handle,
               actorDisplayName: resolved.user.displayName,
               targetHandle: target.handle,
+              targetDisplayName: target.displayName,
               summary: `${arg.data.suspended ? "Suspended" : "Restored"} account ${target.displayName}`,
             });
             finishMutation({ participantHandle: target.handle, suspended: target.suspended });
@@ -1658,8 +1745,10 @@ export async function startCommunityFixture(
         recordAudit({
           action: "board_grant.revoke",
           targetHandle: user.handle,
+          targetDisplayName: user.displayName,
           boardId: board.id,
           boardSlug: board.slug,
+          boardName: board.name,
           summary: `Revoked maintainer access on ${board.name} from ${user.displayName}`,
         });
         if (!outage && !held) pushAllSessions();

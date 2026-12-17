@@ -29,7 +29,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
 import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
 import { api } from "../../convex/_generated/api";
-import { communityAuditActions } from "../../convex/policy.ts";
+import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
 import { formatCommunityError } from "../lib/auth-client.ts";
 import type { ManageFilterState } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -62,6 +62,275 @@ function labelAuditAction(action: string): string {
     default:
       return action;
   }
+}
+
+function formatAuditSummary(entry: {
+  action: string;
+  targetDisplayName?: string;
+  targetHandle?: string;
+  boardName?: string;
+  boardSlug?: string;
+  summary: string;
+}): string {
+  const target = entry.targetDisplayName ?? entry.targetHandle ?? "";
+  const board = entry.boardName ?? entry.boardSlug ?? "";
+  switch (entry.action) {
+    case "bootstrap_token.issue":
+      return t("community.manage.auditSummary.bootstrapTokenIssue");
+    case "owner.bootstrap":
+      return t("community.manage.auditSummary.ownerBootstrap", { target });
+    case "owner.grant":
+      return t("community.manage.auditSummary.ownerGrant", { target });
+    case "owner.revoke":
+      return t("community.manage.auditSummary.ownerRevoke", { target });
+    case "board_grant.grant":
+      return t("community.manage.auditSummary.boardGrant", { board, target });
+    case "board_grant.revoke":
+      return t("community.manage.auditSummary.boardRevoke", { board, target });
+    case "participant.suspend":
+      return t("community.manage.auditSummary.participantSuspend", { target });
+    case "participant.unsuspend":
+      return t("community.manage.auditSummary.participantUnsuspend", { target });
+    case "settings.update":
+      return t("community.manage.auditSummary.settingsUpdate");
+    case "board.create":
+      return t("community.manage.auditSummary.boardCreate", { board });
+    case "board.update_policy":
+      return t("community.manage.auditSummary.boardUpdatePolicy", { board });
+    default:
+      return entry.summary;
+  }
+}
+
+interface AuditLogEntryItem {
+  id: string;
+  action: string;
+  actorHandle?: string;
+  actorDisplayName?: string;
+  targetHandle?: string;
+  targetDisplayName?: string;
+  boardId?: string;
+  boardSlug?: string;
+  boardName?: string;
+  summary: string;
+  createdAt: number;
+}
+
+interface AuditCursor {
+  beforeCreatedAt: number;
+  beforeId?: string;
+}
+
+function AuditTrailPage({
+  boardId,
+  action,
+  cursor,
+  needle,
+  onHasEntries,
+}: {
+  boardId: string | undefined;
+  action: CommunityAuditAction | undefined;
+  cursor: AuditCursor;
+  needle: string;
+  onHasEntries?: ((next: AuditCursor) => void) | undefined;
+}) {
+  const result = useQuery(api.access.listAuditLogs, {
+    ...(boardId ? { boardId } : {}),
+    ...(action ? { action } : {}),
+    beforeCreatedAt: cursor.beforeCreatedAt,
+    ...(cursor.beforeId ? { beforeId: cursor.beforeId } : {}),
+    limit: 50,
+  });
+
+  if (result === undefined) {
+    return (
+      <li className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
+        <Spinner />
+        <span>{t("community.state.loading")}</span>
+      </li>
+    );
+  }
+
+  const visible = result.entries.filter((entry) => {
+    if (!needle) return true;
+    const localizedSummary = formatAuditSummary(entry);
+    return `${entry.action} ${localizedSummary} ${entry.actorDisplayName ?? ""} ${entry.boardSlug ?? ""} ${entry.boardName ?? ""}`
+      .toLowerCase()
+      .includes(needle);
+  });
+
+  return (
+    <>
+      {visible.map((entry) => (
+        <li
+          key={entry.id}
+          className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3 text-xs"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Badge variant="outline">{labelAuditAction(entry.action)}</Badge>
+            <span dir="auto" className="text-foreground">
+              {formatAuditSummary(entry)}
+            </span>
+            {entry.boardSlug && (
+              <span className="font-mono text-muted-foreground">/{entry.boardSlug}</span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+            {entry.actorDisplayName && <span dir="auto">{entry.actorDisplayName}</span>}
+            <span>{formatRelativeTime(entry.createdAt)}</span>
+          </div>
+        </li>
+      ))}
+      {result.hasMore && result.nextBeforeCreatedAt !== undefined && onHasEntries && (
+        <li className="py-3">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              if (result.nextBeforeCreatedAt !== undefined) {
+                onHasEntries({
+                  beforeCreatedAt: result.nextBeforeCreatedAt,
+                  ...(result.nextBeforeId ? { beforeId: result.nextBeforeId } : {}),
+                });
+              }
+            }}
+          >
+            {t("community.manage.loadOlderAudit")}
+          </Button>
+        </li>
+      )}
+    </>
+  );
+}
+
+function AuditTrailSection({
+  boardId,
+  action,
+  needle,
+  fallbackEntries,
+}: {
+  boardId: string | undefined;
+  action: CommunityAuditAction | undefined;
+  needle: string;
+  fallbackEntries: readonly AuditLogEntryItem[];
+}) {
+  const filterKey = `${boardId ?? ""}:${action ?? ""}`;
+  const [cursorState, setCursorState] = useState<{ key: string; cursors: AuditCursor[] }>({
+    key: filterKey,
+    cursors: [],
+  });
+  const extraCursors = cursorState.key === filterKey ? cursorState.cursors : [];
+
+  const firstPage = useQuery(api.access.listAuditLogs, {
+    ...(boardId ? { boardId } : {}),
+    ...(action ? { action } : {}),
+    limit: 50,
+  });
+
+  const baseEntries = firstPage ? firstPage.entries : fallbackEntries;
+  const visibleFirst = baseEntries.filter((entry) => {
+    if (!needle) return true;
+    const localizedSummary = formatAuditSummary(entry);
+    return `${entry.action} ${localizedSummary} ${entry.actorDisplayName ?? ""} ${entry.boardSlug ?? ""} ${entry.boardName ?? ""}`
+      .toLowerCase()
+      .includes(needle);
+  });
+
+  const appendCursor = (nextCursor: AuditCursor) => {
+    setCursorState((current) => {
+      const existing = current.key === filterKey ? current.cursors : [];
+      if (
+        existing.some(
+          (entry) =>
+            entry.beforeCreatedAt === nextCursor.beforeCreatedAt &&
+            entry.beforeId === nextCursor.beforeId,
+        )
+      ) {
+        return current;
+      }
+      return { key: filterKey, cursors: [...existing, nextCursor] };
+    });
+  };
+
+  const hasAnyRows = visibleFirst.length > 0 || extraCursors.length > 0;
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+          {t("community.manage.auditHeading")}
+        </h2>
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {formatNumber(visibleFirst.length)}
+        </span>
+      </div>
+      {hasAnyRows ? (
+        <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
+          {visibleFirst.map((entry) => (
+            <li
+              key={entry.id}
+              className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3 text-xs"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Badge variant="outline">{labelAuditAction(entry.action)}</Badge>
+                <span dir="auto" className="text-foreground">
+                  {formatAuditSummary(entry)}
+                </span>
+                {entry.boardSlug && (
+                  <span className="font-mono text-muted-foreground">/{entry.boardSlug}</span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                {entry.actorDisplayName && <span dir="auto">{entry.actorDisplayName}</span>}
+                <span>{formatRelativeTime(entry.createdAt)}</span>
+              </div>
+            </li>
+          ))}
+          {extraCursors.length === 0 &&
+            firstPage?.hasMore &&
+            firstPage.nextBeforeCreatedAt !== undefined && (
+              <li className="py-3">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    if (firstPage.nextBeforeCreatedAt !== undefined) {
+                      appendCursor({
+                        beforeCreatedAt: firstPage.nextBeforeCreatedAt,
+                        ...(firstPage.nextBeforeId ? { beforeId: firstPage.nextBeforeId } : {}),
+                      });
+                    }
+                  }}
+                >
+                  {t("community.manage.loadOlderAudit")}
+                </Button>
+              </li>
+            )}
+          {extraCursors.map((cursor, index) => (
+            <AuditTrailPage
+              key={`${filterKey}:${cursor.beforeCreatedAt}:${cursor.beforeId ?? ""}`}
+              boardId={boardId}
+              action={action}
+              cursor={cursor}
+              needle={needle}
+              onHasEntries={index === extraCursors.length - 1 ? appendCursor : undefined}
+            />
+          ))}
+        </ul>
+      ) : (
+        <Empty className="border-t border-border/60 py-10">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Inbox />
+            </EmptyMedia>
+            <EmptyTitle>{t("community.manage.noAuditEntries")}</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      )}
+    </section>
+  );
 }
 
 class ManagementErrorBoundary extends Component<
@@ -596,15 +865,9 @@ function AuthorizedManagementContent({
     return `${participant.displayName} ${participant.handle}`.toLowerCase().includes(needle);
   });
 
-  const filteredAudit = overview.auditLogs.filter((entry) => {
-    if (filter.board && entry.boardSlug !== filter.board) return false;
-    if (filter.action && entry.action !== filter.action) return false;
-    if (!needle) return true;
-    return `${entry.action} ${entry.summary} ${entry.actorDisplayName ?? ""} ${entry.boardSlug ?? ""}`
-      .toLowerCase()
-      .includes(needle);
-  });
-
+  const activeFilterBoard = filter.board
+    ? overview.boards.find((candidate) => candidate.slug === filter.board)
+    : undefined;
   const grantBoardTarget =
     overview.boards.find((candidate) => candidate.id === grantBoardId) ?? null;
 
@@ -1140,49 +1403,12 @@ function AuthorizedManagementContent({
       <Separator />
 
       {/* Restricted Audit Trail */}
-      <section className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-            {t("community.manage.auditHeading")}
-          </h2>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatNumber(filteredAudit.length)}
-          </span>
-        </div>
-        {filteredAudit.length > 0 ? (
-          <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
-            {filteredAudit.map((entry) => (
-              <li
-                key={entry.id}
-                className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3 text-xs"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <Badge variant="outline">{labelAuditAction(entry.action)}</Badge>
-                  <span dir="auto" className="text-foreground">
-                    {entry.summary}
-                  </span>
-                  {entry.boardSlug && (
-                    <span className="font-mono text-muted-foreground">/{entry.boardSlug}</span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                  {entry.actorDisplayName && <span dir="auto">{entry.actorDisplayName}</span>}
-                  <span>{formatRelativeTime(entry.createdAt)}</span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty className="border-t border-border/60 py-10">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Inbox />
-              </EmptyMedia>
-              <EmptyTitle>{t("community.manage.noAuditEntries")}</EmptyTitle>
-            </EmptyHeader>
-          </Empty>
-        )}
-      </section>
+      <AuditTrailSection
+        boardId={activeFilterBoard?.id}
+        action={filter.action ?? undefined}
+        needle={needle}
+        fallbackEntries={overview.auditLogs}
+      />
 
       {isOwner && (
         <>

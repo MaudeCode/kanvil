@@ -169,6 +169,7 @@ export default {
     saveLimits: "Salva limiti",
     auditHeading: "Registro di controllo",
     noAuditEntries: "Nessun evento registrato",
+    loadOlderAudit: "Carica meno recenti",
     noBoards: "Ancora nessuna bacheca",
     boardFilterLabel: "Bacheca",
     allBoards: "Tutte le bacheche",
@@ -188,6 +189,20 @@ export default {
       boardCreate: "Bacheca creata",
       boardUpdatePolicy: "Bacheca aggiornata",
     },
+    auditSummary: {
+      bootstrapTokenIssue:
+        "L’operatore ha emesso un token di inizializzazione proprietario monouso",
+      ownerBootstrap: "Proprietario dell’installazione inizializzato: {{target}}",
+      ownerGrant: "Ruolo di proprietario dell’installazione assegnato a {{target}}",
+      ownerRevoke: "Ruolo di proprietario dell’installazione revocato a {{target}}",
+      boardGrant: "Accesso referente su {{board}} assegnato a {{target}}",
+      boardRevoke: "Accesso referente su {{board}} revocato a {{target}}",
+      participantSuspend: "Account sospeso: {{target}}",
+      participantUnsuspend: "Account ripristinato: {{target}}",
+      settingsUpdate: "Limiti di scrittura dell’installazione aggiornati",
+      boardCreate: "Bacheca {{board}} creata",
+      boardUpdatePolicy: "Politica della bacheca {{board}} aggiornata",
+    },
     error: {
       unauthenticated: "Accedi per gestire bacheche e permessi.",
       accountSuspended: "Il tuo account è sospeso e non può gestire o contribuire.",
@@ -196,6 +211,7 @@ export default {
       invalidInput: "Controlla i valori inseriti e riprova.",
       conflict: "Esiste già una bacheca con questo slug.",
       participationDisabled: "La partecipazione è disattivata su questa bacheca.",
+      boardCapacityReached: "Questa bacheca ha raggiunto il limite di elementi di feedback.",
       rateLimitedRetry: "Limite di scrittura raggiunto. Riprova tra {{seconds, number}} s.",
       bootstrapCompleted: "Esiste già un proprietario dell’installazione.",
       bootstrapNotConfigured:
