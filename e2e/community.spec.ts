@@ -228,3 +228,114 @@ test("localizes controls, supports keyboard navigation, and fits light, dark, ph
     await fixture.close();
   }
 });
+
+test("supports community email-code registration, explicit OAuth linking with preserved filters, display name separation, sign-out cleanup, and foldable auth dialogs", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const privateRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/v1/") || pathname.startsWith("/api/auth/")) {
+      privateRequests.push(pathname);
+    }
+  });
+
+  try {
+    // Guests browse filtered boards freely; Sign in dialog offers ONLY configured methods (GitHub + Email code, no Google).
+    await page.goto(`${fixture.url}xenon?status=shipped`);
+    await expect(
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const signInDialog = page.getByRole("dialog");
+    await expect(signInDialog.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
+    await expect(signInDialog.getByRole("button", { name: "Continue with Google" })).toHaveCount(0);
+
+    // Email code flow: invalid code shows localized error, valid code creates participant and signs in.
+    await signInDialog.getByLabel("Email").fill("community-member@example.test");
+    await signInDialog.getByRole("button", { name: "Send code" }).click();
+    await expect(signInDialog.getByLabel("6-digit code")).toBeVisible();
+    const sentCode = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(sentCode).toMatch(/^\d{6}$/);
+
+    await signInDialog.getByLabel("6-digit code").fill("000000");
+    await signInDialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(signInDialog.getByRole("alert")).toContainText("That code is invalid or expired.");
+
+    await signInDialog.getByLabel("6-digit code").fill(sentCode);
+    await signInDialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(signInDialog).toHaveCount(0);
+
+    // Signed-in header shows Account control (not raw email); URL filter stays intact.
+    await expect(page).toHaveURL(/\/xenon\?status=shipped$/);
+    await expect(page.getByRole("banner")).not.toContainText("community-member@example.test");
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Account", exact: true }).click();
+
+    const accountDialog = page.getByRole("dialog");
+    await expect(accountDialog).toBeVisible();
+    await expect(accountDialog).toContainText("community-member@example.test");
+    await expect(accountDialog).toContainText("Enabled");
+
+    // Reject email-shaped public display name, then save valid public display name.
+    await accountDialog.getByLabel("Public display name").fill("community-member@example.test");
+    await accountDialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(accountDialog.getByRole("alert")).toContainText(
+      "Enter a display name up to 60 characters without an email address.",
+    );
+
+    await accountDialog.getByLabel("Public display name").fill("Alex Rivera");
+    await accountDialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(accountDialog.getByRole("status")).toContainText("Saved");
+
+    // Verify Account dialog fits the foldable landscape and narrow phone viewports cleanly.
+    for (const viewport of [
+      { width: 382, height: 580 },
+      { width: 594, height: 368 },
+      { width: 385, height: 571 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(() => noHorizontalScroll(page)).toBe(true);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Authenticated explicit linking connects GitHub and preserves the filtered return path.
+    fixture.setNextOAuthOutcome({
+      accountId: "gh-alex-77",
+      email: "alex-gh@example.test",
+      name: "Alex GitHub",
+    });
+    await accountDialog.getByRole("button", { name: "Connect GitHub", exact: true }).click();
+    await expect(page).toHaveURL(/\/xenon\?status=shipped$/);
+
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await expect(page.getByRole("menu")).toContainText("Alex Rivera");
+    await page.getByRole("menuitem", { name: "Account", exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText("Connected");
+    await page.keyboard.press("Escape");
+
+    // Sign-out invalidates the session, clears private cached auth storage, and keeps guest browsing working.
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    const remainingAuthKeys = await page.evaluate(() =>
+      Object.keys(window.localStorage).filter((key) => key.startsWith("kanvil-community-auth")),
+    );
+    expect(remainingAuthKeys).toEqual([]);
+
+    // OAuth cancellation returns cleanly to the filtered URL with a localized error and no session.
+    fixture.setNextOAuthOutcome({ error: "access_denied" });
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Continue with GitHub" }).click();
+    await expect(page).toHaveURL(/\/xenon\?status=shipped$/);
+    await expect(page.getByRole("alert")).toContainText("Sign-in was cancelled.");
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});

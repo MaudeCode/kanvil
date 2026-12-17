@@ -1,11 +1,7 @@
 import { Component, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
-import {
-  ConvexProvider,
-  ConvexReactClient,
-  useConvexConnectionState,
-  useQuery,
-} from "convex/react";
-import { AlertCircle, ArrowLeft, Inbox, RefreshCw } from "lucide-react";
+import { ConvexBetterAuthProvider } from "@convex-dev/better-auth/react";
+import { ConvexReactClient, useConvexConnectionState, useMutation, useQuery } from "convex/react";
+import { AlertCircle, ArrowLeft, Inbox, RefreshCw, X } from "lucide-react";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@kanvil/ui/alert";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
@@ -15,12 +11,26 @@ import { Spinner } from "@kanvil/ui/spinner";
 import { ThemeProvider } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
+import {
+  AccountDialog,
+  AuthDialog,
+  AuthHeaderControls,
+  type PortalViewer,
+} from "./components/auth-dialog.tsx";
 import { BoardDirectoryView } from "./components/board-directory.tsx";
 import { ChangelogView } from "./components/changelog-view.tsx";
 import { FeedbackDetailPage } from "./components/feedback-detail-page.tsx";
 import { FeedbackListView } from "./components/feedback-list.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
 import { RoadmapView } from "./components/roadmap-view.tsx";
+import {
+  clearPrivateCommunityAuthCache,
+  clearStoredCallbackAuthError,
+  createCommunityAuthClient,
+  mapCommunityAuthError,
+  readAndConsumeCallbackAuthError,
+  type CommunityAuthClient,
+} from "./lib/auth-client.ts";
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
 import {
@@ -163,17 +173,115 @@ function usePortalNavigation() {
   return { route, navigate, replaceRoute };
 }
 
+function AuthErrorBanner({ errorCode, onDismiss }: { errorCode: string; onDismiss: () => void }) {
+  return (
+    <div className="mb-6 animate-in fade-in-0">
+      <Alert variant="destructive">
+        <AlertCircle aria-hidden="true" />
+        <AlertDescription>{mapCommunityAuthError(errorCode)}</AlertDescription>
+        <AlertAction>
+          <IconButton label={t("shell.primitive.close")} onClick={onDismiss}>
+            <X />
+          </IconButton>
+        </AlertAction>
+      </Alert>
+    </div>
+  );
+}
+
 function PortalStatusView({
   hubBranding,
   onRetry,
+  authClient,
+  convexClient,
 }: {
   hubBranding: PortalBranding;
   onRetry: () => void;
+  authClient: CommunityAuthClient;
+  convexClient: ConvexReactClient;
 }) {
   const status = useQuery(api.portal.status, {});
+  const methods = useQuery(api.auth.methods, {});
+  const viewer = useQuery(api.auth.viewer, {}) as PortalViewer | undefined;
+  const updateDisplayName = useMutation(api.participants.updateDisplayName);
   const connection = useConvexConnectionState();
   const { route, navigate, replaceRoute } = usePortalNavigation();
   const [votedKeys, setVotedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(() =>
+    readAndConsumeCallbackAuthError(),
+  );
+
+  const dismissAuthError = () => {
+    setAuthError(null);
+    clearStoredCallbackAuthError();
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await authClient.signOut();
+    } catch {
+      setAuthError("sign_out_failed");
+    } finally {
+      convexClient.clearAuth();
+      clearPrivateCommunityAuthCache();
+      setVotedKeys(new Set());
+      setAccountOpen(false);
+      setSigningOut(false);
+    }
+  };
+
+  const authControls = (
+    <AuthHeaderControls
+      methods={methods}
+      viewer={viewer}
+      onOpenSignIn={() => setSignInOpen(true)}
+      onOpenAccount={() => setAccountOpen(true)}
+      onSignOut={() => void handleSignOut()}
+      signingOut={signingOut}
+    />
+  );
+
+  const authDialogs = (
+    <>
+      {methods && (methods.providers.length > 0 || methods.emailCode) && (
+        <AuthDialog
+          open={signInOpen}
+          onOpenChange={setSignInOpen}
+          methods={methods}
+          authClient={authClient}
+          initialError={authError}
+          onClearInitialError={dismissAuthError}
+          onSignedIn={() => {
+            dismissAuthError();
+            void authClient.updateSession();
+          }}
+        />
+      )}
+      {viewer?.authenticated && methods && (
+        <AccountDialog
+          open={accountOpen}
+          onOpenChange={setAccountOpen}
+          viewer={viewer}
+          methods={methods}
+          authClient={authClient}
+          initialError={authError}
+          onClearInitialError={dismissAuthError}
+          onUpdateDisplayName={async (displayName) => {
+            await updateDisplayName({ displayName });
+          }}
+        />
+      )}
+    </>
+  );
+
+  const inlineAuthBanner =
+    authError && !signInOpen && !accountOpen ? (
+      <AuthErrorBanner errorCode={authError} onDismiss={dismissAuthError} />
+    ) : null;
 
   if (
     !connection.isWebSocketConnected &&
@@ -188,8 +296,9 @@ function PortalStatusView({
 
   if (status === undefined) {
     return (
-      <PortalShell branding={hubBranding} onNavigate={navigate}>
+      <PortalShell branding={hubBranding} onNavigate={navigate} authControls={authControls}>
         <LoadingState />
+        {authDialogs}
       </PortalShell>
     );
   }
@@ -205,7 +314,8 @@ function PortalStatusView({
 
   if (route.kind === "directory") {
     return (
-      <PortalShell branding={hubBranding} onNavigate={navigate}>
+      <PortalShell branding={hubBranding} onNavigate={navigate} authControls={authControls}>
+        {inlineAuthBanner}
         <BoardDirectoryView
           boards={status.boards}
           items={status.items}
@@ -213,6 +323,7 @@ function PortalStatusView({
           onChangeQuery={(q) => replaceRoute({ kind: "directory", q })}
           onNavigate={navigate}
         />
+        {authDialogs}
       </PortalShell>
     );
   }
@@ -221,8 +332,10 @@ function PortalStatusView({
 
   if (!activeBoard) {
     return (
-      <PortalShell branding={hubBranding} onNavigate={navigate}>
+      <PortalShell branding={hubBranding} onNavigate={navigate} authControls={authControls}>
+        {inlineAuthBanner}
         <BoardNotFound onNavigate={navigate} />
+        {authDialogs}
       </PortalShell>
     );
   }
@@ -245,7 +358,9 @@ function PortalStatusView({
         boards={status.boards}
         activeView={null}
         onNavigate={navigate}
+        authControls={authControls}
       >
+        {inlineAuthBanner}
         <FeedbackDetailPage
           board={activeBoard}
           item={activeItem}
@@ -253,6 +368,7 @@ function PortalStatusView({
           onToggleVote={toggleVote}
           onNavigate={navigate}
         />
+        {authDialogs}
       </PortalShell>
     );
   }
@@ -264,7 +380,9 @@ function PortalStatusView({
       boards={status.boards}
       activeView={route.view}
       onNavigate={navigate}
+      authControls={authControls}
     >
+      {inlineAuthBanner}
       {route.view === "feedback" && (
         <FeedbackListView
           boardSlug={activeBoard.slug}
@@ -295,16 +413,19 @@ function PortalStatusView({
       {route.view === "changelog" && (
         <ChangelogView boardSlug={activeBoard.slug} items={boardItems} onNavigate={navigate} />
       )}
+      {authDialogs}
     </PortalShell>
   );
 }
 
 function ConnectedPortalSession({
   convexUrl,
+  convexSiteUrl,
   hubBranding,
   onRetry,
 }: {
   convexUrl: string;
+  convexSiteUrl: string;
   hubBranding: PortalBranding;
   onRetry: () => void;
 }) {
@@ -312,23 +433,31 @@ function ConnectedPortalSession({
     () => createManagedClient(() => new ConvexReactClient(convexUrl, { logger: false })),
     [convexUrl],
   );
+  const authClient = useMemo(() => createCommunityAuthClient(convexSiteUrl), [convexSiteUrl]);
 
   useEffect(() => managed.attach(), [managed]);
 
   return (
     <PortalErrorBoundary branding={hubBranding} onRetry={onRetry}>
-      <ConvexProvider client={managed.client}>
-        <PortalStatusView hubBranding={hubBranding} onRetry={onRetry} />
-      </ConvexProvider>
+      <ConvexBetterAuthProvider client={managed.client} authClient={authClient}>
+        <PortalStatusView
+          hubBranding={hubBranding}
+          onRetry={onRetry}
+          authClient={authClient}
+          convexClient={managed.client}
+        />
+      </ConvexBetterAuthProvider>
     </PortalErrorBoundary>
   );
 }
 
 function ConnectedPortal({
   convexUrl,
+  convexSiteUrl,
   hubBranding,
 }: {
   convexUrl: string;
+  convexSiteUrl: string;
   hubBranding: PortalBranding;
 }) {
   const [attempt, setAttempt] = useState(0);
@@ -337,6 +466,7 @@ function ConnectedPortal({
     <ConnectedPortalSession
       key={attempt}
       convexUrl={convexUrl}
+      convexSiteUrl={convexSiteUrl}
       hubBranding={hubBranding}
       onRetry={retry}
     />
@@ -353,8 +483,12 @@ export function App({ config = readPublicRuntimeConfig() }: { config?: PublicRun
   return (
     <ThemeProvider storagePrefix="kanvil-community">
       <TooltipProvider>
-        {config.convexUrl ? (
-          <ConnectedPortal convexUrl={config.convexUrl} hubBranding={hubBranding} />
+        {config.convexUrl && config.convexSiteUrl ? (
+          <ConnectedPortal
+            convexUrl={config.convexUrl}
+            convexSiteUrl={config.convexSiteUrl}
+            hubBranding={hubBranding}
+          />
         ) : (
           <PortalShell branding={hubBranding}>
             <UnavailableState reason="unconfigured" />

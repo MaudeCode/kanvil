@@ -236,6 +236,7 @@ export function PortalShell({
   boards,
   activeView,
   onNavigate,
+  authControls,
   children,
 }: {
   branding: PortalBranding;
@@ -244,6 +245,7 @@ export function PortalShell({
   boards?: readonly PortalBoard[] | undefined;
   activeView?: PortalView | null | undefined;
   onNavigate?: ((path: string) => void) | undefined;
+  authControls?: ReactNode;
   children: ReactNode;
 }) {
   useEffect(() => {
@@ -327,6 +329,7 @@ export function PortalShell({
             aria-label={t("community.shell.navigation")}
             className="flex shrink-0 items-center gap-1"
           >
+            {authControls}
             <AppearanceMenu />
             <LanguageMenu />
           </nav>
