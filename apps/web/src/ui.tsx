@@ -61,6 +61,8 @@ import {
 import { ticketSymbols } from "@kanvil/contracts/icons";
 import { brandMark } from "@kanvil/contracts/theme";
 import { formatNumber, formatRelativeTime, t } from "@kanvil/contracts/i18n";
+import { Brand } from "@kanvil/ui/brand";
+import { IconButton } from "@kanvil/ui/icon-button";
 import { accentColor } from "./lib/accent-colors.ts";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -74,7 +76,6 @@ import { Input as TextInput } from "@/components/ui/input";
 import { Textarea as TextareaInput } from "@/components/ui/textarea";
 import { Field, FieldLabel, FieldContent, FieldDescription } from "@/components/ui/field";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import {
   Select as SelectRoot,
   SelectContent,
@@ -101,7 +102,6 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -110,52 +110,12 @@ import { Empty, EmptyHeader, EmptyTitle, EmptyMedia } from "@/components/ui/empt
 
 export { Button } from "@/components/ui/button";
 export { SelectGroup, SelectItem, SelectLabel } from "@/components/ui/select";
-
-export function Brand() {
-  return (
-    <>
-      <svg
-        className="brand-mark h-5 w-7 shrink-0 text-primary"
-        viewBox={brandMark.viewBox}
-        aria-hidden="true"
-      >
-        <path d={brandMark.path} fill="currentColor" />
-      </svg>
-      <span className="brand-word text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
-        Kanvil
-      </span>
-    </>
-  );
-}
+export { Brand, IconButton };
 
 export const fieldClass =
   "relative mb-4 min-w-0 [&>[data-slot=field-label]]:text-xs [&>[data-slot=field-label]]:font-medium [&>[data-slot=field-label]]:text-muted-foreground";
 // One place decides how a failed write is surfaced to the user.
 export const reportError = (error: unknown) => toast.error(errorMessage(error));
-export function IconButton({
-  label,
-  shortcut,
-  children,
-  ...props
-}: ComponentProps<typeof Button> & { label: string; shortcut?: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label={label} {...props} />}>
-        {children}
-      </TooltipTrigger>
-      <TooltipContent>
-        {label}
-        {shortcut && (
-          <KbdGroup>
-            {shortcut.split(" ").map((key) => (
-              <Kbd key={key}>{key}</Kbd>
-            ))}
-          </KbdGroup>
-        )}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
 export function Input({
   label,
   labelHidden = false,

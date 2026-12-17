@@ -15,6 +15,7 @@
     "@iconify/react": "6.0.2",
     "@kanvil/client": "workspace:*",
     "@kanvil/contracts": "workspace:*",
+    "@kanvil/ui": "workspace:*",
     "@tanstack/react-query": "5.104.3",
     "@tanstack/react-query-persist-client": "5.104.3",
     "@tanstack/react-router": "1.170.44",

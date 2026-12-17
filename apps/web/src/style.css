@@ -2,165 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@kanvil/ui/tokens.css";
 @source "../../../packages/contracts/src/colors.ts";
-@custom-variant dark (&:is(.dark *));
-
-:root {
-  scroll-padding-top: 4.5rem;
-  --radius: 0.375rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.23 0.008 260);
-  --card: var(--background);
-  --card-foreground: var(--foreground);
-  --popover: var(--background);
-  --popover-foreground: var(--foreground);
-  --primary: oklch(0.51 0.19 265);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.96 0.003 260);
-  --secondary-foreground: oklch(0.32 0.01 260);
-  --muted: oklch(0.965 0.003 260);
-  --muted-foreground: oklch(0.5 0.014 260);
-  --accent: oklch(0.945 0.008 260);
-  --accent-foreground: var(--foreground);
-  --destructive: oklch(0.56 0.2 25);
-  --border: oklch(0.915 0.005 260);
-  --input: oklch(0.875 0.006 260);
-  --ring: var(--primary);
-  --sidebar: oklch(0.965 0.004 260);
-  --sidebar-foreground: oklch(0.43 0.012 260);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: oklch(0.915 0.006 260);
-  --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: var(--border);
-  --sidebar-ring: var(--ring);
-  --success: oklch(0.48 0.12 160);
-  --warning: oklch(0.58 0.13 75);
-}
-.dark {
-  --background: oklch(0.195 0.005 260);
-  --foreground: oklch(0.94 0.003 260);
-  --popover: oklch(0.235 0.006 260);
-  --primary: oklch(0.73 0.14 265);
-  --primary-foreground: oklch(0.18 0.025 265);
-  --secondary: oklch(0.28 0.008 260);
-  --secondary-foreground: var(--foreground);
-  --muted: oklch(0.255 0.006 260);
-  --muted-foreground: oklch(0.68 0.012 260);
-  --accent: oklch(0.29 0.008 260);
-  --destructive: oklch(0.72 0.16 25);
-  --border: oklch(1 0 0 / 9%);
-  --input: oklch(1 0 0 / 17%);
-  --sidebar: oklch(0.155 0.005 260);
-  --sidebar-foreground: oklch(0.74 0.008 260);
-  --sidebar-accent: oklch(0.265 0.008 260);
-  --success: oklch(0.75 0.12 160);
-  --warning: oklch(0.78 0.12 75);
-}
-@theme inline {
-  --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-heading: var(--font-sans);
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  /* Overlay elevation carries a trace of the accent so surfaces read as part of the brand. */
-  --shadow-float:
-    0 1px 2px rgb(0 0 0 / 0.06),
-    0 10px 28px -10px color-mix(in oklab, var(--primary) 30%, rgb(0 0 0 / 0.35));
-  --shadow-overlay:
-    0 2px 4px rgb(0 0 0 / 0.06),
-    0 28px 64px -20px color-mix(in oklab, var(--primary) 35%, rgb(0 0 0 / 0.5));
-  --animate-row-in: row-in 1.8s ease-out;
-  @keyframes row-in {
-    from {
-      background-color: color-mix(in oklab, var(--primary) 16%, transparent);
-    }
-    to {
-      background-color: transparent;
-    }
-  }
-}
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklab, var(--foreground) 18%, transparent) transparent;
-  }
-  ::selection {
-    background: color-mix(in oklab, var(--primary) 24%, transparent);
-  }
-  html {
-    @apply font-sans;
-    font-synthesis: none;
-  }
-  body {
-    @apply m-0 bg-background text-[13px] text-foreground antialiased;
-    font-variant-numeric: tabular-nums;
-  }
-  button:not(:disabled),
-  [role="button"]:not(:disabled) {
-    cursor: pointer;
-  }
-  h1 {
-    @apply text-xl font-semibold leading-tight tracking-tight;
-    overflow-wrap: anywhere;
-  }
-  h2 {
-    @apply mb-3 text-sm font-semibold tracking-tight;
-  }
-  h3 {
-    @apply mb-3 text-sm font-medium;
-  }
-  p {
-    @apply mb-4 leading-relaxed;
-  }
-  small {
-    @apply text-xs text-muted-foreground;
-  }
-  a {
-    text-decoration: none;
-  }
-  :focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
-  input,
-  textarea {
-    @apply max-md:text-base;
-  }
-  button,
-  a {
-    -webkit-tap-highlight-color: transparent;
-  }
-}
 @layer components {
   .ticket-tags-trigger {
     @apply text-left;
@@ -452,14 +295,6 @@
     top: 0;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-}
 /* Mermaid lays diagrams out from label sizes it measures here, which a running transition skews. */
 .diagram-render {
   position: fixed;
@@ -477,23 +312,6 @@
   .ticket-table tr.ticket-row [data-slot="popover-trigger"] {
     min-height: 2rem;
     min-width: 0;
-  }
-  [data-slot="button"],
-  [data-slot="popover-trigger"],
-  [data-slot="dropdown-menu-trigger"],
-  [data-slot="collapsible-trigger"],
-  [data-slot="sidebar-trigger"],
-  [data-slot="tooltip-trigger"],
-  [data-slot="select-trigger"],
-  [data-slot="input"],
-  [data-sidebar="menu-button"] {
-    min-height: 2.75rem;
-    min-width: 2.75rem;
-  }
-  [data-slot="dropdown-menu-item"],
-  [data-slot="dropdown-menu-radio-item"],
-  [data-slot="select-item"] {
-    min-height: 2.75rem;
   }
 }
 

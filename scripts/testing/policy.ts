@@ -270,6 +270,11 @@ export const families: readonly Family[] = [
     "The built web app's served HTML, assets, manifest, and cache headers.",
   ),
   spec(
+    "community.spec.ts",
+    2,
+    "The standalone Community static build, its loading, ready, outage, and recovery states against an isolated Convex sync fixture, keyboard navigation, localization, and responsive viewports.",
+  ),
+  spec(
     "compact-list.spec.ts",
     1,
     "Narrow ticket-list layout, compact metadata, and label previews across widths and themes.",

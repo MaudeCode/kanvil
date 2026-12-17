@@ -6,4 +6,14 @@ import detail from "./detail.ts";
 import settings from "./settings.ts";
 import admin from "./admin.ts";
 import native from "./native.ts";
-export default { common, shell, ticket, detail, settings, admin, native } satisfies Catalog;
+import community from "./community.ts";
+export default {
+  common,
+  shell,
+  ticket,
+  detail,
+  settings,
+  admin,
+  native,
+  community,
+} satisfies Catalog;

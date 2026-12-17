@@ -6,9 +6,11 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version ./
 COPY patches ./patches
 COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
+COPY apps/community/package.json apps/community/package.json
 COPY apps/mobile/package.json apps/mobile/package.json
 COPY packages/client/package.json packages/client/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/ui/package.json packages/ui/package.json
 RUN pnpm install --frozen-lockfile
 COPY . .
 ARG KANVIL_VERSION
