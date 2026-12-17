@@ -554,6 +554,7 @@ describe("community discussion comments", () => {
     await owner.client.mutation(api.access.setParticipantSuspension, {
       participantHandle: member.handle,
       suspended: false,
+      reason: "Review completed",
     });
     await owner.client.mutation(api.access.updateInstallationSettings, {
       accountWriteLimitMax: 2,

@@ -129,17 +129,28 @@ describe("community multi-board routing and filters", () => {
     expect(parseCommentHash("#comment-../evil")).toBeNull();
     expect(parseCommentHash(`#comment-${"a".repeat(200)}`)).toBeNull();
 
-    expect(parsePortalLocation("/manage", "?board=xenon&action=board_grant.grant&q=alex")).toEqual({
+    expect(
+      parsePortalLocation(
+        "/manage",
+        "?board=xenon&action=board_grant.grant&type=suspected_spam&disposition=open&q=alex",
+      ),
+    ).toEqual({
       kind: "manage",
       q: "alex",
       board: "xenon",
       action: "board_grant.grant",
+      type: "suspected_spam",
+      disposition: "open",
     });
-    expect(parsePortalLocation("/manage", "?action=bogus&q=   ")).toEqual({
+    expect(
+      parsePortalLocation("/manage", "?action=bogus&type=invalid&disposition=nope&q=   "),
+    ).toEqual({
       kind: "manage",
       q: "",
       board: null,
       action: null,
+      type: null,
+      disposition: null,
     });
     expect(
       serializePortalLocation({
@@ -147,14 +158,18 @@ describe("community multi-board routing and filters", () => {
         q: " owner ",
         board: "alpha",
         action: "owner.bootstrap",
+        type: "comment",
+        disposition: "actioned",
       }),
-    ).toBe("/manage?q=owner&board=alpha&action=owner.bootstrap");
+    ).toBe("/manage?q=owner&board=alpha&action=owner.bootstrap&type=comment&disposition=actioned");
     expect(
       serializePortalLocation({
         kind: "manage",
         q: "",
         board: null,
         action: null,
+        type: null,
+        disposition: null,
       }),
     ).toBe("/manage");
   });

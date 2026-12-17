@@ -21,6 +21,11 @@ import {
   type ResolvedActor,
 } from "./authz";
 import {
+  deleteModerationRecordsForFeedbackItem,
+  enforceContentBurstLimit,
+  flagSuspectedSpamIfNeeded,
+} from "./moderation";
+import {
   boardValidator,
   boardVotingModeValidator,
   exampleBoards,
@@ -55,7 +60,9 @@ import {
   getFeedbackItemVisibility,
   getRawItemDownvotes,
   getRawItemUpvotes,
+  isActorSuspendedOnBoard,
   isBoardPublished,
+  isDiscussionLocked,
   isFeedbackItemPublished,
   matchesSearchTokens,
   mergeDescendingByCreatedAt,
@@ -107,6 +114,7 @@ function toPublicFeedbackItem(
     status: item.status,
     category: item.category,
     visibility: getFeedbackItemVisibility(item),
+    ...(isDiscussionLocked(item) ? { discussionLocked: true } : {}),
     version: item.version ?? 1,
     votes: counts.netScore,
     upvotes: counts.upvotes,
@@ -159,6 +167,7 @@ async function resolveViewerVotesForItems(
   const lookups = items.map(async (item) => {
     const board = boardBySlug.get(item.projectSlug);
     if (!board || getBoardVotingMode(board) === "disabled") return;
+    if (isActorSuspendedOnBoard(actor, convexId(board))) return;
     const itemId = convexId(item);
     const vote = await ctx.db
       .query("feedbackVotes")
@@ -970,6 +979,12 @@ export const submitFeedback = mutation({
     }
 
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+    const { recentBurstCount } = await enforceContentBurstLimit(ctx, {
+      actor,
+      board,
+      targetKind: "submission",
+      nowMs: now,
+    });
 
     const participant = await ensureParticipantRecord(ctx, actor, now);
     const isManager = canManageBoard(actor, boardId);
@@ -1108,6 +1123,15 @@ export const submitFeedback = mutation({
     if (!created) {
       throw communityError("not_found", "Feedback item could not be loaded after creation.");
     }
+    await flagSuspectedSpamIfNeeded(ctx, {
+      actor,
+      participant,
+      board,
+      targetKind: "submission",
+      feedbackItem: created,
+      recentBurstCount,
+      nowMs: now,
+    });
     return toPublicFeedbackItem(
       created,
       board,
@@ -1162,6 +1186,7 @@ export const deleteFeedbackItem = mutation({
       await ctx.db.delete(convexId(receipt));
     }
     await deleteAttachmentsForFeedbackItem(ctx, itemId);
+    await deleteModerationRecordsForFeedbackItem(ctx, itemId);
     await ctx.db.delete(itemId);
 
     // Clean up associated vote records in bounded batches so deleted requests leave no dangling rows or jobs.

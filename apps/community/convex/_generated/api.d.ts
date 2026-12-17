@@ -26,6 +26,7 @@ import type * as exampleContent from "../exampleContent.js";
 import type * as http from "../http.js";
 import type * as imageSanitizer from "../imageSanitizer.js";
 import type * as mail from "../mail.js";
+import type * as moderation from "../moderation.js";
 import type * as participants from "../participants.js";
 import type * as participantsHelpers from "../participantsHelpers.js";
 import type * as policy from "../policy.js";
@@ -54,6 +55,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   imageSanitizer: typeof imageSanitizer;
   mail: typeof mail;
+  moderation: typeof moderation;
   participants: typeof participants;
   participantsHelpers: typeof participantsHelpers;
   policy: typeof policy;

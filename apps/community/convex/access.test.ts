@@ -289,6 +289,7 @@ describe("community authorization and participation limits", () => {
           winner.client.mutation(api.access.setParticipantSuspension, {
             participantHandle: winner.handle,
             suspended: true,
+            reason: "Testing last owner guard",
           }),
         )
       ).code,
