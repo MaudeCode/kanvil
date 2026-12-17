@@ -75,6 +75,16 @@ export function SubmitRequestDialog({
   const [dismissedSuggestions, setDismissedSuggestions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wasOpen, setWasOpen] = useState(open);
+
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setKind(defaultKind ?? "feature");
+      setCategory(resolveDefaultCategory(categories, defaultCategory));
+      setError(null);
+    }
+  }
 
   const selectedCategory = categories.includes(category)
     ? category

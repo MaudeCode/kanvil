@@ -6,6 +6,7 @@ import {
   type PortalBoard,
 } from "../../convex/exampleContent.ts";
 import {
+  COMMUNITY_INPUT_LIMITS,
   communityAuditActions,
   matchesSearchTokens,
   tokenizeSearchText,
@@ -78,9 +79,36 @@ export function itemPath(boardSlug: string, itemSlug: string): string {
   return `/${encodeURIComponent(boardSlug)}/p/${encodeURIComponent(itemSlug)}`;
 }
 
+export function sanitizeBoardSearchInput(raw: string): string {
+  let clean = "";
+  for (let i = 0; i < raw.length && clean.length < COMMUNITY_INPUT_LIMITS.searchQueryMax; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += raw[i] ?? "";
+    }
+  }
+  return clean;
+}
+
+export function sanitizeBoardCategoryParam(raw: string): string | null {
+  let clean = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += raw[i] ?? "";
+    }
+  }
+  const normalized = clean
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, COMMUNITY_INPUT_LIMITS.feedbackCategoryMax)
+    .trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
 export function parsePortalLocation(pathname: string, search: string): PortalRouteState {
   const params = new URLSearchParams(search);
-  const q = params.get("q")?.trim() ?? "";
+  const q = sanitizeBoardSearchInput(params.get("q") ?? "").trim();
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment);
 
   if (segments.length === 0) {
@@ -108,7 +136,7 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
   const rawSort = params.get("sort");
   const rawStatus = params.get("status");
   const rawKind = params.get("kind");
-  const rawCategory = params.get("category")?.trim() ?? "";
+  const category = sanitizeBoardCategoryParam(params.get("category") ?? "");
 
   return {
     kind: "board",
@@ -118,7 +146,7 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
     q,
     status: isFeedbackStatus(rawStatus) ? rawStatus : null,
     itemKind: isFeedbackKind(rawKind) ? rawKind : null,
-    category: rawCategory.length > 0 ? rawCategory : null,
+    category,
   };
 }
 

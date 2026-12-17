@@ -73,6 +73,22 @@ describe("community multi-board routing and filters", () => {
       category: null,
     });
 
+    // Oversized or control-char search/category URL params are clamped cleanly before reaching live queries.
+    const oversizedRoute = parsePortalLocation(
+      "/xenon",
+      `?q=${"a".repeat(220)}&category=${"b".repeat(80)}`,
+    );
+    expect(oversizedRoute).toEqual({
+      kind: "board",
+      boardSlug: "xenon",
+      view: "feedback",
+      sort: "recent",
+      q: "a".repeat(140),
+      status: null,
+      itemKind: null,
+      category: "b".repeat(40),
+    });
+
     expect(serializePortalLocation({ kind: "directory", q: "" })).toBe("/");
     expect(serializePortalLocation({ kind: "directory", q: "  talaria " })).toBe("/?q=talaria");
     expect(

@@ -54,6 +54,8 @@ import {
   itemPath,
   managePath,
   parsePortalLocation,
+  sanitizeBoardCategoryParam,
+  sanitizeBoardSearchInput,
   serializePortalLocation,
   type PortalRouteState,
 } from "./lib/filters.ts";
@@ -381,9 +383,11 @@ function BoardRouteView({
   authDialogs: ReactNode;
 }) {
   const pageLimit =
-    route.view === "feedback"
+    route.view === "feedback" && route.sort === "recent"
       ? COMMUNITY_QUERY_LIMITS.defaultBoardItemsLimit
       : COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit;
+  const safeQuery = sanitizeBoardSearchInput(route.q).trim();
+  const safeCategory = route.category ? sanitizeBoardCategoryParam(route.category) : null;
   const queryArgs =
     route.view === "changelog"
       ? {
@@ -393,10 +397,10 @@ function BoardRouteView({
         }
       : {
           slug: route.boardSlug,
-          ...(route.q ? { q: route.q } : {}),
+          ...(safeQuery ? { q: safeQuery } : {}),
           ...(route.status ? { status: route.status } : {}),
           ...(route.itemKind ? { kind: route.itemKind } : {}),
-          ...(route.category ? { category: route.category } : {}),
+          ...(safeCategory ? { category: safeCategory } : {}),
           limit: pageLimit,
         };
   const filterKey = JSON.stringify(queryArgs);

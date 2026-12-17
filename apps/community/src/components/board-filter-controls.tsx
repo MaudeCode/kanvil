@@ -5,10 +5,12 @@ import { Button } from "@kanvil/ui/button";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
+import { COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
 import {
   feedbackKinds,
   feedbackStatuses,
   normalizeCategoryKey,
+  sanitizeBoardSearchInput,
   type BoardFilterState,
 } from "../lib/filters.ts";
 import { kindStyles, statusStyles } from "./status-badge.tsx";
@@ -51,8 +53,11 @@ export function BoardFilterPopover({
           type="search"
           aria-label={t("community.feedback.searchPlaceholder")}
           placeholder={t("community.feedback.searchPlaceholder")}
+          maxLength={COMMUNITY_INPUT_LIMITS.searchQueryMax}
           value={filter.q}
-          onChange={(event) => onChange({ ...filter, q: event.target.value })}
+          onChange={(event) =>
+            onChange({ ...filter, q: sanitizeBoardSearchInput(event.target.value) })
+          }
         />
         <div className="flex flex-col gap-1.5">
           <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
