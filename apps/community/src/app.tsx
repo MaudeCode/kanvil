@@ -85,6 +85,7 @@ import {
   type PortalRouteState,
 } from "./lib/filters.ts";
 import { isPlainLeftClick } from "./lib/navigation.ts";
+import { useCommunityAttachmentUploader } from "./lib/use-attachment-uploader.ts";
 
 function LoadingState() {
   return (
@@ -293,6 +294,18 @@ function compareCursorBoundaries(
   return aId < bId ? -1 : 1;
 }
 
+const subscribedAttachmentSchema = z.object({
+  id: z.string(),
+  filename: z.string(),
+  altText: z.string(),
+  contentType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  width: z.number(),
+  height: z.number(),
+  sizeBytes: z.number(),
+  url: z.string(),
+  createdAt: z.number(),
+});
+
 const subscribedCommentSchema = z.object({
   id: z.string(),
   boardId: z.string(),
@@ -307,6 +320,7 @@ const subscribedCommentSchema = z.object({
   createdAt: z.number(),
   updatedAt: z.number(),
   editedAt: z.number().optional(),
+  attachments: z.array(subscribedAttachmentSchema).optional(),
   canEdit: z.boolean(),
   canWithdraw: z.boolean(),
 });
@@ -344,6 +358,7 @@ function toSubscribedComment(raw: z.infer<typeof subscribedCommentSchema>): Publ
     ...(raw.body !== undefined ? { body: raw.body } : {}),
     ...(raw.withdrawnAt !== undefined ? { withdrawnAt: raw.withdrawnAt } : {}),
     ...(raw.editedAt !== undefined ? { editedAt: raw.editedAt } : {}),
+    ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
   };
 }
 
@@ -383,6 +398,7 @@ function ItemRouteView({
   itemSlug,
   hash,
   configured,
+  convexSiteUrl,
   boards,
   fallbackBoard,
   fallbackItem,
@@ -401,6 +417,7 @@ function ItemRouteView({
   itemSlug: string;
   hash: string;
   configured: boolean;
+  convexSiteUrl: string;
   boards: readonly PortalBoard[];
   fallbackBoard: PortalBoard | null;
   fallbackItem: FeedbackItem | null;
@@ -426,6 +443,7 @@ function ItemRouteView({
   const createComment = useMutation(api.comments.create);
   const editComment = useMutation(api.comments.edit);
   const withdrawComment = useMutation(api.comments.withdraw);
+  const attachmentUploader = useCommunityAttachmentUploader();
 
   const highlightedCommentId = parseCommentHash(hash);
   const [anchorQueryId, setAnchorQueryId] = useState<string | undefined>(
@@ -793,7 +811,7 @@ function ItemRouteView({
           loadingNewer,
           onLoadNewer: handleLoadNewer,
           onJumpToLatest: jumpToLatest,
-          onCreateComment: async ({ body, requestId }) => {
+          onCreateComment: async ({ body, requestId, attachments }) => {
             if (!commentsPage) {
               throw new Error("Discussion is still loading.");
             }
@@ -802,6 +820,14 @@ function ItemRouteView({
               feedbackItemId: commentsPage.feedbackItemId,
               body,
               requestId,
+              ...(attachments && attachments.length > 0
+                ? {
+                    attachments: attachments.map((entry) => ({
+                      stagedUploadId: entry.stagedUploadId,
+                      ...(entry.altText !== undefined ? { altText: entry.altText } : {}),
+                    })),
+                  }
+                : {}),
             });
             if (hasNewer || activeAnchorId) {
               setAnchorQueryId(undefined);
@@ -844,6 +870,8 @@ function ItemRouteView({
         onOpenSignIn={onOpenSignIn}
         highlightedCommentId={highlightedCommentId}
         discussion={discussion}
+        convexSiteUrl={convexSiteUrl}
+        attachmentUploader={attachmentUploader}
       />
       {authDialogs}
     </PortalShell>
@@ -1338,11 +1366,13 @@ function PortalStatusView({
   onRetry,
   authClient,
   convexClient,
+  convexSiteUrl,
 }: {
   hubBranding: PortalBranding;
   onRetry: () => void;
   authClient: CommunityAuthClient;
   convexClient: ConvexReactClient;
+  convexSiteUrl: string;
 }) {
   const status = useQuery(api.portal.status, {});
   const methods = useQuery(api.auth.methods, {});
@@ -1531,6 +1561,7 @@ function PortalStatusView({
         itemSlug={route.itemSlug}
         hash={hash}
         configured={status.configured}
+        convexSiteUrl={convexSiteUrl}
         boards={status.boards}
         fallbackBoard={fallbackBoard}
         fallbackItem={fallbackItem}
@@ -1606,6 +1637,7 @@ function ConnectedPortalSession({
           onRetry={onRetry}
           authClient={authClient}
           convexClient={managed.client}
+          convexSiteUrl={convexSiteUrl}
         />
       </ConvexBetterAuthProvider>
     </PortalErrorBoundary>

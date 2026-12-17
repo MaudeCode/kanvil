@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { AlertCircle, ArrowUpRight, X } from "lucide-react";
 import { t } from "@kanvil/contracts/i18n";
@@ -12,13 +12,21 @@ import { Textarea } from "@kanvil/ui/textarea";
 import { api } from "../../convex/_generated/api";
 import type { FeedbackItem, FeedbackKind } from "../../convex/exampleContent.ts";
 import {
+  COMMUNITY_ATTACHMENT_LIMITS,
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_QUERY_LIMITS,
   effectiveBoardCategories,
 } from "../../convex/policy.ts";
+import {
+  extractReadyAttachmentBindings,
+  revokeAttachmentPreviewUrls,
+  type StagedAttachmentDraft,
+} from "../lib/attachments.ts";
 import { formatCommunityError } from "../lib/auth-client.ts";
 import { feedbackKinds, itemPath, normalizeCategoryKey } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { useCommunityAttachmentUploader } from "../lib/use-attachment-uploader.ts";
+import { ScreenshotUploader } from "./screenshot-uploader.tsx";
 import { KindBadge, kindStyles, StatusPill } from "./status-badge.tsx";
 
 function createSubmissionRequestId(): string {
@@ -63,10 +71,21 @@ export function SubmitRequestDialog({
 }) {
   const categories = effectiveBoardCategories(boardCategories);
   const submitFeedback = useMutation(api.portal.submitFeedback);
+  const attachmentUploader = useCommunityAttachmentUploader();
 
   const [title, setTitle] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [summary, setSummary] = useState("");
+  const [attachments, setAttachments] = useState<readonly StagedAttachmentDraft[]>([]);
+  const attachmentsRef = useRef<readonly StagedAttachmentDraft[]>(attachments);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+  useEffect(() => {
+    return () => {
+      revokeAttachmentPreviewUrls(attachmentsRef.current);
+    };
+  }, []);
   const [kind, setKind] = useState<FeedbackKind>(defaultKind ?? "feature");
   const [category, setCategory] = useState<string>(() =>
     resolveDefaultCategory(categories, defaultCategory),
@@ -122,9 +141,11 @@ export function SubmitRequestDialog({
   );
 
   function resetDraft() {
+    revokeAttachmentPreviewUrls(attachments);
     setTitle("");
     setDebouncedQuery("");
     setSummary("");
+    setAttachments([]);
     setKind(defaultKind ?? "feature");
     setCategory(resolveDefaultCategory(categories, defaultCategory));
     setRequestId(createSubmissionRequestId());
@@ -137,12 +158,26 @@ export function SubmitRequestDialog({
     setError(null);
   }
 
+  const uploadsInProgress = attachments.some(
+    (entry) => entry.status === "uploading" || entry.status === "processing",
+  );
+  const hasUploadErrors = attachments.some((entry) => entry.status === "error");
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
+    if (uploadsInProgress) {
+      setError(t("community.attachments.waitForUploads"));
+      return;
+    }
+    if (hasUploadErrors) {
+      setError(t("community.attachments.resolveErrors"));
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
+      const readyAttachments = extractReadyAttachmentBindings(attachments);
       const created = await submitFeedback({
         boardId,
         title,
@@ -150,6 +185,7 @@ export function SubmitRequestDialog({
         kind,
         category: selectedCategory,
         requestId,
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       });
       resetDraft();
       onOpenChange(false);
@@ -352,11 +388,22 @@ export function SubmitRequestDialog({
             />
           </div>
 
+          <ScreenshotUploader
+            boardId={boardId}
+            targetKind="submission"
+            items={attachments}
+            setItems={setAttachments}
+            uploader={attachmentUploader}
+            disabled={submitting}
+            maxCount={COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerSubmission}
+            onMutated={handleFieldChange}
+          />
+
           <DialogFooter className="py-3">
             <Button
               type="submit"
               variant="default"
-              disabled={submitting}
+              disabled={submitting || uploadsInProgress || hasUploadErrors}
               className="w-full sm:w-auto"
             >
               {submitting && <Spinner />}

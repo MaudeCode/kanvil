@@ -2,6 +2,7 @@ import { convexClient, crossDomainClient } from "@convex-dev/better-auth/client/
 import { emailOTPClient } from "better-auth/client/plugins";
 import { createAuthClient } from "better-auth/react";
 import { t } from "@kanvil/contracts/i18n";
+import { COMMUNITY_ATTACHMENT_LIMITS } from "../../convex/policy.ts";
 
 export const COMMUNITY_AUTH_BASE_PATH = "/api/community-auth";
 export const COMMUNITY_AUTH_STORAGE_PREFIX = "kanvil-community-auth";
@@ -168,7 +169,32 @@ export function mapCommunityAuthError(
     }
     return t("community.manage.error.invalidInput");
   }
+  if (normalized === "file_too_large") {
+    return t("community.attachments.error.tooLarge", {
+      maxMb: Math.round(COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes / (1024 * 1024)),
+    });
+  }
+  if (normalized === "unsupported_image_format") {
+    return t("community.attachments.error.unsupportedFormat");
+  }
+  if (normalized === "invalid_image") {
+    return t("community.attachments.error.invalidImage");
+  }
+  if (normalized === "active_content_rejected") {
+    return t("community.attachments.error.activeContent");
+  }
+  if (normalized === "attachment_limit_reached") {
+    return t("community.attachments.error.limitReached", {
+      max: COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerSubmission,
+    });
+  }
+  if (normalized === "attachment_quota_exceeded") {
+    return t("community.attachments.error.quotaExceeded");
+  }
   if (normalized === "conflict") {
+    if (field === "attachments") {
+      return t("community.attachments.error.expired");
+    }
     if (field === "requestId") {
       return context === "comment"
         ? t("community.discussion.error.duplicateRequest")

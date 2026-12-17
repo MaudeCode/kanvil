@@ -35,11 +35,19 @@ import type {
   PortalBoard,
   ViewerVote,
 } from "../../convex/exampleContent.ts";
-import { COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
+import { COMMUNITY_ATTACHMENT_LIMITS, COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
+import {
+  extractReadyAttachmentBindings,
+  revokeAttachmentPreviewUrls,
+  type AttachmentUploadController,
+  type StagedAttachmentDraft,
+} from "../lib/attachments.ts";
 import { extractCommunityError, formatCommunityError } from "../lib/auth-client.ts";
 import { boardPath, commentAnchorId, commentPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import type { PortalViewer } from "./auth-dialog.tsx";
+import { ScreenshotGallery } from "./screenshot-gallery.tsx";
+import { ScreenshotUploader } from "./screenshot-uploader.tsx";
 import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
 
 export interface DiscussionController {
@@ -55,7 +63,11 @@ export interface DiscussionController {
   readonly loadingNewer: boolean;
   readonly onLoadNewer: () => Promise<void>;
   readonly onJumpToLatest: () => void;
-  readonly onCreateComment: (input: { body: string; requestId: string }) => Promise<PublicComment>;
+  readonly onCreateComment: (input: {
+    body: string;
+    requestId: string;
+    attachments?: readonly { readonly stagedUploadId: string; readonly altText?: string }[];
+  }) => Promise<PublicComment>;
   readonly onEditComment: (input: {
     commentId: string;
     body: string;
@@ -87,6 +99,9 @@ function toStaticPublicComment(comment: FeedbackComment, item: FeedbackItem): Pu
     version: 1,
     createdAt: comment.createdAt,
     updatedAt: comment.createdAt,
+    ...(comment.attachments && comment.attachments.length > 0
+      ? { attachments: [...comment.attachments] }
+      : {}),
     canEdit: false,
     canWithdraw: false,
   };
@@ -96,6 +111,7 @@ function CommentRow({
   boardSlug,
   itemSlug,
   comment,
+  convexSiteUrl,
   highlighted,
   onSelectPermalink,
   onEdit,
@@ -104,6 +120,7 @@ function CommentRow({
   boardSlug: string;
   itemSlug: string;
   comment: PublicComment;
+  convexSiteUrl?: string | null | undefined;
   highlighted: boolean;
   onSelectPermalink: (href: string) => void;
   onEdit?:
@@ -359,9 +376,16 @@ function CommentRow({
             </div>
           </form>
         ) : (
-          <PublicMarkdown className="mt-2.5 pl-0 text-[14px] leading-relaxed text-foreground/90 sm:pl-6">
-            {comment.body ?? ""}
-          </PublicMarkdown>
+          <>
+            <PublicMarkdown className="mt-2.5 pl-0 text-[14px] leading-relaxed text-foreground/90 sm:pl-6">
+              {comment.body ?? ""}
+            </PublicMarkdown>
+            <ScreenshotGallery
+              attachments={comment.attachments}
+              convexSiteUrl={convexSiteUrl}
+              className="mt-3 pl-0 sm:pl-6"
+            />
+          </>
         )}
       </div>
     </li>
@@ -382,6 +406,8 @@ export function FeedbackDetailPage({
   onOpenSignIn,
   highlightedCommentId = null,
   discussion,
+  convexSiteUrl,
+  attachmentUploader,
 }: {
   board: PortalBoard;
   item: FeedbackItem | null;
@@ -396,9 +422,21 @@ export function FeedbackDetailPage({
   onOpenSignIn?: () => void;
   highlightedCommentId?: string | null;
   discussion?: DiscussionController | undefined;
+  convexSiteUrl?: string | null | undefined;
+  attachmentUploader?: AttachmentUploadController | undefined;
 }) {
   const feedbackUrl = boardPath(board.slug);
   const [replyDraft, setReplyDraft] = useState("");
+  const [replyAttachments, setReplyAttachments] = useState<readonly StagedAttachmentDraft[]>([]);
+  const replyAttachmentsRef = useRef<readonly StagedAttachmentDraft[]>(replyAttachments);
+  useEffect(() => {
+    replyAttachmentsRef.current = replyAttachments;
+  }, [replyAttachments]);
+  useEffect(() => {
+    return () => {
+      revokeAttachmentPreviewUrls(replyAttachmentsRef.current);
+    };
+  }, []);
   const [replyRequestId, setReplyRequestId] = useState<string>(() => createCommentRequestId());
   const [replying, setReplying] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
@@ -467,16 +505,33 @@ export function FeedbackDetailPage({
   const kindUrl = `${feedbackUrl}?kind=${encodeURIComponent(item.kind)}`;
   const commentCount = discussion ? discussion.commentCount : item.comments.length;
 
+  const replyUploadsInProgress = replyAttachments.some(
+    (entry) => entry.status === "uploading" || entry.status === "processing",
+  );
+  const replyHasUploadErrors = replyAttachments.some((entry) => entry.status === "error");
+
   const submitReply = async () => {
     if (!discussion || replying || replyDraft.trim().length === 0) return;
+    if (replyUploadsInProgress) {
+      setReplyError(t("community.attachments.waitForUploads"));
+      return;
+    }
+    if (replyHasUploadErrors) {
+      setReplyError(t("community.attachments.resolveErrors"));
+      return;
+    }
     setReplying(true);
     setReplyError(null);
     try {
+      const readyAttachments = extractReadyAttachmentBindings(replyAttachments);
       await discussion.onCreateComment({
         body: replyDraft,
         requestId: replyRequestId,
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       });
+      revokeAttachmentPreviewUrls(replyAttachments);
       setReplyDraft("");
+      setReplyAttachments([]);
       setReplyRequestId(createCommentRequestId());
     } catch (err) {
       // Preserve both the user's draft and requestId so retrying after transient failures deduplicates safely.
@@ -611,6 +666,12 @@ export function FeedbackDetailPage({
             {item.summary}
           </PublicMarkdown>
 
+          <ScreenshotGallery
+            attachments={item.attachments}
+            convexSiteUrl={convexSiteUrl}
+            className={`mt-4 ${showVoteControls ? "sm:pl-16" : ""}`}
+          />
+
           <Separator className="my-8" />
 
           <section
@@ -666,6 +727,7 @@ export function FeedbackDetailPage({
                     boardSlug={board.slug}
                     itemSlug={item.slug}
                     comment={comment}
+                    convexSiteUrl={convexSiteUrl}
                     highlighted={highlightedCommentId === comment.id}
                     onSelectPermalink={onNavigate}
                     onEdit={discussion?.onEditComment}
@@ -757,20 +819,40 @@ export function FeedbackDetailPage({
                       onKeyDown={handleReplyKeyDown}
                       disabled={replying}
                     />
-                    <div className="flex justify-end">
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="default"
-                        disabled={replying || replyDraft.trim().length === 0}
-                      >
-                        {replying && <Spinner />}
-                        <span>
-                          {replying
-                            ? t("community.discussion.replying")
-                            : t("community.discussion.replySubmit")}
-                        </span>
-                      </Button>
+                    <div className="flex flex-col gap-2">
+                      <ScreenshotUploader
+                        boardId={item.boardId ?? board.slug}
+                        targetKind="comment"
+                        items={replyAttachments}
+                        setItems={setReplyAttachments}
+                        uploader={attachmentUploader}
+                        disabled={replying}
+                        maxCount={COMMUNITY_ATTACHMENT_LIMITS.maxAttachmentsPerComment}
+                        onMutated={() => {
+                          setReplyRequestId(createCommentRequestId());
+                          setReplyError(null);
+                        }}
+                      />
+                      <div className="flex justify-end">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="default"
+                          disabled={
+                            replying ||
+                            replyDraft.trim().length === 0 ||
+                            replyUploadsInProgress ||
+                            replyHasUploadErrors
+                          }
+                        >
+                          {replying && <Spinner />}
+                          <span>
+                            {replying
+                              ? t("community.discussion.replying")
+                              : t("community.discussion.replySubmit")}
+                          </span>
+                        </Button>
+                      </div>
                     </div>
                   </form>
                 ) : null}

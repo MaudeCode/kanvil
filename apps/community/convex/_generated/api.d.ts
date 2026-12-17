@@ -14,6 +14,8 @@ import type {
   FunctionReference,
 } from "convex/server";
 import type * as access from "../access.js";
+import type * as attachmentActions from "../attachmentActions.js";
+import type * as attachments from "../attachments.js";
 import type * as auth from "../auth.js";
 import type * as authComponent from "../authComponent.js";
 import type * as authEnv from "../authEnv.js";
@@ -22,6 +24,7 @@ import type * as comments from "../comments.js";
 import type * as crons from "../crons.js";
 import type * as exampleContent from "../exampleContent.js";
 import type * as http from "../http.js";
+import type * as imageSanitizer from "../imageSanitizer.js";
 import type * as mail from "../mail.js";
 import type * as participants from "../participants.js";
 import type * as participantsHelpers from "../participantsHelpers.js";
@@ -39,6 +42,8 @@ import type * as redaction from "../redaction.js";
  */
 declare const fullApi: ApiFromModules<{
   access: typeof access;
+  attachmentActions: typeof attachmentActions;
+  attachments: typeof attachments;
   auth: typeof auth;
   authComponent: typeof authComponent;
   authEnv: typeof authEnv;
@@ -47,6 +52,7 @@ declare const fullApi: ApiFromModules<{
   crons: typeof crons;
   exampleContent: typeof exampleContent;
   http: typeof http;
+  imageSanitizer: typeof imageSanitizer;
   mail: typeof mail;
   participants: typeof participants;
   participantsHelpers: typeof participantsHelpers;

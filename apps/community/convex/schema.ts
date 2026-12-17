@@ -1,6 +1,8 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import {
+  attachmentContentTypeValidator,
+  attachmentParentKindValidator,
   boardVotingModeValidator,
   feedbackCommentValidator,
   feedbackKindValidator,
@@ -141,6 +143,77 @@ export default defineSchema({
   })
     .index("by_scope_and_request_id", ["feedbackItemId", "authorAuthUserId", "requestId"])
     .index("by_expires_at", ["expiresAt"]),
+  // Private, owner-bound staged screenshot uploads awaiting single-use binding to a submission or reply.
+  stagedUploads: defineTable({
+    boardId: v.id("boards"),
+    ownerAuthUserId: v.string(),
+    targetKind: attachmentParentKindValidator,
+    status: v.union(
+      v.literal("pending_upload"),
+      v.literal("ready"),
+      v.literal("consumed"),
+      v.literal("expired"),
+      v.literal("discarded"),
+    ),
+    rawStorageId: v.optional(v.id("_storage")),
+    sanitizedStorageId: v.optional(v.id("_storage")),
+    contentType: v.optional(attachmentContentTypeValidator),
+    width: v.optional(v.number()),
+    height: v.optional(v.number()),
+    sizeBytes: v.optional(v.number()),
+    sha256: v.optional(v.string()),
+    filename: v.string(),
+    altText: v.string(),
+    consumedByParentKind: v.optional(attachmentParentKindValidator),
+    consumedByParentId: v.optional(v.string()),
+    consumedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_owner_and_status", ["ownerAuthUserId", "status"])
+    .index("by_owner_and_created_at", ["ownerAuthUserId", "createdAt"])
+    .index("by_status_and_expires_at", ["status", "expiresAt"])
+    .index("by_sanitized_storage_id", ["sanitizedStorageId"])
+    .index("by_raw_storage_id", ["rawStorageId"]),
+  // Sanitized screenshot attachments bound to a Community submission or discussion comment.
+  // Never exposed via permanent public storage URLs; served only through the visibility-checked HTTP endpoint.
+  feedbackAttachments: defineTable({
+    boardId: v.id("boards"),
+    parentKind: attachmentParentKindValidator,
+    feedbackItemId: v.id("feedbackItems"),
+    commentId: v.optional(v.id("feedbackComments")),
+    ownerAuthUserId: v.string(),
+    stagedUploadId: v.id("stagedUploads"),
+    storageId: v.id("_storage"),
+    contentType: attachmentContentTypeValidator,
+    width: v.number(),
+    height: v.number(),
+    sizeBytes: v.number(),
+    sha256: v.string(),
+    filename: v.string(),
+    altText: v.string(),
+    position: v.number(),
+    deletedAt: v.optional(v.number()),
+    createdAt: v.number(),
+  })
+    .index("by_feedback_item", ["feedbackItemId", "position"])
+    .index("by_feedback_item_and_parent", ["feedbackItemId", "parentKind", "position"])
+    .index("by_comment", ["commentId", "position"])
+    .index("by_owner", ["ownerAuthUserId", "createdAt"])
+    .index("by_storage_id", ["storageId"])
+    .index("by_staged_upload_id", ["stagedUploadId"])
+    .index("by_board", ["boardId", "createdAt"])
+    .index("by_deleted_at", ["deletedAt"]),
+  // Deferred storage reclamation queue so unreferenced Convex File Storage blobs are safely cleaned up
+  // without deleting any storage ID still referenced by a live attachment or active staging row.
+  storageReclaimQueue: defineTable({
+    storageId: v.id("_storage"),
+    reason: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_created_at", ["createdAt"])
+    .index("by_storage_id", ["storageId"]),
   // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
   participants: defineTable({
     authUserId: v.string(),

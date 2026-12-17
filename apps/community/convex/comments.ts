@@ -3,6 +3,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
 import {
+  attachmentBindingInputValidator,
+  bindStagedUploadsToParent,
+  deleteAttachmentsForComment,
+  loadAttachmentsForComments,
+  normalizeAttachmentBindings,
+} from "./attachments";
+import {
   enforceWriteRateLimit,
   ensureParticipantRecord,
   requireAuthenticatedActor,
@@ -12,7 +19,12 @@ import {
   type CommunityDbCtx,
   type ResolvedActor,
 } from "./authz";
-import { feedbackVisibilityValidator, type FeedbackVisibility } from "./exampleContent";
+import {
+  feedbackVisibilityValidator,
+  publicAttachmentValidator,
+  type FeedbackVisibility,
+  type PublicAttachment,
+} from "./exampleContent";
 import { convexId } from "./participantsHelpers";
 import {
   COMMUNITY_INPUT_LIMITS,
@@ -49,6 +61,7 @@ export const publicCommentValidator = v.object({
   createdAt: v.number(),
   updatedAt: v.number(),
   editedAt: v.optional(v.number()),
+  attachments: v.optional(v.array(publicAttachmentValidator)),
   canEdit: v.boolean(),
   canWithdraw: v.boolean(),
 });
@@ -67,6 +80,7 @@ export interface PublicComment {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly editedAt?: number;
+  readonly attachments?: PublicAttachment[];
   readonly canEdit: boolean;
   readonly canWithdraw: boolean;
 }
@@ -108,6 +122,7 @@ export interface PublicCommentProjectionOptions {
   readonly viewerAuthUserId?: string | null;
   readonly canAuthorMutate: boolean;
   readonly participantNames?: ReadonlyMap<string, string>;
+  readonly attachmentsByComment?: ReadonlyMap<string, readonly PublicAttachment[]>;
 }
 
 // Resolves active staff (installation owners and board-scoped maintainers) for a board from live grants,
@@ -207,6 +222,8 @@ export function toPublicComment(
   const isTeam = options.staffUserIds.has(comment.authorAuthUserId);
   const canAuthorAct = isAuthor && options.canAuthorMutate && visibility === "public";
 
+  const commentAttachments = options.attachmentsByComment?.get(id);
+
   return {
     id,
     boardId: comment.boardId,
@@ -220,6 +237,9 @@ export function toPublicComment(
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
     ...(comment.editedAt !== undefined ? { editedAt: comment.editedAt } : {}),
+    ...(commentAttachments && commentAttachments.length > 0
+      ? { attachments: [...commentAttachments] }
+      : {}),
     canEdit: canAuthorAct,
     canWithdraw: canAuthorAct,
   };
@@ -546,9 +566,10 @@ export const list = query({
       hasNewer = false;
     }
 
-    const [staffUserIds, participantNames] = await Promise.all([
+    const [staffUserIds, participantNames, attachmentsByComment] = await Promise.all([
       resolveBoardStaffUserIds(ctx, boardId),
       loadParticipantDisplayNames(ctx, page),
+      loadAttachmentsForComments(ctx, page),
     ]);
     const viewerAuthUserId = actor.authenticated ? actor.authUserId : null;
     const projected = page.map((comment) =>
@@ -557,6 +578,7 @@ export const list = query({
         viewerAuthUserId,
         canAuthorMutate: canComment,
         participantNames,
+        attachmentsByComment,
       }),
     );
 
@@ -592,7 +614,10 @@ export const get = query({
     const actor = await resolveActor(ctx);
     const loaded = await loadReadableComment(ctx, actor, args.commentId);
     if (!loaded) return null;
-    const participantNames = await loadParticipantDisplayNames(ctx, [loaded.comment]);
+    const [participantNames, attachmentsByComment] = await Promise.all([
+      loadParticipantDisplayNames(ctx, [loaded.comment]),
+      loadAttachmentsForComments(ctx, [loaded.comment]),
+    ]);
     const discussionsEnabled =
       isParticipationEnabled(loaded.board, "discussion") &&
       isFeedbackItemPublished(loaded.board, loaded.item);
@@ -601,6 +626,7 @@ export const get = query({
       viewerAuthUserId: actor.authenticated ? actor.authUserId : null,
       canAuthorMutate: actor.authenticated && !actor.suspended && discussionsEnabled,
       participantNames,
+      attachmentsByComment,
     });
   },
 });
@@ -611,6 +637,7 @@ export const create = mutation({
     feedbackItemId: v.string(),
     body: v.string(),
     requestId: v.optional(v.string()),
+    attachments: v.optional(v.array(attachmentBindingInputValidator)),
   },
   returns: publicCommentValidator,
   handler: async (ctx, args): Promise<PublicComment> => {
@@ -641,10 +668,18 @@ export const create = mutation({
     });
     assertNoUnsupportedMarkup(body, "body");
 
+    const attachmentBindings = normalizeAttachmentBindings(args.attachments, "comment");
     const requestId = args.requestId !== undefined ? validateRequestId(args.requestId) : undefined;
     const requestHash =
       requestId !== undefined
-        ? await sha256Hex(JSON.stringify({ boardId, feedbackItemId: convexId(item), body }))
+        ? await sha256Hex(
+            JSON.stringify({
+              boardId,
+              feedbackItemId: convexId(item),
+              body,
+              attachments: attachmentBindings,
+            }),
+          )
         : undefined;
 
     if (requestId !== undefined && requestHash !== undefined) {
@@ -673,15 +708,17 @@ export const create = mutation({
             { field: "requestId" },
           );
         }
-        const [staffUserIds, participantNames] = await Promise.all([
+        const [staffUserIds, participantNames, attachmentsByComment] = await Promise.all([
           resolveBoardStaffUserIds(ctx, boardId),
           loadParticipantDisplayNames(ctx, [existingComment]),
+          loadAttachmentsForComments(ctx, [existingComment]),
         ]);
         return toPublicComment(existingComment, {
           staffUserIds,
           viewerAuthUserId: actor.authUserId,
           canAuthorMutate: true,
           participantNames,
+          attachmentsByComment,
         });
       }
     }
@@ -712,6 +749,16 @@ export const create = mutation({
       version: 1,
       createdAt: now,
       updatedAt: now,
+    });
+
+    const boundAttachments = await bindStagedUploadsToParent(ctx, {
+      actor,
+      board,
+      parentKind: "comment",
+      feedbackItemId: convexId(item),
+      commentId: insertedId,
+      bindings: attachmentBindings,
+      nowMs: now,
     });
 
     if (requestId !== undefined && requestHash !== undefined) {
@@ -750,6 +797,7 @@ export const create = mutation({
       viewerAuthUserId: actor.authUserId,
       canAuthorMutate: true,
       participantNames: new Map([[actor.authUserId, participant.displayName]]),
+      attachmentsByComment: new Map([[insertedId, boundAttachments]]),
     });
   },
 });
@@ -819,12 +867,16 @@ export const edit = mutation({
     if (!updated) {
       throw communityError("not_found", "Comment could not be loaded after edit.");
     }
-    const participantNames = await loadParticipantDisplayNames(ctx, [updated]);
+    const [participantNames, attachmentsByComment] = await Promise.all([
+      loadParticipantDisplayNames(ctx, [updated]),
+      loadAttachmentsForComments(ctx, [updated]),
+    ]);
     return toPublicComment(updated, {
       staffUserIds,
       viewerAuthUserId: actor.authUserId,
       canAuthorMutate: true,
       participantNames,
+      attachmentsByComment,
     });
   },
 });
@@ -900,6 +952,7 @@ export const withdraw = mutation({
     }
 
     const nextVersion = currentVersion + 1;
+    await deleteAttachmentsForComment(ctx, selfId);
     await ctx.db.patch(selfId, {
       body: "",
       withdrawnAt: now,

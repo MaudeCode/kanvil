@@ -1,5 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import type {
+  AttachmentContentType,
   BoardVotingMode,
   FeedbackKind,
   FeedbackVisibility,
@@ -21,6 +22,12 @@ export type CommunityErrorCode =
   | "participation_disabled"
   | "board_capacity_reached"
   | "rate_limited"
+  | "file_too_large"
+  | "unsupported_image_format"
+  | "invalid_image"
+  | "active_content_rejected"
+  | "attachment_limit_reached"
+  | "attachment_quota_exceeded"
   | "bootstrap_already_completed"
   | "bootstrap_not_configured"
   | "bootstrap_token_expired"
@@ -136,6 +143,26 @@ export const COMMUNITY_VOTING_LIMITS = {
   trendingWindowMs: 7 * 24 * 60 * 60 * 1000,
   trendingExpiryBatchSize: 64,
   voteCleanupBatchSize: 64,
+} as const;
+
+export const COMMUNITY_ATTACHMENTS_BASE_PATH = "/api/community-attachments";
+
+export const COMMUNITY_ATTACHMENT_LIMITS = {
+  allowedContentTypes: ["image/png", "image/jpeg", "image/webp"] as const,
+  maxFileBytes: 5 * 1024 * 1024,
+  minDimensionPx: 1,
+  maxDimensionPx: 4096,
+  maxPixels: 16_777_216,
+  maxAttachmentsPerSubmission: 4,
+  maxAttachmentsPerComment: 4,
+  maxAltTextLength: 240,
+  maxFilenameLength: 120,
+  stagingTtlMs: 30 * 60 * 1000,
+  maxPendingStagedPerAccount: 12,
+  maxAttachmentsPerAccount: 100,
+  maxAccountStorageBytes: 100 * 1024 * 1024,
+  cleanupBatchSize: 64,
+  cleanupCronIntervalMinutes: 15,
 } as const;
 
 export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([
@@ -877,4 +904,102 @@ export function mergeDescendingByCreatedAt<
     cursors[bestList] = (cursors[bestList] ?? 0) + 1;
   }
   return merged;
+}
+
+export function isAllowedAttachmentContentType(value: string): value is AttachmentContentType {
+  return value === "image/png" || value === "image/jpeg" || value === "image/webp";
+}
+
+export function validateAttachmentContentType(raw: string): AttachmentContentType {
+  const normalized = raw.trim().toLowerCase();
+  if (!isAllowedAttachmentContentType(normalized)) {
+    throw communityError(
+      "unsupported_image_format",
+      "Only PNG, JPEG, and WebP screenshots are supported.",
+      { field: "contentType" },
+    );
+  }
+  return normalized;
+}
+
+export function validateAttachmentByteSize(sizeBytes: number): number {
+  if (!Number.isInteger(sizeBytes) || sizeBytes < 1) {
+    throw communityError("invalid_image", "Screenshot file cannot be empty.", {
+      field: "sizeBytes",
+    });
+  }
+  if (sizeBytes > COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes) {
+    throw communityError(
+      "file_too_large",
+      `Screenshots must be at most ${Math.round(COMMUNITY_ATTACHMENT_LIMITS.maxFileBytes / (1024 * 1024))} MB.`,
+      { field: "sizeBytes" },
+    );
+  }
+  return sizeBytes;
+}
+
+export function sanitizeAttachmentFilename(
+  raw: string | undefined,
+  contentType: AttachmentContentType,
+): string {
+  const fallbackExt =
+    contentType === "image/png" ? "png" : contentType === "image/jpeg" ? "jpg" : "webp";
+  if (typeof raw !== "string") {
+    return `screenshot.${fallbackExt}`;
+  }
+  const segments = raw.split(/[\\/]/);
+  const baseSegment = segments[segments.length - 1] ?? "";
+  let clean = "";
+  for (let i = 0; i < baseSegment.length; i += 1) {
+    const code = baseSegment.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += baseSegment[i] ?? "";
+    }
+  }
+  const normalized = clean
+    .trim()
+    .replace(/["'<>|:*?]+/g, "")
+    .replace(/\s+/g, " ")
+    .slice(0, COMMUNITY_ATTACHMENT_LIMITS.maxFilenameLength)
+    .trim();
+  if (!normalized || normalized === "." || normalized === "..") {
+    return `screenshot.${fallbackExt}`;
+  }
+  return normalized;
+}
+
+export function validateAttachmentAltText(raw: string | undefined): string {
+  if (raw === undefined) return "";
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return "";
+  const normalized = validateBoundedText(trimmed, {
+    field: "altText",
+    min: 1,
+    max: COMMUNITY_ATTACHMENT_LIMITS.maxAltTextLength,
+    collapseSpaces: true,
+  });
+  assertNoUnsupportedMarkup(normalized, "altText");
+  return normalized;
+}
+
+export function attachmentDeliveryPath(attachmentId: string): string {
+  return `${COMMUNITY_ATTACHMENTS_BASE_PATH}/${encodeURIComponent(attachmentId)}`;
+}
+
+export function stagedAttachmentDeliveryPath(stagedUploadId: string): string {
+  return `${COMMUNITY_ATTACHMENTS_BASE_PATH}/staged/${encodeURIComponent(stagedUploadId)}`;
+}
+
+export function isAttachmentParentReadable(
+  actor: PolicyActorLike,
+  board: VisibilityBoardLike & { readonly _id?: string | undefined },
+  item: VisibilityItemLike,
+  comment?: VisibilityCommentLike | null,
+): boolean {
+  if (comment !== undefined) {
+    if (!comment) return false;
+    if (isCommentWithdrawn(comment)) return false;
+    return canReadComment(actor, board, item, comment);
+  }
+  return canReadFeedbackItem(actor, board, item);
 }
