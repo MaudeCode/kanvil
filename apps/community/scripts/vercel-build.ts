@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   collectSensitiveEnvEntries,
+  findLeakedViteEnvVars,
+  loadDotenvFiles,
   planVercelBuild,
   scanBuildDirectoryForSecrets,
   type EnvRecord,
@@ -43,10 +45,21 @@ export function executeVercelBuild(
     throw new Error(`Community deployment build refused:\n- ${plan.errors.join("\n- ")}`);
   }
 
+  const dotenvVars = loadDotenvFiles(
+    appRoot,
+    plan.mode === "development" ? "development" : "production",
+  );
+  const leakedDotenv = findLeakedViteEnvVars(dotenvVars);
+  if (leakedDotenv.length > 0) {
+    throw new Error(
+      `Community deployment build refused:\n- Refusing to expose server or private secrets via dotenv VITE_* variables: ${leakedDotenv.join(", ")}.`,
+    );
+  }
+
   runCommand(plan.command, plan.args, { cwd: appRoot, env: plan.env });
 
   if (existsSync(distDir)) {
-    const secrets = collectSensitiveEnvEntries(env);
+    const secrets = collectSensitiveEnvEntries({ ...dotenvVars, ...env });
     const findings = scanBuildDirectoryForSecrets(distDir, secrets);
     if (findings.length > 0) {
       rmSync(distDir, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 export type CommunityDeploymentTarget = "self-hosted" | "vercel-production" | "vercel-preview";
@@ -711,4 +711,16 @@ export function parseEnvFile(contents: string): Record<string, string> {
     parsed[key] = value;
   }
   return parsed;
+}
+
+// Loads Vite-compatible dotenv files (.env, .env.local, .env.<mode>, .env.<mode>.local) in order.
+export function loadDotenvFiles(dir: string, mode = "production"): Record<string, string> {
+  const merged: Record<string, string> = {};
+  const names = [".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`];
+  for (const name of names) {
+    const filePath = join(dir, name);
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) continue;
+    Object.assign(merged, parseEnvFile(readFileSync(filePath, "utf8")));
+  }
+  return merged;
 }

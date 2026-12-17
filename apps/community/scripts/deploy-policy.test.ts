@@ -7,6 +7,7 @@ import {
   collectSensitiveEnvEntries,
   findLeakedViteEnvVars,
   formatConfigCheckReport,
+  loadDotenvFiles,
   parseEnvFile,
   planVercelBuild,
   scanBuildDirectoryForSecrets,
@@ -202,6 +203,38 @@ describe("community deployment policy and packaging", () => {
     } catch (error) {
       expect(String(error)).not.toContain(validAuthSecret);
     }
+
+    // Dotenv files (.env.local / .env.production) are checked before build and during post-build scanning.
+    const dotenvApp = createTempDir("kanvil-community-dotenv-");
+    writeFileSync(join(dotenvApp, ".env.local"), `VITE_COMMUNITY_AUTH_SECRET=${validAuthSecret}\n`);
+    expect(loadDotenvFiles(dotenvApp, "production").VITE_COMMUNITY_AUTH_SECRET).toBe(
+      validAuthSecret,
+    );
+    expect(() =>
+      executeVercelBuild({
+        env: { VERCEL_ENV: "production", VITE_CONVEX_URL: "https://prod.convex.cloud" },
+        appRoot: dotenvApp,
+        distDir: join(dotenvApp, "dist"),
+        runCommand: () => undefined,
+      }),
+    ).toThrow("VITE_COMMUNITY_AUTH_SECRET");
+
+    const dotenvSecretApp = createTempDir("kanvil-community-dotenv-secret-");
+    writeFileSync(
+      join(dotenvSecretApp, ".env.production"),
+      `COMMUNITY_AUTH_SECRET=${validAuthSecret}\n`,
+    );
+    expect(() =>
+      executeVercelBuild({
+        env: { VERCEL_ENV: "production", VITE_CONVEX_URL: "https://prod.convex.cloud" },
+        appRoot: dotenvSecretApp,
+        distDir: join(dotenvSecretApp, "dist"),
+        runCommand: () => {
+          mkdirSync(join(dotenvSecretApp, "dist"), { recursive: true });
+          writeFileSync(join(dotenvSecretApp, "dist/index.html"), validAuthSecret);
+        },
+      }),
+    ).toThrow("COMMUNITY_AUTH_SECRET in index.html");
   });
 
   it("validates self-hosted and Vercel configs, rejects missing/placeholder/private values, and never logs secrets", () => {

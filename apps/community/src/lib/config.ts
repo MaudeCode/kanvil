@@ -90,11 +90,16 @@ function readMeta(doc: MetaDocumentLike | undefined, name: string): string | nul
 
 export function readPublicRuntimeConfig(
   env: {
-    readonly VITE_CONVEX_URL?: string;
-    readonly VITE_CONVEX_SITE_URL?: string;
-    readonly VITE_PORTAL_NAME?: string;
-    readonly VITE_PORTAL_BRAND_MARK_URL?: string;
-  } = import.meta.env,
+    readonly VITE_CONVEX_URL?: string | undefined;
+    readonly VITE_CONVEX_SITE_URL?: string | undefined;
+    readonly VITE_PORTAL_NAME?: string | undefined;
+    readonly VITE_PORTAL_BRAND_MARK_URL?: string | undefined;
+  } = {
+    VITE_CONVEX_URL: import.meta.env.VITE_CONVEX_URL,
+    VITE_CONVEX_SITE_URL: import.meta.env.VITE_CONVEX_SITE_URL,
+    VITE_PORTAL_NAME: import.meta.env.VITE_PORTAL_NAME,
+    VITE_PORTAL_BRAND_MARK_URL: import.meta.env.VITE_PORTAL_BRAND_MARK_URL,
+  },
   win: object | undefined = typeof window === "undefined" ? undefined : window,
   doc: MetaDocumentLike | undefined = typeof document === "undefined" ? undefined : document,
 ): PublicRuntimeConfig {
