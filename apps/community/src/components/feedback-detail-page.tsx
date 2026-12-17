@@ -5,7 +5,7 @@ import { Separator } from "@kanvil/ui/separator";
 import type { FeedbackItem, PortalBoard } from "../../convex/exampleContent.ts";
 import { boardPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
-import { AuthorMark, StatusPill, VotePill } from "./status-badge.tsx";
+import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
 
 export function FeedbackDetailPage({
   board,
@@ -53,6 +53,7 @@ export function FeedbackDetailPage({
   const itemKey = `${item.projectSlug}/${item.slug}`;
   const voteCount = item.votes + (voted ? 1 : 0);
   const categoryUrl = `${feedbackUrl}?category=${encodeURIComponent(item.category)}`;
+  const kindUrl = `${feedbackUrl}?kind=${encodeURIComponent(item.kind)}`;
 
   return (
     <article className="flex flex-1 flex-col animate-in fade-in-0">
@@ -118,7 +119,10 @@ export function FeedbackDetailPage({
             </div>
           </div>
 
-          <p dir="auto" className="mt-6 text-[15px] leading-relaxed text-foreground/90 sm:pl-16">
+          <p
+            dir="auto"
+            className="mt-6 whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground/90 sm:pl-16"
+          >
             {item.summary}
           </p>
 
@@ -181,6 +185,26 @@ export function FeedbackDetailPage({
               </dt>
               <dd className="m-0">
                 <StatusPill status={item.status} />
+              </dd>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                {t("community.detail.kind")}
+              </dt>
+              <dd className="m-0">
+                <a
+                  href={kindUrl}
+                  onClick={(event) => {
+                    if (isPlainLeftClick(event)) {
+                      event.preventDefault();
+                      onNavigate(kindUrl);
+                    }
+                  }}
+                  className="inline-flex rounded-sm transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <KindBadge kind={item.kind} />
+                </a>
               </dd>
             </div>
 

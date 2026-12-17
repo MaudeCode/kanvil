@@ -11,30 +11,35 @@ import {
 } from "./filters.ts";
 
 describe("community multi-board routing and filters", () => {
-  it("parses and serializes directory, board views, filters, and permanent item routes", () => {
+  it("parses and serializes directory, board views, kind/status/category/search filters, and permanent item routes", () => {
     expect(parsePortalLocation("/", "?q=xenon")).toEqual({ kind: "directory", q: "xenon" });
 
     expect(
-      parsePortalLocation("/xenon", "?sort=recent&q=sync&status=in_progress&category=Sync"),
+      parsePortalLocation("/xenon", "?sort=top&q=sync&status=in_progress&kind=bug&category=Sync"),
     ).toEqual({
       kind: "board",
       boardSlug: "xenon",
       view: "feedback",
-      sort: "recent",
+      sort: "top",
       q: "sync",
       status: "in_progress",
+      itemKind: "bug",
       category: "Sync",
     });
 
     expect(
-      parsePortalLocation("/xenon/roadmap", "?q=split&status=planned&category=Navigation"),
+      parsePortalLocation(
+        "/xenon/roadmap",
+        "?q=split&status=planned&kind=feature&category=Navigation",
+      ),
     ).toEqual({
       kind: "board",
       boardSlug: "xenon",
       view: "roadmap",
-      sort: "top",
+      sort: "recent",
       q: "split",
       status: "planned",
+      itemKind: "feature",
       category: "Navigation",
     });
 
@@ -43,12 +48,13 @@ describe("community multi-board routing and filters", () => {
         kind: "board",
         boardSlug: "xenon",
         view: "roadmap",
-        sort: "top",
+        sort: "recent",
         q: " split ",
         status: "planned",
+        itemKind: "feature",
         category: "Navigation",
       }),
-    ).toBe("/xenon/roadmap?q=split&status=planned&category=Navigation");
+    ).toBe("/xenon/roadmap?q=split&status=planned&kind=feature&category=Navigation");
 
     expect(parsePortalLocation("/xenon/p/vertical-tab-groups-sync", "")).toEqual({
       kind: "item",
@@ -56,14 +62,31 @@ describe("community multi-board routing and filters", () => {
       itemSlug: "vertical-tab-groups-sync",
     });
 
-    expect(parsePortalLocation("/xenon", "?sort=invalid&status=bogus&q=   ")).toEqual({
+    expect(parsePortalLocation("/xenon", "?sort=invalid&status=bogus&kind=bogus&q=   ")).toEqual({
       kind: "board",
       boardSlug: "xenon",
       view: "feedback",
-      sort: "top",
+      sort: "recent",
       q: "",
       status: null,
+      itemKind: null,
       category: null,
+    });
+
+    // Oversized or control-char search/category URL params are clamped cleanly before reaching live queries.
+    const oversizedRoute = parsePortalLocation(
+      "/xenon",
+      `?q=${"a".repeat(220)}&category=${"b".repeat(80)}`,
+    );
+    expect(oversizedRoute).toEqual({
+      kind: "board",
+      boardSlug: "xenon",
+      view: "feedback",
+      sort: "recent",
+      q: "a".repeat(140),
+      status: null,
+      itemKind: null,
+      category: "b".repeat(40),
     });
 
     expect(serializePortalLocation({ kind: "directory", q: "" })).toBe("/");
@@ -73,12 +96,13 @@ describe("community multi-board routing and filters", () => {
         kind: "board",
         boardSlug: "xenon",
         view: "feedback",
-        sort: "recent",
+        sort: "top",
         q: " reader ",
         status: "under_review",
+        itemKind: "suggestion",
         category: "Reading",
       }),
-    ).toBe("/xenon?sort=recent&q=reader&status=under_review&category=Reading");
+    ).toBe("/xenon?sort=top&q=reader&status=under_review&kind=suggestion&category=Reading");
     expect(boardPath("xenon", "changelog")).toBe("/xenon/changelog");
     expect(itemPath("xenon", "vertical-tab-groups-sync")).toBe("/xenon/p/vertical-tab-groups-sync");
 
@@ -112,13 +136,14 @@ describe("community multi-board routing and filters", () => {
     ).toBe("/manage");
   });
 
-  it("filters boards and feedback items by query, status, category, and sort order", () => {
+  it("filters boards and feedback items by query, status, kind, category, and sort order with stable tie-breaking", () => {
     expect(filterBoards(exampleBoards, "browser").map((board) => board.slug)).toEqual(["xenon"]);
 
     const xenonItems = exampleFeedbackItems.filter((item) => item.projectSlug === "xenon");
     const byTop = filterFeedbackItems(xenonItems, {
       q: "",
       status: null,
+      itemKind: null,
       category: null,
       sort: "top",
     });
@@ -127,16 +152,27 @@ describe("community multi-board routing and filters", () => {
     const byRecent = filterFeedbackItems(xenonItems, {
       q: "",
       status: null,
+      itemKind: null,
       category: null,
       sort: "recent",
     });
     expect(byRecent[0]?.slug).toBe("vertical-tab-groups-sync");
 
+    const byKind = filterFeedbackItems(xenonItems, {
+      q: "",
+      status: null,
+      itemKind: "bug",
+      category: null,
+      sort: "recent",
+    });
+    expect(byKind.map((item) => item.slug)).toEqual(["hardware-accelerated-smooth-scroll"]);
+
     const byQuery = filterFeedbackItems(xenonItems, {
       q: "reader",
       status: null,
+      itemKind: "suggestion",
       category: "Reading",
-      sort: "top",
+      sort: "recent",
     });
     expect(byQuery.map((item) => item.slug)).toEqual(["per-site-reader-typography"]);
 
@@ -144,8 +180,9 @@ describe("community multi-board routing and filters", () => {
     const byLowercaseCategory = filterFeedbackItems(xenonItems, {
       q: "",
       status: null,
+      itemKind: null,
       category: "sync",
-      sort: "top",
+      sort: "recent",
     });
     expect(byLowercaseCategory.map((item) => item.slug)).toEqual(["vertical-tab-groups-sync"]);
 

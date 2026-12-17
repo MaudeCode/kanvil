@@ -1,5 +1,19 @@
-import type { FeedbackItem, FeedbackStatus, PortalBoard } from "../../convex/exampleContent.ts";
-import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
+import {
+  feedbackKinds,
+  type FeedbackItem,
+  type FeedbackKind,
+  type FeedbackStatus,
+  type PortalBoard,
+} from "../../convex/exampleContent.ts";
+import {
+  COMMUNITY_INPUT_LIMITS,
+  communityAuditActions,
+  matchesSearchTokens,
+  tokenizeSearchText,
+  type CommunityAuditAction,
+} from "../../convex/policy.ts";
+
+export { feedbackKinds };
 
 export const feedbackStatuses: readonly FeedbackStatus[] = [
   "under_review",
@@ -11,13 +25,14 @@ export const feedbackStatuses: readonly FeedbackStatus[] = [
 export const portalViews = ["feedback", "roadmap", "changelog"] as const;
 export type PortalView = (typeof portalViews)[number];
 
-export const feedbackSorts = ["top", "recent"] as const;
+export const feedbackSorts = ["recent", "top"] as const;
 export type FeedbackSort = (typeof feedbackSorts)[number];
 
 export interface BoardFilterState {
   sort: FeedbackSort;
   q: string;
   status: FeedbackStatus | null;
+  itemKind: FeedbackKind | null;
   category: string | null;
 }
 
@@ -35,6 +50,9 @@ export type PortalRouteState =
 
 const isFeedbackStatus = (value: string | null): value is FeedbackStatus =>
   feedbackStatuses.some((candidate) => candidate === value);
+
+const isFeedbackKind = (value: string | null): value is FeedbackKind =>
+  feedbackKinds.some((candidate) => candidate === value);
 
 const isFeedbackSort = (value: string | null): value is FeedbackSort =>
   feedbackSorts.some((candidate) => candidate === value);
@@ -61,9 +79,36 @@ export function itemPath(boardSlug: string, itemSlug: string): string {
   return `/${encodeURIComponent(boardSlug)}/p/${encodeURIComponent(itemSlug)}`;
 }
 
+export function sanitizeBoardSearchInput(raw: string): string {
+  let clean = "";
+  for (let i = 0; i < raw.length && clean.length < COMMUNITY_INPUT_LIMITS.searchQueryMax; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += raw[i] ?? "";
+    }
+  }
+  return clean;
+}
+
+export function sanitizeBoardCategoryParam(raw: string): string | null {
+  let clean = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += raw[i] ?? "";
+    }
+  }
+  const normalized = clean
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, COMMUNITY_INPUT_LIMITS.feedbackCategoryMax)
+    .trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
 export function parsePortalLocation(pathname: string, search: string): PortalRouteState {
   const params = new URLSearchParams(search);
-  const q = params.get("q")?.trim() ?? "";
+  const q = sanitizeBoardSearchInput(params.get("q") ?? "").trim();
   const segments = pathname.split("/").filter(Boolean).map(decodeSegment);
 
   if (segments.length === 0) {
@@ -90,16 +135,18 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
     segments[1] === "roadmap" ? "roadmap" : segments[1] === "changelog" ? "changelog" : "feedback";
   const rawSort = params.get("sort");
   const rawStatus = params.get("status");
-  const rawCategory = params.get("category")?.trim() ?? "";
+  const rawKind = params.get("kind");
+  const category = sanitizeBoardCategoryParam(params.get("category") ?? "");
 
   return {
     kind: "board",
     boardSlug,
     view,
-    sort: isFeedbackSort(rawSort) ? rawSort : "top",
+    sort: isFeedbackSort(rawSort) ? rawSort : "recent",
     q,
     status: isFeedbackStatus(rawStatus) ? rawStatus : null,
-    category: rawCategory.length > 0 ? rawCategory : null,
+    itemKind: isFeedbackKind(rawKind) ? rawKind : null,
+    category,
   };
 }
 
@@ -126,9 +173,10 @@ export function serializePortalLocation(state: PortalRouteState): string {
 
   const path = boardPath(state.boardSlug, state.view);
   if (state.view === "feedback" || state.view === "roadmap") {
-    if (state.view === "feedback" && state.sort !== "top") params.set("sort", state.sort);
+    if (state.view === "feedback" && state.sort !== "recent") params.set("sort", state.sort);
     if (state.q.trim()) params.set("q", state.q.trim());
     if (state.status) params.set("status", state.status);
+    if (state.itemKind) params.set("kind", state.itemKind);
     if (state.category) params.set("category", state.category);
   }
   const query = params.toString();
@@ -170,27 +218,42 @@ export function collectBoardCategories(
   return result;
 }
 
+function compareItemIdDesc(a: FeedbackItem, b: FeedbackItem): number {
+  if (a.id === b.id) return 0;
+  return a.id > b.id ? -1 : 1;
+}
+
+export function sortFeedbackItems(
+  items: readonly FeedbackItem[],
+  sort: FeedbackSort,
+  votedSlugs: ReadonlySet<string> = new Set(),
+): FeedbackItem[] {
+  return items.toSorted((a, b) => {
+    if (sort === "recent") {
+      return b.createdAt - a.createdAt || compareItemIdDesc(a, b);
+    }
+    const votesA = a.votes + (votedSlugs.has(`${a.projectSlug}/${a.slug}`) ? 1 : 0);
+    const votesB = b.votes + (votedSlugs.has(`${b.projectSlug}/${b.slug}`) ? 1 : 0);
+    return votesB - votesA || b.createdAt - a.createdAt || compareItemIdDesc(a, b);
+  });
+}
+
 export function filterFeedbackItems(
   items: readonly FeedbackItem[],
   state: BoardFilterState,
   votedSlugs: ReadonlySet<string> = new Set(),
 ): FeedbackItem[] {
-  const needle = state.q.trim().toLowerCase();
+  const trimmedQuery = state.q.trim();
+  const queryTokens = tokenizeSearchText(trimmedQuery);
   const targetCategory = state.category ? normalizeCategoryKey(state.category) : null;
   const matched = items.filter((item) => {
     if (state.status && item.status !== state.status) return false;
+    if (state.itemKind && item.kind !== state.itemKind) return false;
     if (targetCategory && normalizeCategoryKey(item.category) !== targetCategory) return false;
-    if (needle) {
-      const haystack =
-        `${item.title} ${item.summary} ${item.category} ${item.authorName}`.toLowerCase();
-      if (!haystack.includes(needle)) return false;
+    if (trimmedQuery.length > 0) {
+      if (queryTokens.length === 0 || !matchesSearchTokens(item, queryTokens)) return false;
     }
     return true;
   });
-  return matched.toSorted((a, b) => {
-    if (state.sort === "recent") return b.createdAt - a.createdAt;
-    const votesA = a.votes + (votedSlugs.has(`${a.projectSlug}/${a.slug}`) ? 1 : 0);
-    const votesB = b.votes + (votedSlugs.has(`${b.projectSlug}/${b.slug}`) ? 1 : 0);
-    return votesB - votesA || b.createdAt - a.createdAt;
-  });
+  return sortFeedbackItems(matched, state.sort, votedSlugs);
 }

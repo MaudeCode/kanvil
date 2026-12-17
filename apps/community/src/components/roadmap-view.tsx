@@ -7,6 +7,7 @@ import {
   feedbackStatuses,
   filterFeedbackItems,
   itemPath,
+  sortFeedbackItems,
   type BoardFilterState,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -21,6 +22,7 @@ export function RoadmapView({
   boardSlug,
   configuredCategories,
   items,
+  serverFiltered = false,
   filter,
   votedSlugs,
   onChangeFilter,
@@ -30,6 +32,7 @@ export function RoadmapView({
   boardSlug: string;
   configuredCategories?: readonly string[] | undefined;
   items: readonly FeedbackItem[];
+  serverFiltered?: boolean;
   filter: BoardFilterState;
   votedSlugs: ReadonlySet<string>;
   onChangeFilter: (next: BoardFilterState) => void;
@@ -38,7 +41,9 @@ export function RoadmapView({
 }) {
   const categories = collectBoardCategories(configuredCategories, items);
   const hasActiveFilters = hasActiveBoardFilters(filter);
-  const filteredItems = filterFeedbackItems(items, filter, votedSlugs);
+  const filteredItems = serverFiltered
+    ? sortFeedbackItems(items, filter.sort, votedSlugs)
+    : filterFeedbackItems(items, filter, votedSlugs);
   const visibleStatuses = filter.status ? [filter.status] : feedbackStatuses;
 
   return (
@@ -104,7 +109,7 @@ export function RoadmapView({
                       const voted = votedSlugs.has(itemKey);
                       const count = item.votes + (voted ? 1 : 0);
                       return (
-                        <li key={item.slug}>
+                        <li key={item.id}>
                           <div className="group -mx-2 flex flex-col gap-2.5 rounded-lg px-2 py-3.5 transition-colors hover:bg-muted/45">
                             <a
                               href={href}

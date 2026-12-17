@@ -1,6 +1,11 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { feedbackCommentValidator, feedbackStatusValidator } from "./exampleContent";
+import {
+  feedbackCommentValidator,
+  feedbackKindValidator,
+  feedbackStatusValidator,
+  feedbackVisibilityValidator,
+} from "./exampleContent";
 
 export default defineSchema({
   boards: defineTable({
@@ -28,21 +33,47 @@ export default defineSchema({
     slug: v.string(),
     title: v.string(),
     summary: v.string(),
+    kind: v.optional(feedbackKindValidator),
     status: feedbackStatusValidator,
     category: v.string(),
+    categoryKey: v.optional(v.string()),
+    visibility: v.optional(feedbackVisibilityValidator),
+    version: v.optional(v.number()),
     votes: v.number(),
     commentCount: v.number(),
+    authorAuthUserId: v.optional(v.string()),
     authorName: v.string(),
     authorHandle: v.optional(v.string()),
     published: v.optional(v.boolean()),
     createdAt: v.number(),
+    updatedAt: v.optional(v.number()),
     releaseTag: v.optional(v.string()),
+    searchText: v.optional(v.string()),
     comments: v.array(feedbackCommentValidator),
   })
     .index("by_project", ["projectSlug"])
     .index("by_project_and_created_at", ["projectSlug", "createdAt"])
+    .index("by_project_status_and_created_at", ["projectSlug", "status", "createdAt"])
+    .index("by_project_kind_and_created_at", ["projectSlug", "kind", "createdAt"])
+    .index("by_project_category_and_created_at", ["projectSlug", "categoryKey", "createdAt"])
     .index("by_project_and_author", ["projectSlug", "authorHandle"])
-    .index("by_project_and_slug", ["projectSlug", "slug"]),
+    .index("by_project_and_slug", ["projectSlug", "slug"])
+    .searchIndex("search_board_items", {
+      searchField: "searchText",
+      filterFields: ["projectSlug", "visibility", "status", "kind", "categoryKey"],
+    }),
+  // Idempotency receipts for deduplicating retried or concurrent submissions per board and actor.
+  submissionReceipts: defineTable({
+    boardId: v.id("boards"),
+    authorAuthUserId: v.string(),
+    requestId: v.string(),
+    requestHash: v.string(),
+    feedbackItemId: v.id("feedbackItems"),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_scope_and_request_id", ["boardId", "authorAuthUserId", "requestId"])
+    .index("by_expires_at", ["expiresAt"]),
   // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
   participants: defineTable({
     authUserId: v.string(),

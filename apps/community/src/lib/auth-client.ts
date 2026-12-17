@@ -6,6 +6,7 @@ import { t } from "@kanvil/contracts/i18n";
 export const COMMUNITY_AUTH_BASE_PATH = "/api/community-auth";
 export const COMMUNITY_AUTH_STORAGE_PREFIX = "kanvil-community-auth";
 export const COMMUNITY_AUTH_ERROR_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_error`;
+export const COMMUNITY_PENDING_SUBMIT_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_pending_submit`;
 
 const transientAuthParams = ["ott", "error", "error_description"] as const;
 
@@ -86,6 +87,7 @@ export function extractCommunityError(error: unknown): ExtractedCommunityError {
 export function mapCommunityAuthError(
   codeOrMessage: string | null | undefined,
   retryAfterMs?: number,
+  field?: string,
 ): string {
   const normalized = (codeOrMessage ?? "").trim().toLowerCase();
   if (!normalized) return t("community.auth.error.providerFailed");
@@ -151,10 +153,19 @@ export function mapCommunityAuthError(
   if (normalized === "not_found") {
     return t("community.manage.error.notFound");
   }
+  if (normalized === "unsupported_markup") {
+    return t("community.submit.error.unsupportedMarkup");
+  }
   if (normalized === "invalid_input") {
+    if (field === "category") {
+      return t("community.submit.error.invalidCategory");
+    }
     return t("community.manage.error.invalidInput");
   }
   if (normalized === "conflict") {
+    if (field === "requestId") {
+      return t("community.submit.error.duplicateRequest");
+    }
     return t("community.manage.error.conflict");
   }
   if (normalized === "version_conflict") {
@@ -195,7 +206,7 @@ export function extractOtpChallenge(data: unknown): string | null {
 
 export function formatCommunityError(error: unknown): string {
   const extracted = extractCommunityError(error);
-  return mapCommunityAuthError(extracted.code, extracted.retryAfterMs);
+  return mapCommunityAuthError(extracted.code, extracted.retryAfterMs, extracted.field);
 }
 
 export function clearPrivateCommunityAuthCache(
@@ -219,6 +230,34 @@ export function clearPrivateCommunityAuthCache(
     }
   }
   session?.removeItem(COMMUNITY_AUTH_ERROR_STORAGE_KEY);
+  session?.removeItem(COMMUNITY_PENDING_SUBMIT_STORAGE_KEY);
+}
+
+export function savePendingSubmitBoard(boardSlug: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(COMMUNITY_PENDING_SUBMIT_STORAGE_KEY, boardSlug);
+  } catch {
+    // Ignore storage failures in restricted browsing modes.
+  }
+}
+
+export function readPendingSubmitBoard(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(COMMUNITY_PENDING_SUBMIT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingSubmitBoard(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(COMMUNITY_PENDING_SUBMIT_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
 }
 
 export function readAndConsumeCallbackAuthError(): string | null {

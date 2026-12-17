@@ -1,6 +1,6 @@
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Bug, Lightbulb, Sparkles } from "lucide-react";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
-import type { FeedbackStatus } from "../../convex/exampleContent.ts";
+import type { FeedbackKind, FeedbackStatus } from "../../convex/exampleContent.ts";
 
 export const statusStyles: Record<FeedbackStatus, { dot: string; pill: string; bar: string }> = {
   under_review: {
@@ -24,6 +24,31 @@ export const statusStyles: Record<FeedbackStatus, { dot: string; pill: string; b
     bar: "bg-[var(--success)]",
   },
 };
+
+export const kindStyles: Record<FeedbackKind, { icon: typeof Bug; tone: string }> = {
+  bug: {
+    icon: Bug,
+    tone: "text-destructive",
+  },
+  feature: {
+    icon: Sparkles,
+    tone: "text-primary",
+  },
+  suggestion: {
+    icon: Lightbulb,
+    tone: "text-[var(--warning)]",
+  },
+};
+
+export function KindBadge({ kind }: { kind: FeedbackKind }) {
+  const { icon: Icon, tone } = kindStyles[kind];
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-foreground/80">
+      <Icon className={`size-3 shrink-0 ${tone}`} aria-hidden="true" />
+      <span>{t(`community.feedback.kind.${kind}`)}</span>
+    </span>
+  );
+}
 
 export function StatusPill({ status }: { status: FeedbackStatus }) {
   const tone = statusStyles[status];

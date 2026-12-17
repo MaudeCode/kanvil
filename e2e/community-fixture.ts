@@ -15,15 +15,31 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { exampleBoards, exampleFeedbackItems } from "../apps/community/convex/exampleContent.ts";
+import {
+  exampleBoards,
+  exampleFeedbackItems,
+  type FeedbackItem,
+  type FeedbackKind,
+  type FeedbackStatus,
+  type FeedbackVisibility,
+} from "../apps/community/convex/exampleContent.ts";
 import {
   assertBoardVersion,
+  assertNoUnsupportedMarkup,
+  COMMUNITY_INPUT_LIMITS,
+  COMMUNITY_QUERY_LIMITS,
+  matchesSearchTokens,
+  normalizeSearchQuery,
+  scoreSimilarFeedback,
+  slugifyFeedbackTitle,
+  tokenizeSearchText,
   validateBoardAccentColor,
   validateBoardCategories,
   validateBoardSlug,
   validateBoundedText,
+  validateFeedbackCategoryForBoard,
+  validateRequestId,
   validateSafeBrandMarkUrl,
-  COMMUNITY_INPUT_LIMITS,
 } from "../apps/community/convex/policy.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -71,16 +87,23 @@ function sendWsText(socket: Duplex, message: unknown) {
 const fixtureErrorDataSchema = z.object({
   code: z.string(),
   message: z.string(),
+  field: z.string().optional(),
 });
 
 function parseFixtureError(
   error: unknown,
   fallbackMessage: string,
-): { code: string; message: string } {
+): { code: string; message: string; field?: string } {
   if (error && typeof error === "object") {
     const raw: unknown = Reflect.get(error, "data");
     const parsed = fixtureErrorDataSchema.safeParse(raw);
-    if (parsed.success) return parsed.data;
+    if (parsed.success) {
+      return {
+        code: parsed.data.code,
+        message: parsed.data.message,
+        ...(parsed.data.field !== undefined ? { field: parsed.data.field } : {}),
+      };
+    }
   }
   return { code: "invalid_input", message: fallbackMessage };
 }
@@ -307,6 +330,20 @@ export interface CommunityFixture {
   release: () => void;
   setOutage: (down: boolean) => void;
   setBoardName: (slug: string, name: string) => void;
+  setBoardSubmissionsEnabled: (slug: string, enabled: boolean) => void;
+  seedFeedbackItem: (input: {
+    boardSlug: string;
+    slug?: string;
+    title: string;
+    summary: string;
+    kind: FeedbackKind;
+    status?: FeedbackStatus;
+    category: string;
+    visibility?: FeedbackVisibility;
+    authorName?: string;
+    createdAt?: number;
+  }) => FeedbackItem;
+  getBoardItems: (boardSlug: string) => readonly FeedbackItem[];
   setNextOAuthOutcome: (outcome: ScriptedOAuthOutcome) => void;
   getEmailCodes: () => readonly { email: string; purpose: string; code: string }[];
   issueBootstrapToken: () => string;
@@ -418,6 +455,12 @@ export async function startCommunityFixture(
     votingEnabled: true,
     version: 1,
   }));
+  const items: FeedbackItem[] = exampleFeedbackItems.map((item) => ({
+    ...item,
+    comments: item.comments.map((comment) => ({ ...comment })),
+  }));
+  const submissionReceipts = new Map<string, { requestHash: string; itemId: string }>();
+  let itemSeq = 0;
   const ownerIds = new Set<string>();
   const ownerGrantedAt = new Map<string, number>();
   const boardGrants = new Map<string, Map<string, number>>();
@@ -736,7 +779,9 @@ export async function startCommunityFixture(
           state: "ready",
           configured: true,
           boards: publishedBoards,
-          items: exampleFeedbackItems.filter((item) => publishedSlugs.has(item.projectSlug)),
+          items: items.filter(
+            (item) => publishedSlugs.has(item.projectSlug) && item.visibility === "public",
+          ),
         },
       };
     }
@@ -745,6 +790,10 @@ export async function startCommunityFixture(
       const parsed = z
         .object({
           slug: z.string(),
+          q: z.string().optional(),
+          status: z.enum(["under_review", "planned", "in_progress", "shipped"]).optional(),
+          kind: z.enum(["bug", "feature", "suggestion"]).optional(),
+          category: z.string().optional(),
           limit: z.number().optional(),
           beforeCreatedAt: z.number().optional(),
           beforeId: z.string().optional(),
@@ -766,19 +815,38 @@ export async function startCommunityFixture(
       if (!target || (!isManager && (!target.published || target.archived))) {
         return { ok: true as const, value: null };
       }
-      const limit = parsed.data.limit ?? 50;
+      const limit = parsed.data.limit ?? COMMUNITY_QUERY_LIMITS.defaultBoardItemsLimit;
       const beforeCreatedAt = parsed.data.beforeCreatedAt;
       const beforeId = parsed.data.beforeId;
-      const matched = exampleFeedbackItems
-        .filter((item) => item.projectSlug === target.slug)
-        .toSorted((a, b) =>
-          b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : b.slug.localeCompare(a.slug),
-        )
+      const rawSearch = parsed.data.q?.trim() ?? "";
+      const searchQuery = parsed.data.q !== undefined ? normalizeSearchQuery(parsed.data.q) : "";
+      const queryTokens = tokenizeSearchText(searchQuery);
+      const categoryKey = parsed.data.category?.trim().toLowerCase() ?? "";
+      const matched = items
+        .filter((item) => {
+          if (item.projectSlug !== target.slug) return false;
+          if (item.visibility === "removed") return false;
+          if (rawSearch.length > 0) {
+            if (!target.published || target.archived || item.visibility !== "public") return false;
+            if (queryTokens.length === 0 || !matchesSearchTokens(item, queryTokens)) return false;
+          } else if (!isManager && item.visibility !== "public") {
+            return false;
+          }
+          if (parsed.data.status && item.status !== parsed.data.status) return false;
+          if (parsed.data.kind && item.kind !== parsed.data.kind) return false;
+          if (categoryKey && item.category.trim().toLowerCase() !== categoryKey) return false;
+          return true;
+        })
+        .toSorted((a, b) => {
+          if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+          if (a.id === b.id) return 0;
+          return a.id > b.id ? -1 : 1;
+        })
         .filter((item) => {
           if (beforeCreatedAt === undefined) return true;
           if (item.createdAt < beforeCreatedAt) return true;
           if (item.createdAt > beforeCreatedAt) return false;
-          return beforeId !== undefined && item.slug < beforeId;
+          return beforeId !== undefined && item.id < beforeId;
         });
       const page = matched.slice(0, limit);
       const hasMore = matched.length > limit;
@@ -804,10 +872,62 @@ export async function startCommunityFixture(
           items: page,
           hasMore,
           ...(hasMore && last
-            ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: last.slug }
+            ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: last.id }
             : {}),
         },
       };
+    }
+
+    if (udfPath === "portal:suggestSimilar") {
+      const parsed = z
+        .object({
+          boardSlug: z.string(),
+          query: z.string(),
+          limit: z.number().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false as const,
+          errorMessage: "Arguments failed validation for portal:suggestSimilar",
+        };
+      }
+      const normalizedQuery = normalizeSearchQuery(parsed.data.query);
+      const tokens = tokenizeSearchText(normalizedQuery).filter((token) => token.length >= 2);
+      if (normalizedQuery.length < COMMUNITY_INPUT_LIMITS.feedbackTitleMin || tokens.length === 0) {
+        return { ok: true as const, value: [] };
+      }
+      const slug = parsed.data.boardSlug.trim().toLowerCase();
+      const target = boards.find((board) => board.slug === slug);
+      if (!target || !target.published || target.archived) {
+        return { ok: true as const, value: [] };
+      }
+      const limit = parsed.data.limit ?? COMMUNITY_QUERY_LIMITS.defaultSimilarLimit;
+      const scored = items
+        .filter((item) => item.projectSlug === target.slug && item.visibility === "public")
+        .map((item) => ({ item, score: scoreSimilarFeedback(item, tokens) }))
+        .filter((entry) => entry.score > 0)
+        .toSorted((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          if (b.item.createdAt !== a.item.createdAt) return b.item.createdAt - a.item.createdAt;
+          return a.item.id > b.item.id ? -1 : a.item.id < b.item.id ? 1 : 0;
+        })
+        .slice(0, limit)
+        .map(({ item }) => ({
+          id: item.id,
+          projectSlug: item.projectSlug,
+          slug: item.slug,
+          title: item.title,
+          kind: item.kind,
+          status: item.status,
+          category: item.category,
+          votes: item.votes,
+          commentCount: item.commentCount,
+          authorName: item.authorName,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+        }));
+      return { ok: true as const, value: scored };
     }
 
     if (udfPath === "portal:getItem") {
@@ -835,9 +955,12 @@ export async function startCommunityFixture(
         return { ok: true as const, value: null };
       }
       const item =
-        exampleFeedbackItems.find(
+        items.find(
           (candidate) => candidate.projectSlug === target.slug && candidate.slug === itemSlug,
         ) ?? null;
+      if (!item || item.visibility === "removed" || (!isManager && item.visibility !== "public")) {
+        return { ok: true as const, value: null };
+      }
       return { ok: true as const, value: item };
     }
 
@@ -1682,6 +1805,168 @@ export async function startCommunityFixture(
             pushAllSessions();
           };
 
+          if (message.udfPath === "portal:submitFeedback") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "unauthenticated",
+                "Sign in to perform this action.",
+              );
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                title: z.string(),
+                summary: z.string(),
+                kind: z.enum(["bug", "feature", "suggestion"]),
+                category: z.string(),
+                requestId: z.string().optional(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid request input.");
+              return;
+            }
+            const targetBoard = boards.find((candidate) => candidate.id === arg.data.boardId);
+            const isManager =
+              targetBoard !== undefined &&
+              (isUserOwner(resolved.user) ||
+                maintainerBoardIdsFor(resolved.user).includes(targetBoard.id));
+            if (!targetBoard || !targetBoard.published || targetBoard.archived) {
+              if (!targetBoard || !isManager) {
+                mutationFailure(socket, message.requestId, "not_found", "Board not found.");
+              } else {
+                mutationFailure(
+                  socket,
+                  message.requestId,
+                  "participation_disabled",
+                  "Participation is closed on this board.",
+                );
+              }
+              return;
+            }
+            if (!targetBoard.submissionsEnabled) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "participation_disabled",
+                "Participation is disabled on this board.",
+              );
+              return;
+            }
+            try {
+              const title = validateBoundedText(arg.data.title, {
+                field: "title",
+                min: COMMUNITY_INPUT_LIMITS.feedbackTitleMin,
+                max: COMMUNITY_INPUT_LIMITS.feedbackTitleMax,
+                collapseSpaces: true,
+              });
+              assertNoUnsupportedMarkup(title, "title");
+              const summary = validateBoundedText(arg.data.summary, {
+                field: "summary",
+                min: COMMUNITY_INPUT_LIMITS.feedbackSummaryMin,
+                max: COMMUNITY_INPUT_LIMITS.feedbackSummaryMax,
+                allowNewlines: true,
+              });
+              assertNoUnsupportedMarkup(summary, "summary");
+              const category = validateFeedbackCategoryForBoard(
+                arg.data.category,
+                targetBoard.categories,
+              );
+              const normalizedRequestId =
+                arg.data.requestId !== undefined
+                  ? validateRequestId(arg.data.requestId)
+                  : undefined;
+              const requestHash =
+                normalizedRequestId !== undefined
+                  ? createHash("sha256")
+                      .update(
+                        JSON.stringify({
+                          boardId: targetBoard.id,
+                          title,
+                          summary,
+                          kind: arg.data.kind,
+                          category,
+                        }),
+                      )
+                      .digest("hex")
+                  : undefined;
+              if (normalizedRequestId !== undefined && requestHash !== undefined) {
+                const receiptKey = `${targetBoard.id}:${resolved.user.id}:${normalizedRequestId}`;
+                const existingReceipt = submissionReceipts.get(receiptKey);
+                if (existingReceipt) {
+                  if (existingReceipt.requestHash !== requestHash) {
+                    mutationFailure(
+                      socket,
+                      message.requestId,
+                      "conflict",
+                      "This request ID was already used for a different submission.",
+                      { field: "requestId" },
+                    );
+                    return;
+                  }
+                  const existingItem = items.find((item) => item.id === existingReceipt.itemId);
+                  if (existingItem) {
+                    finishMutation(existingItem);
+                    return;
+                  }
+                }
+              }
+
+              itemSeq += 1;
+              const now = Date.now();
+              const slug = slugifyFeedbackTitle(title, randomBytes(6).toString("hex"));
+              const created: FeedbackItem = {
+                id: `item_${itemSeq}`,
+                boardId: targetBoard.id,
+                projectSlug: targetBoard.slug,
+                slug,
+                title,
+                summary,
+                kind: arg.data.kind,
+                status: "under_review",
+                category,
+                visibility: "public",
+                version: 1,
+                votes: 1,
+                commentCount: 0,
+                authorName: resolved.user.displayName,
+                createdAt: now,
+                updatedAt: now,
+                comments: [],
+              };
+              items.unshift(created);
+              if (normalizedRequestId !== undefined && requestHash !== undefined) {
+                const receiptKey = `${targetBoard.id}:${resolved.user.id}:${normalizedRequestId}`;
+                submissionReceipts.set(receiptKey, { requestHash, itemId: created.id });
+              }
+              finishMutation(created);
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Invalid request input.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field !== undefined ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
           if (message.udfPath === "access:createBoard") {
             const resolved = resolveSessionByToken(session.sessionToken);
             const arg = z
@@ -2281,6 +2566,56 @@ export async function startCommunityFixture(
       );
       persistState();
       if (!outage && !held) pushAllSessions();
+    },
+    setBoardSubmissionsEnabled(slug: string, enabled: boolean) {
+      boards = boards.map((board) =>
+        board.slug === slug
+          ? { ...board, submissionsEnabled: enabled, version: board.version + 1 }
+          : board,
+      );
+      persistState();
+      if (!outage && !held) pushAllSessions();
+    },
+    seedFeedbackItem(input: {
+      boardSlug: string;
+      slug?: string;
+      title: string;
+      summary: string;
+      kind: FeedbackKind;
+      status?: FeedbackStatus;
+      category: string;
+      visibility?: FeedbackVisibility;
+      authorName?: string;
+      createdAt?: number;
+    }) {
+      const target = boards.find((candidate) => candidate.slug === input.boardSlug);
+      itemSeq += 1;
+      const createdAt = input.createdAt ?? Date.now();
+      const item: FeedbackItem = {
+        id: `seed_item_${itemSeq}`,
+        ...(target ? { boardId: target.id } : {}),
+        projectSlug: input.boardSlug,
+        slug: input.slug ?? slugifyFeedbackTitle(input.title, `s${itemSeq}`),
+        title: input.title,
+        summary: input.summary,
+        kind: input.kind,
+        status: input.status ?? "under_review",
+        category: input.category,
+        visibility: input.visibility ?? "public",
+        version: 1,
+        votes: 1,
+        commentCount: 0,
+        authorName: input.authorName ?? "Seed Author",
+        createdAt,
+        updatedAt: createdAt,
+        comments: [],
+      };
+      items.push(item);
+      if (!outage && !held) pushAllSessions();
+      return item;
+    },
+    getBoardItems(boardSlug: string) {
+      return items.filter((item) => item.projectSlug === boardSlug);
     },
     setNextOAuthOutcome(outcome: ScriptedOAuthOutcome) {
       nextOAuthOutcome = outcome;

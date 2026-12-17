@@ -1,5 +1,6 @@
-import { ArrowDownWideNarrow, Clock, Inbox, MessageSquare } from "lucide-react";
+import { ArrowDownWideNarrow, Clock, Inbox, MessageSquare, Plus } from "lucide-react";
 import { formatNumber, formatRelativeTime, t } from "@kanvil/contracts/i18n";
+import { Badge } from "@kanvil/ui/badge";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
 import type { FeedbackItem } from "../../convex/exampleContent.ts";
@@ -7,6 +8,7 @@ import {
   collectBoardCategories,
   filterFeedbackItems,
   itemPath,
+  sortFeedbackItems,
   type BoardFilterState,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -15,12 +17,15 @@ import {
   BoardFilterPopover,
   hasActiveBoardFilters,
 } from "./board-filter-controls.tsx";
-import { AuthorMark, StatusPill, VotePill } from "./status-badge.tsx";
+import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
 
 export function FeedbackListView({
   boardSlug,
   configuredCategories,
   items,
+  serverFiltered = false,
+  submissionsClosed = false,
+  onRequestSubmit,
   filter,
   votedSlugs,
   onChangeFilter,
@@ -30,6 +35,9 @@ export function FeedbackListView({
   boardSlug: string;
   configuredCategories?: readonly string[] | undefined;
   items: readonly FeedbackItem[];
+  serverFiltered?: boolean;
+  submissionsClosed?: boolean;
+  onRequestSubmit?: (() => void) | undefined;
   filter: BoardFilterState;
   votedSlugs: ReadonlySet<string>;
   onChangeFilter: (next: BoardFilterState) => void;
@@ -37,22 +45,30 @@ export function FeedbackListView({
   onNavigate: (path: string) => void;
 }) {
   const categories = collectBoardCategories(configuredCategories, items);
-  const visibleItems = filterFeedbackItems(items, filter, votedSlugs);
+  const visibleItems = serverFiltered
+    ? sortFeedbackItems(items, filter.sort, votedSlugs)
+    : filterFeedbackItems(items, filter, votedSlugs);
   const hasActiveFilters = hasActiveBoardFilters(filter);
   const nextSort = filter.sort === "top" ? "recent" : "top";
 
   return (
     <section className="flex flex-1 flex-col animate-in fade-in-0">
       <div className="flex items-end justify-between gap-4 pb-5">
-        <div className="flex min-w-0 items-baseline gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
           <h1 className="min-w-0 text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
             {t("community.feedback.heading")}
           </h1>
           <span className="text-sm text-muted-foreground tabular-nums">
             {formatNumber(visibleItems.length)}
           </span>
+          {submissionsClosed && <Badge variant="outline">{t("community.submit.closed")}</Badge>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {onRequestSubmit && (
+            <IconButton label={t("community.submit.newRequest")} onClick={onRequestSubmit}>
+              <Plus />
+            </IconButton>
+          )}
           <IconButton
             label={
               filter.sort === "top"
@@ -82,7 +98,7 @@ export function FeedbackListView({
             const voted = votedSlugs.has(itemKey);
             const count = item.votes + (voted ? 1 : 0);
             return (
-              <li key={item.slug}>
+              <li key={item.id}>
                 <div className="group -mx-3 grid grid-cols-[3rem_minmax(0,1fr)] items-start gap-x-4 rounded-xl px-3 py-5 transition-colors hover:bg-muted/45">
                   <VotePill
                     title={item.title}
@@ -103,18 +119,22 @@ export function FeedbackListView({
                     <div className="min-w-0">
                       <h2
                         dir="auto"
-                        className="mb-1 text-[15px] font-medium leading-snug tracking-[-0.01em] text-foreground transition-colors group-hover:text-primary"
+                        className="mb-1 break-words text-[15px] font-medium leading-snug tracking-[-0.01em] text-foreground transition-colors group-hover:text-primary"
                       >
                         {item.title}
                       </h2>
                       <p
                         dir="auto"
-                        className="mb-3 line-clamp-2 text-[13.5px] leading-relaxed text-muted-foreground"
+                        className="mb-3 line-clamp-2 break-words text-[13.5px] leading-relaxed text-muted-foreground"
                       >
                         {item.summary}
                       </p>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
                         <StatusPill status={item.status} />
+                        <KindBadge kind={item.kind} />
+                        <span aria-hidden="true" className="text-border">
+                          /
+                        </span>
                         <span className="font-medium text-foreground/75">{item.category}</span>
                         <span aria-hidden="true" className="text-border">
                           /

@@ -1,5 +1,23 @@
 import { v } from "convex/values";
 
+export const feedbackKinds = ["bug", "feature", "suggestion"] as const;
+export type FeedbackKind = (typeof feedbackKinds)[number];
+
+export const feedbackKindValidator = v.union(
+  v.literal("bug"),
+  v.literal("feature"),
+  v.literal("suggestion"),
+);
+
+export const feedbackVisibilities = ["public", "hidden", "removed"] as const;
+export type FeedbackVisibility = (typeof feedbackVisibilities)[number];
+
+export const feedbackVisibilityValidator = v.union(
+  v.literal("public"),
+  v.literal("hidden"),
+  v.literal("removed"),
+);
+
 export const feedbackStatusValidator = v.union(
   v.literal("under_review"),
   v.literal("planned"),
@@ -46,33 +64,75 @@ export interface PortalBoard {
 }
 
 export const feedbackItemValidator = v.object({
+  id: v.string(),
+  boardId: v.optional(v.string()),
   projectSlug: v.string(),
   slug: v.string(),
   title: v.string(),
   summary: v.string(),
+  kind: feedbackKindValidator,
+  status: feedbackStatusValidator,
+  category: v.string(),
+  visibility: feedbackVisibilityValidator,
+  version: v.number(),
+  votes: v.number(),
+  commentCount: v.number(),
+  authorName: v.string(),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+  releaseTag: v.optional(v.string()),
+  comments: v.array(feedbackCommentValidator),
+});
+
+export interface FeedbackItem {
+  id: string;
+  boardId?: string;
+  projectSlug: string;
+  slug: string;
+  title: string;
+  summary: string;
+  kind: FeedbackKind;
+  status: FeedbackStatus;
+  category: string;
+  visibility: FeedbackVisibility;
+  version: number;
+  votes: number;
+  commentCount: number;
+  authorName: string;
+  createdAt: number;
+  updatedAt: number;
+  releaseTag?: string;
+  comments: readonly FeedbackComment[];
+}
+
+export const similarFeedbackItemValidator = v.object({
+  id: v.string(),
+  projectSlug: v.string(),
+  slug: v.string(),
+  title: v.string(),
+  kind: feedbackKindValidator,
   status: feedbackStatusValidator,
   category: v.string(),
   votes: v.number(),
   commentCount: v.number(),
   authorName: v.string(),
   createdAt: v.number(),
-  releaseTag: v.optional(v.string()),
-  comments: v.array(feedbackCommentValidator),
+  updatedAt: v.number(),
 });
 
-export interface FeedbackItem {
+export interface SimilarFeedbackItem {
+  id: string;
   projectSlug: string;
   slug: string;
   title: string;
-  summary: string;
+  kind: FeedbackKind;
   status: FeedbackStatus;
   category: string;
   votes: number;
   commentCount: number;
   authorName: string;
   createdAt: number;
-  releaseTag?: string;
-  comments: readonly FeedbackComment[];
+  updatedAt: number;
 }
 
 const referenceTime = Date.UTC(2026, 11, 16, 18, 0, 0);
@@ -85,34 +145,42 @@ export const exampleBoards: readonly PortalBoard[] = [
     name: "Xenon",
     summary: "Fast, keyboard-first desktop and mobile web browser.",
     accentColor: "#6366f1",
+    categories: ["Sync", "Navigation", "Reading", "Profiles", "Performance", "Security"],
   },
   {
     slug: "talaria",
     name: "Talaria",
     summary: "Dual-screen iOS workspace and reader companion.",
     accentColor: "#0d9488",
+    categories: ["Layout", "Offline", "Accessibility"],
   },
   {
     slug: "kanvil",
     name: "Kanvil",
     summary: "Self-hosted issue tracking for teams and coding agents.",
     accentColor: "#d97706",
+    categories: ["Navigation", "Workflow", "Realtime"],
   },
 ];
 
 export const exampleFeedbackItems: readonly FeedbackItem[] = [
   {
+    id: "example:xenon:vertical-tab-groups-sync",
     projectSlug: "xenon",
     slug: "vertical-tab-groups-sync",
     title: "Sync vertical tab groups across devices",
     summary:
       "Keep pinned workspaces, collapsed tab groups, and custom sidebar order in sync across desktop and mobile without losing active tab positions.",
+    kind: "feature",
     status: "in_progress",
     category: "Sync",
+    visibility: "public",
+    version: 1,
     votes: 84,
     commentCount: 3,
     authorName: "Elena Vance",
     createdAt: referenceTime - 2 * day,
+    updatedAt: referenceTime - 2 * day,
     comments: [
       {
         id: "c-vtg-1",
@@ -136,17 +204,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:xenon:keyboard-split-view-resize",
     projectSlug: "xenon",
     slug: "keyboard-split-view-resize",
     title: "Resize split-view panes from the keyboard",
     summary:
       "Add keyboard shortcuts to step pane ratios, equalize columns, and swap active panes without reaching for the pointer.",
+    kind: "feature",
     status: "planned",
     category: "Navigation",
+    visibility: "public",
+    version: 1,
     votes: 61,
     commentCount: 2,
     authorName: "Devon Patel",
     createdAt: referenceTime - 5 * day,
+    updatedAt: referenceTime - 5 * day,
     comments: [
       {
         id: "c-ksr-1",
@@ -164,17 +237,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:xenon:per-site-reader-typography",
     projectSlug: "xenon",
     slug: "per-site-reader-typography",
     title: "Remember reader mode font and width per domain",
     summary:
       "Save preferred typeface, line height, and reading column width automatically for documentation and long-form articles.",
+    kind: "suggestion",
     status: "under_review",
     category: "Reading",
+    visibility: "public",
+    version: 1,
     votes: 43,
     commentCount: 2,
     authorName: "Nadia Okafor",
     createdAt: referenceTime - 7 * day,
+    updatedAt: referenceTime - 7 * day,
     comments: [
       {
         id: "c-psr-1",
@@ -191,17 +269,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:xenon:container-profile-switcher",
     projectSlug: "xenon",
     slug: "container-profile-switcher",
     title: "Quick-switch workspace profiles from the command bar",
     summary:
       "Jump between work, personal, and test profiles with isolated cookies, extensions, and history in two keystrokes.",
+    kind: "feature",
     status: "in_progress",
     category: "Profiles",
+    visibility: "public",
+    version: 1,
     votes: 52,
     commentCount: 2,
     authorName: "Hannah Lindqvist",
     createdAt: referenceTime - 9 * day,
+    updatedAt: referenceTime - 9 * day,
     comments: [
       {
         id: "c-cps-1",
@@ -219,17 +302,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:xenon:hardware-accelerated-smooth-scroll",
     projectSlug: "xenon",
     slug: "hardware-accelerated-smooth-scroll",
     title: "Reduce scroll latency on high-refresh displays",
     summary:
       "Match compositor frame pacing on 120Hz panels when scrolling heavy web apps, canvases, and long timelines.",
+    kind: "bug",
     status: "shipped",
     category: "Performance",
+    visibility: "public",
+    version: 1,
     votes: 96,
     commentCount: 2,
     authorName: "Alex Mercer",
     createdAt: referenceTime - 14 * day - 4 * hour,
+    updatedAt: referenceTime - 14 * day - 4 * hour,
     releaseTag: "v1.4.0",
     comments: [
       {
@@ -248,17 +336,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:xenon:native-passkey-autofill-bar",
     projectSlug: "xenon",
     slug: "native-passkey-autofill-bar",
     title: "Inline passkey autofill in the command bar",
     summary:
       "Surface saved passkeys and WebAuthn prompts right below the address field with zero modal interruption.",
+    kind: "feature",
     status: "shipped",
     category: "Security",
+    visibility: "public",
+    version: 1,
     votes: 73,
     commentCount: 2,
     authorName: "Sora Takahashi",
     createdAt: referenceTime - 21 * day,
+    updatedAt: referenceTime - 21 * day,
     releaseTag: "v1.3.2",
     comments: [
       {
@@ -277,17 +370,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:talaria:hinge-aware-split-reader",
     projectSlug: "talaria",
     slug: "hinge-aware-split-reader",
     title: "Snap article and references across the fold hinge",
     summary:
       "Automatically align footnotes, code samples, and linked previews on the secondary screen when unfolded.",
+    kind: "feature",
     status: "in_progress",
     category: "Layout",
+    visibility: "public",
+    version: 1,
     votes: 48,
     commentCount: 2,
     authorName: "Maya Lin",
     createdAt: referenceTime - 3 * day,
+    updatedAt: referenceTime - 3 * day,
     comments: [
       {
         id: "c-hsr-1",
@@ -305,17 +403,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:talaria:offline-digest-queue",
     projectSlug: "talaria",
     slug: "offline-digest-queue",
     title: "Download saved threads for offline flights",
     summary:
       "Cache full article text, inline images, and highlights locally so reading lists stay readable without signal.",
+    kind: "suggestion",
     status: "planned",
     category: "Offline",
+    visibility: "public",
+    version: 1,
     votes: 37,
     commentCount: 1,
     authorName: "Lucas Ferreira",
     createdAt: referenceTime - 8 * day,
+    updatedAt: referenceTime - 8 * day,
     comments: [
       {
         id: "c-odq-1",
@@ -327,17 +430,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:talaria:dynamic-type-scaling",
     projectSlug: "talaria",
     slug: "dynamic-type-scaling",
     title: "Honor system Dynamic Type across both panes",
     summary:
       "Scale body text, metadata rows, and inline citations smoothly with iOS accessibility text sizes.",
+    kind: "bug",
     status: "shipped",
     category: "Accessibility",
+    visibility: "public",
+    version: 1,
     votes: 64,
     commentCount: 1,
     authorName: "Priya Nair",
     createdAt: referenceTime - 16 * day,
+    updatedAt: referenceTime - 16 * day,
     releaseTag: "v0.9.0",
     comments: [
       {
@@ -350,17 +458,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:kanvil:saved-view-keyboard-jump",
     projectSlug: "kanvil",
     slug: "saved-view-keyboard-jump",
     title: "Jump to saved views from the command palette",
     summary:
       "Index team and personal saved views inside Cmd+K so switching triage filters takes two keystrokes.",
+    kind: "feature",
     status: "in_progress",
     category: "Navigation",
+    visibility: "public",
+    version: 1,
     votes: 57,
     commentCount: 2,
     authorName: "Kieran Novak",
     createdAt: referenceTime - 4 * day,
+    updatedAt: referenceTime - 4 * day,
     comments: [
       {
         id: "c-svk-1",
@@ -378,17 +491,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:kanvil:batch-scope-picker",
     projectSlug: "kanvil",
     slug: "batch-scope-picker",
     title: "Bulk-assign scopes from the selection toolbar",
     summary:
       "Add or remove project scopes across all selected tickets without opening each ticket individually.",
+    kind: "suggestion",
     status: "under_review",
     category: "Workflow",
+    visibility: "public",
+    version: 1,
     votes: 31,
     commentCount: 1,
     authorName: "Hana Sato",
     createdAt: referenceTime - 10 * day,
+    updatedAt: referenceTime - 10 * day,
     comments: [
       {
         id: "c-bsp-1",
@@ -399,17 +517,22 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     ],
   },
   {
+    id: "example:kanvil:realtime-claim-badges",
     projectSlug: "kanvil",
     slug: "realtime-claim-badges",
     title: "Show active worker claims live on ticket rows",
     summary:
       "Display live worker claim state and expiry directly on the ticket list so teammates avoid duplicate work.",
+    kind: "feature",
     status: "shipped",
     category: "Realtime",
+    visibility: "public",
+    version: 1,
     votes: 69,
     commentCount: 1,
     authorName: "Tessa Kowalski",
     createdAt: referenceTime - 18 * day,
+    updatedAt: referenceTime - 18 * day,
     releaseTag: "v0.4.0",
     comments: [
       {

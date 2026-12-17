@@ -4,6 +4,7 @@ import {
   clearPrivateCommunityAuthCache,
   COMMUNITY_AUTH_ERROR_STORAGE_KEY,
   COMMUNITY_AUTH_STORAGE_PREFIX,
+  COMMUNITY_PENDING_SUBMIT_STORAGE_KEY,
   extractOtpChallenge,
   formatCommunityError,
   mapCommunityAuthError,
@@ -57,6 +58,21 @@ describe("community auth client helpers", () => {
     );
     expect(
       formatCommunityError({
+        data: { code: "unsupported_markup", field: "summary", message: "raw" },
+      }),
+    ).toBe(t("community.submit.error.unsupportedMarkup"));
+    expect(
+      formatCommunityError({
+        data: { code: "invalid_input", field: "category", message: "raw" },
+      }),
+    ).toBe(t("community.submit.error.invalidCategory"));
+    expect(
+      formatCommunityError({
+        data: { code: "conflict", field: "requestId", message: "raw" },
+      }),
+    ).toBe(t("community.submit.error.duplicateRequest"));
+    expect(
+      formatCommunityError({
         data: { code: "rate_limited", retryAfterMs: 12_400, scope: "board" },
       }),
     ).toBe(t("community.manage.error.rateLimitedRetry", { seconds: 13 }));
@@ -68,6 +84,7 @@ describe("community auth client helpers", () => {
     ]);
     const sessionStore = new Map<string, string>([
       [COMMUNITY_AUTH_ERROR_STORAGE_KEY, "access_denied"],
+      [COMMUNITY_PENDING_SUBMIT_STORAGE_KEY, "xenon"],
     ]);
     const localMock = {
       get length() {
