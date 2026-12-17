@@ -20,6 +20,7 @@ import { isPlainLeftClick } from "../lib/navigation.ts";
 
 interface DeliveryCursor {
   beforeCreatedAt: number;
+  beforeCreationTime?: number;
   beforeId?: string;
 }
 
@@ -177,6 +178,9 @@ function OlderDeliveriesPage({
     ...(boardSlug ? { boardSlug } : {}),
     ...(status ? { status } : {}),
     beforeCreatedAt: cursor.beforeCreatedAt,
+    ...(cursor.beforeCreationTime !== undefined
+      ? { beforeCreationTime: cursor.beforeCreationTime }
+      : {}),
     ...(cursor.beforeId ? { beforeId: cursor.beforeId } : {}),
     limit: 25,
   });
@@ -212,6 +216,9 @@ function OlderDeliveriesPage({
               if (result.nextBeforeCreatedAt !== undefined) {
                 onLoadMore({
                   beforeCreatedAt: result.nextBeforeCreatedAt,
+                  ...(result.nextBeforeCreationTime !== undefined
+                    ? { beforeCreationTime: result.nextBeforeCreationTime }
+                    : {}),
                   ...(result.nextBeforeId ? { beforeId: result.nextBeforeId } : {}),
                 });
               }
@@ -380,6 +387,9 @@ export function NotificationDeliveriesSection({
                     if (firstPage.nextBeforeCreatedAt !== undefined) {
                       appendCursor({
                         beforeCreatedAt: firstPage.nextBeforeCreatedAt,
+                        ...(firstPage.nextBeforeCreationTime !== undefined
+                          ? { beforeCreationTime: firstPage.nextBeforeCreationTime }
+                          : {}),
                         ...(firstPage.nextBeforeId ? { beforeId: firstPage.nextBeforeId } : {}),
                       });
                     }

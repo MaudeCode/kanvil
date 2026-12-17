@@ -31,7 +31,7 @@ import {
   type NotificationSuppressionReason,
   type NotificationUnsubscribeScope,
 } from "./exampleContent";
-import { convexId } from "./participantsHelpers";
+import { convexCreationTime, convexId } from "./participantsHelpers";
 import {
   COMMUNITY_NOTIFICATIONS_BASE_PATH,
   COMMUNITY_NOTIFICATION_LIMITS,
@@ -45,7 +45,6 @@ import {
   isBoardPublished,
   isCommentWithdrawn,
   isFeedbackItemPublished,
-  mergeDescendingByCreatedAt,
   normalizeSearchQuery,
   tokenizeSearchText,
   validateBoundedText,
@@ -164,6 +163,7 @@ export const listSubscriptionsResultValidator = v.object({
   ),
   hasMore: v.boolean(),
   nextBeforeCreatedAt: v.optional(v.number()),
+  nextBeforeCreationTime: v.optional(v.number()),
   nextBeforeId: v.optional(v.string()),
 });
 
@@ -206,6 +206,7 @@ export const listOperatorDeliveriesResultValidator = v.object({
   entries: v.array(operatorDeliveryEntryValidator),
   hasMore: v.boolean(),
   nextBeforeCreatedAt: v.optional(v.number()),
+  nextBeforeCreationTime: v.optional(v.number()),
   nextBeforeId: v.optional(v.string()),
 });
 
@@ -307,27 +308,78 @@ async function hashUnsubscribeToken(rawToken: string): Promise<string> {
 }
 
 function isAfterAscendingCursor(
-  row: { readonly createdAt: number },
+  row: { readonly createdAt: number; readonly _creationTime: number },
   rowId: string,
   afterCreatedAt: number | undefined,
+  afterCreationTime: number | undefined,
   afterId: string | undefined,
 ): boolean {
   if (afterCreatedAt === undefined) return true;
   if (row.createdAt > afterCreatedAt) return true;
   if (row.createdAt < afterCreatedAt) return false;
+  if (afterCreationTime !== undefined) {
+    const rowCreationTime = convexCreationTime(row);
+    if (rowCreationTime > afterCreationTime) return true;
+    if (rowCreationTime < afterCreationTime) return false;
+  }
   return afterId !== undefined && rowId > afterId;
 }
 
 function isBeforeDescendingCursor(
-  row: { readonly createdAt: number },
+  row: { readonly createdAt: number; readonly _creationTime: number },
   rowId: string,
   beforeCreatedAt: number | undefined,
+  beforeCreationTime: number | undefined,
   beforeId: string | undefined,
 ): boolean {
   if (beforeCreatedAt === undefined) return true;
   if (row.createdAt < beforeCreatedAt) return true;
   if (row.createdAt > beforeCreatedAt) return false;
+  if (beforeCreationTime !== undefined) {
+    const rowCreationTime = convexCreationTime(row);
+    if (rowCreationTime < beforeCreationTime) return true;
+    if (rowCreationTime > beforeCreationTime) return false;
+  }
   return beforeId !== undefined && rowId < beforeId;
+}
+
+// Merges already index-sorted descending lists strictly matching Convex's (createdAt DESC, _creationTime DESC, _id DESC) order.
+function mergeDescendingByIndexOrder<
+  T extends { readonly createdAt: number; readonly _creationTime: number; readonly _id: string },
+>(sortedLists: readonly (readonly T[])[], limit: number): T[] {
+  const cursors = sortedLists.map(() => 0);
+  const merged: T[] = [];
+  while (merged.length < limit) {
+    let bestList = -1;
+    let bestItem: T | undefined;
+    for (let i = 0; i < sortedLists.length; i += 1) {
+      const list = sortedLists[i];
+      const cursor = cursors[i] ?? 0;
+      const candidate = list?.[cursor];
+      if (!candidate) continue;
+      if (!bestItem) {
+        bestItem = candidate;
+        bestList = i;
+        continue;
+      }
+      const candidateCreationTime = convexCreationTime(candidate);
+      const bestCreationTime = convexCreationTime(bestItem);
+      const isBetter =
+        candidate.createdAt > bestItem.createdAt ||
+        (candidate.createdAt === bestItem.createdAt &&
+          (candidateCreationTime > bestCreationTime ||
+            (candidateCreationTime === bestCreationTime &&
+              convexId(candidate) > convexId(bestItem))));
+      if (isBetter) {
+        bestItem = candidate;
+        bestList = i;
+      }
+    }
+    if (bestList === -1 || !bestItem) break;
+    merged.push(bestItem);
+    cursors[bestList] = (cursors[bestList] ?? 0) + 1;
+  }
+  return merged;
 }
 
 function isPreferenceEnabledForKind(
@@ -605,7 +657,15 @@ export const processEventFanoutBatch = internalMutation({
     let hasMore = false;
     for await (const sub of stream) {
       const subId = convexId(sub);
-      if (!isAfterAscendingCursor(sub, subId, event.fanoutCursorCreatedAt, event.fanoutCursorId)) {
+      if (
+        !isAfterAscendingCursor(
+          sub,
+          subId,
+          event.fanoutCursorCreatedAt,
+          event.fanoutCursorCreationTime,
+          event.fanoutCursorId,
+        )
+      ) {
         continue;
       }
       if (batch.length < batchSize) {
@@ -658,6 +718,7 @@ export const processEventFanoutBatch = internalMutation({
     if (hasMore && lastSub) {
       await ctx.db.patch(args.eventId, {
         fanoutCursorCreatedAt: lastSub.createdAt,
+        fanoutCursorCreationTime: convexCreationTime(lastSub),
         fanoutCursorId: convexId(lastSub),
         updatedAt: now,
       });
@@ -1287,6 +1348,7 @@ export const listMySubscriptions = query({
     q: v.optional(v.string()),
     limit: v.optional(v.number()),
     beforeCreatedAt: v.optional(v.number()),
+    beforeCreationTime: v.optional(v.number()),
     beforeId: v.optional(v.string()),
   },
   returns: listSubscriptionsResultValidator,
@@ -1303,6 +1365,13 @@ export const listMySubscriptions = query({
     const filterBoardSlug = args.boardSlug?.trim().toLowerCase() || undefined;
     const normalizedSearch = args.q ? normalizeSearchQuery(args.q) : "";
     const searchTokens = tokenizeSearchText(normalizedSearch);
+
+    let cursorCreationTime = args.beforeCreationTime;
+    if (cursorCreationTime === undefined && args.beforeId !== undefined) {
+      const normalizedBeforeId = ctx.db.normalizeId("feedbackSubscriptions", args.beforeId);
+      const cursorDoc = normalizedBeforeId ? await ctx.db.get(normalizedBeforeId) : null;
+      cursorCreationTime = cursorDoc ? convexCreationTime(cursorDoc) : undefined;
+    }
 
     const allUserSubs = await ctx.db
       .query("feedbackSubscriptions")
@@ -1338,7 +1407,15 @@ export const listMySubscriptions = query({
         const haystack = `${item.title} ${item.category} ${board.name} ${board.slug}`.toLowerCase();
         if (!searchTokens.every((token) => haystack.includes(token))) continue;
       }
-      if (!isBeforeDescendingCursor(sub, convexId(sub), args.beforeCreatedAt, args.beforeId)) {
+      if (
+        !isBeforeDescendingCursor(
+          sub,
+          convexId(sub),
+          args.beforeCreatedAt,
+          cursorCreationTime,
+          args.beforeId,
+        )
+      ) {
         continue;
       }
       matched.push({ sub, board, item });
@@ -1371,7 +1448,11 @@ export const listMySubscriptions = query({
       boards: sortedBoards,
       hasMore,
       ...(hasMore && last
-        ? { nextBeforeCreatedAt: last.sub.createdAt, nextBeforeId: convexId(last.sub) }
+        ? {
+            nextBeforeCreatedAt: last.sub.createdAt,
+            nextBeforeCreationTime: convexCreationTime(last.sub),
+            nextBeforeId: convexId(last.sub),
+          }
         : {}),
     };
   },
@@ -1499,8 +1580,25 @@ export const inspectUnsubscribeToken = query({
       }
     }
 
+    let stillActiveConsent = false;
+    if (record.scope === "request" && record.feedbackItemId) {
+      const existingSub = await ctx.db
+        .query("feedbackSubscriptions")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", record.feedbackItemId!).eq("authUserId", record.authUserId),
+        )
+        .unique();
+      stillActiveConsent = existingSub !== null;
+    } else if (record.scope === "all_activity") {
+      const prefs = await loadEffectivePreferences(ctx, record.authUserId);
+      stillActiveConsent = prefs.emailEnabled;
+    }
+
     return {
-      status: record.redeemedAt !== undefined ? ("already_used" as const) : ("valid" as const),
+      status:
+        record.redeemedAt !== undefined && !stillActiveConsent
+          ? ("already_used" as const)
+          : ("valid" as const),
       scope: record.scope,
       ...(boardSlug !== undefined ? { boardSlug } : {}),
       ...(boardName !== undefined ? { boardName } : {}),
@@ -1598,7 +1696,7 @@ async function redeemUnsubscribeTokenCore(ctx: MutationCtx, rawToken: string) {
     }
   }
 
-  if (record.redeemedAt === undefined) {
+  if (record.redeemedAt === undefined || !alreadyUnsubscribed) {
     await ctx.db.patch(convexId(record), { redeemedAt: now });
   }
 
@@ -1712,6 +1810,7 @@ export const listOperatorDeliveries = query({
     eventKind: v.optional(notificationEventKindValidator),
     limit: v.optional(v.number()),
     beforeCreatedAt: v.optional(v.number()),
+    beforeCreationTime: v.optional(v.number()),
     beforeId: v.optional(v.string()),
   },
   returns: listOperatorDeliveriesResultValidator,
@@ -1725,6 +1824,13 @@ export const listOperatorDeliveries = query({
             max: COMMUNITY_NOTIFICATION_LIMITS.maxListLimit,
           })
         : COMMUNITY_NOTIFICATION_LIMITS.defaultListLimit;
+
+    let cursorCreationTime = args.beforeCreationTime;
+    if (cursorCreationTime === undefined && args.beforeId !== undefined) {
+      const normalizedBeforeId = ctx.db.normalizeId("notificationDeliveries", args.beforeId);
+      const cursorDoc = normalizedBeforeId ? await ctx.db.get(normalizedBeforeId) : null;
+      cursorCreationTime = cursorDoc ? convexCreationTime(cursorDoc) : undefined;
+    }
 
     let targetBoards: Doc<"boards">[];
     if (args.boardId !== undefined) {
@@ -1803,7 +1909,15 @@ export const listOperatorDeliveries = query({
       const boardMatched: Doc<"notificationDeliveries">[] = [];
       for await (const row of stream) {
         if (args.eventKind && row.eventKind !== args.eventKind) continue;
-        if (!isBeforeDescendingCursor(row, convexId(row), args.beforeCreatedAt, args.beforeId)) {
+        if (
+          !isBeforeDescendingCursor(
+            row,
+            convexId(row),
+            args.beforeCreatedAt,
+            cursorCreationTime,
+            args.beforeId,
+          )
+        ) {
           continue;
         }
         boardMatched.push(row);
@@ -1812,7 +1926,7 @@ export const listOperatorDeliveries = query({
       perBoardLists.push(boardMatched);
     }
 
-    const merged = mergeDescendingByCreatedAt(perBoardLists, limit + 1);
+    const merged = mergeDescendingByIndexOrder(perBoardLists, limit + 1);
     const hasMore = merged.length > limit;
     const page = merged.slice(0, limit);
     const last = page[page.length - 1];
@@ -1847,7 +1961,11 @@ export const listOperatorDeliveries = query({
       })),
       hasMore,
       ...(hasMore && last
-        ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: convexId(last) }
+        ? {
+            nextBeforeCreatedAt: last.createdAt,
+            nextBeforeCreationTime: convexCreationTime(last),
+            nextBeforeId: convexId(last),
+          }
         : {}),
     };
   },

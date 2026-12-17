@@ -770,6 +770,30 @@ describe("community subscriptions and consent-based email notifications", () => 
     const aliceSubsAfter = await alice.client.query(api.notifications.listMySubscriptions, {});
     expect(aliceSubsAfter.subscriptions.map((s) => s.itemSlug)).toEqual([item2.slug]);
 
+    // Immediately after redeeming, inspection shows already_used; if Alice later re-follows item1,
+    // inspecting the same unexpired link rechecks live consent and returns valid so she can unsubscribe again.
+    const alreadyUsedReq = await t.query(api.notifications.inspectUnsubscribeToken, {
+      token: aliceTokens.requestToken,
+    });
+    expect(alreadyUsedReq.status).toBe("already_used");
+    await alice.client.mutation(api.notifications.setFollowing, {
+      boardId: xenon.boardId,
+      feedbackItemId: item1.id,
+      following: true,
+    });
+    const refollowedInspect = await t.query(api.notifications.inspectUnsubscribeToken, {
+      token: aliceTokens.requestToken,
+    });
+    expect(refollowedInspect.status).toBe("valid");
+    await t.mutation(api.notifications.redeemUnsubscribeToken, {
+      token: aliceTokens.requestToken,
+    });
+    const aliceSubsAfterSecondRedeem = await alice.client.query(
+      api.notifications.listMySubscriptions,
+      {},
+    );
+    expect(aliceSubsAfterSecondRedeem.subscriptions.map((s) => s.itemSlug)).toEqual([item2.slug]);
+
     // RFC 8058 one-click HTTP POST with all_activity token disables Alice's activity emails with ZERO Set-Cookie!
     const oneClickRes = await t.fetch(
       `${COMMUNITY_NOTIFICATIONS_BASE_PATH}/unsubscribe?token=${encodeURIComponent(aliceTokens.allToken)}`,
@@ -779,6 +803,29 @@ describe("community subscriptions and consent-based email notifications", () => 
     expect(oneClickRes.headers.getSetCookie()).toEqual([]);
     const alicePrefs = await alice.client.query(api.notifications.getPreferences, {});
     expect(alicePrefs.emailEnabled).toBe(false);
+
+    // Same live consent recheck for all_activity tokens after re-enabling activity emails.
+    expect(
+      (
+        await t.query(api.notifications.inspectUnsubscribeToken, {
+          token: aliceTokens.allToken,
+        })
+      ).status,
+    ).toBe("already_used");
+    await alice.client.mutation(api.notifications.updatePreferences, { emailEnabled: true });
+    expect(
+      (
+        await t.query(api.notifications.inspectUnsubscribeToken, {
+          token: aliceTokens.allToken,
+        })
+      ).status,
+    ).toBe("valid");
+    await t.mutation(api.notifications.redeemUnsubscribeToken, {
+      token: aliceTokens.allToken,
+    });
+    expect((await alice.client.query(api.notifications.getPreferences, {})).emailEnabled).toBe(
+      false,
+    );
 
     // Authentication OTP mail stays completely independent even when activity emails are disabled!
     const otpCountBefore = sentOtpMail.length;
@@ -932,6 +979,53 @@ describe("community subscriptions and consent-based email notifications", () => 
       action: "notification.delivery_retry",
     });
     expect(audits.entries).toHaveLength(1);
+
+    // Verify operator delivery pagination across timestamp ties (same createdAt in one fanout batch):
+    // every delivery across all pages is visited exactly once with zero duplicates and zero skips.
+    const extraFollowers = [];
+    for (const n of [1, 2, 3, 4, 5]) {
+      extraFollowers.push(await registerVerifiedMember(`tie-${n}@example.test`, `Tie User ${n}`));
+    }
+    for (const follower of extraFollowers) {
+      await follower.client.mutation(api.notifications.setFollowing, {
+        boardId: xenon.boardId,
+        feedbackItemId: item1.id,
+        following: true,
+      });
+    }
+    const tieReply = await bob.client.mutation(api.comments.create, {
+      boardId: xenon.boardId,
+      feedbackItemId: item1.id,
+      body: "Fanout tie-breaking pagination check.",
+    });
+    await runScheduledBatch();
+
+    const pagedTieIds: string[] = [];
+    let cursorCreatedAt: number | undefined;
+    let cursorCreationTime: number | undefined;
+    let cursorId: string | undefined;
+    let guard = 0;
+    while (guard < 10) {
+      guard += 1;
+      const page = await owner.client.query(api.notifications.listOperatorDeliveries, {
+        boardId: xenon.boardId,
+        limit: 2,
+        ...(cursorCreatedAt !== undefined ? { beforeCreatedAt: cursorCreatedAt } : {}),
+        ...(cursorCreationTime !== undefined ? { beforeCreationTime: cursorCreationTime } : {}),
+        ...(cursorId !== undefined ? { beforeId: cursorId } : {}),
+      });
+      for (const entry of page.entries) {
+        if (entry.commentId === tieReply.id) {
+          pagedTieIds.push(entry.id);
+        }
+      }
+      if (!page.hasMore) break;
+      cursorCreatedAt = page.nextBeforeCreatedAt;
+      cursorCreationTime = page.nextBeforeCreationTime;
+      cursorId = page.nextBeforeId;
+    }
+    expect(pagedTieIds).toHaveLength(6);
+    expect(new Set(pagedTieIds).size).toBe(6);
 
     // Deleting item1 removes Alice's subscription cleanly.
     await owner.client.mutation(api.portal.deleteFeedbackItem, {

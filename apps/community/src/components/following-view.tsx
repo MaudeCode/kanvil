@@ -91,6 +91,7 @@ interface ExtraSubscriptionsState {
   }[];
   hasMore: boolean;
   nextBeforeCreatedAt?: number;
+  nextBeforeCreationTime?: number;
   nextBeforeId?: string;
 }
 
@@ -161,6 +162,9 @@ function AuthenticatedFollowingView({
   const nextBeforeCreatedAt = activeExtra
     ? activeExtra.nextBeforeCreatedAt
     : listResult.nextBeforeCreatedAt;
+  const nextBeforeCreationTime = activeExtra
+    ? activeExtra.nextBeforeCreationTime
+    : listResult.nextBeforeCreationTime;
   const nextBeforeId = activeExtra ? activeExtra.nextBeforeId : listResult.nextBeforeId;
   const hasActiveFilters = Boolean(filter.q.trim() || filter.board);
 
@@ -214,6 +218,9 @@ function AuthenticatedFollowingView({
         ...(filter.board ? { boardSlug: filter.board } : {}),
         ...(safeQuery ? { q: safeQuery } : {}),
         beforeCreatedAt: nextBeforeCreatedAt,
+        ...(nextBeforeCreationTime !== undefined
+          ? { beforeCreationTime: nextBeforeCreationTime }
+          : {}),
         ...(nextBeforeId ? { beforeId: nextBeforeId } : {}),
         limit: 25,
       });
@@ -226,6 +233,9 @@ function AuthenticatedFollowingView({
           hasMore: next.hasMore,
           ...(next.nextBeforeCreatedAt !== undefined
             ? { nextBeforeCreatedAt: next.nextBeforeCreatedAt }
+            : {}),
+          ...(next.nextBeforeCreationTime !== undefined
+            ? { nextBeforeCreationTime: next.nextBeforeCreationTime }
             : {}),
           ...(next.nextBeforeId ? { nextBeforeId: next.nextBeforeId } : {}),
         };

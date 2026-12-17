@@ -459,6 +459,7 @@ export default defineSchema({
     releaseTag: v.optional(v.string()),
     fanoutStatus: v.union(v.literal("pending"), v.literal("completed")),
     fanoutCursorCreatedAt: v.optional(v.number()),
+    fanoutCursorCreationTime: v.optional(v.number()),
     fanoutCursorId: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),

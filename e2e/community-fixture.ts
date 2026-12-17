@@ -2746,10 +2746,21 @@ export async function startCommunityFixture(
           itemTitle = item.title;
         }
       }
+      let stillActiveConsent = false;
+      if (record.scope === "request" && record.feedbackItemId) {
+        stillActiveConsent = fixtureSubscriptions.some(
+          (sub) => sub.feedbackItemId === record.feedbackItemId && sub.userId === record.authUserId,
+        );
+      } else if (record.scope === "all_activity") {
+        stillActiveConsent = getEffectiveFixturePrefs(record.authUserId).emailEnabled;
+      }
       return {
         ok: true as const,
         value: {
-          status: record.redeemedAt !== undefined ? ("already_used" as const) : ("valid" as const),
+          status:
+            record.redeemedAt !== undefined && !stillActiveConsent
+              ? ("already_used" as const)
+              : ("valid" as const),
           scope: record.scope,
           ...(boardSlug ? { boardSlug } : {}),
           ...(boardName ? { boardName } : {}),
