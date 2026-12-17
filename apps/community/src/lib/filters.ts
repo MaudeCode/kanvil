@@ -143,6 +143,10 @@ export function filterBoards(boards: readonly PortalBoard[], query: string): Por
   );
 }
 
+export function normalizeCategoryKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
 export function collectBoardCategories(
   configuredCategories: readonly string[] | undefined,
   items: readonly FeedbackItem[],
@@ -152,7 +156,7 @@ export function collectBoardCategories(
   const add = (value: string) => {
     const trimmed = value.trim();
     if (!trimmed) return;
-    const key = trimmed.toLowerCase();
+    const key = normalizeCategoryKey(trimmed);
     if (seen.has(key)) return;
     seen.add(key);
     result.push(trimmed);
@@ -172,9 +176,10 @@ export function filterFeedbackItems(
   votedSlugs: ReadonlySet<string> = new Set(),
 ): FeedbackItem[] {
   const needle = state.q.trim().toLowerCase();
+  const targetCategory = state.category ? normalizeCategoryKey(state.category) : null;
   const matched = items.filter((item) => {
     if (state.status && item.status !== state.status) return false;
-    if (state.category && item.category !== state.category) return false;
+    if (targetCategory && normalizeCategoryKey(item.category) !== targetCategory) return false;
     if (needle) {
       const haystack =
         `${item.title} ${item.summary} ${item.category} ${item.authorName}`.toLowerCase();

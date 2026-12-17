@@ -5,7 +5,7 @@ import { Button } from "@kanvil/ui/button";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
-import { feedbackStatuses, type BoardFilterState } from "../lib/filters.ts";
+import { feedbackStatuses, normalizeCategoryKey, type BoardFilterState } from "../lib/filters.ts";
 import { statusStyles } from "./status-badge.tsx";
 
 export function hasActiveBoardFilters(filter: BoardFilterState): boolean {
@@ -92,21 +92,26 @@ export function BoardFilterPopover({
               >
                 {t("community.feedback.allCategories")}
               </Button>
-              {categories.map((category) => (
-                <Button
-                  key={category}
-                  size="xs"
-                  variant={filter.category === category ? "secondary" : "ghost"}
-                  onClick={() =>
-                    onChange({
-                      ...filter,
-                      category: filter.category === category ? null : category,
-                    })
-                  }
-                >
-                  {category}
-                </Button>
-              ))}
+              {categories.map((category) => {
+                const selected =
+                  filter.category !== null &&
+                  normalizeCategoryKey(filter.category) === normalizeCategoryKey(category);
+                return (
+                  <Button
+                    key={category}
+                    size="xs"
+                    variant={selected ? "secondary" : "ghost"}
+                    onClick={() =>
+                      onChange({
+                        ...filter,
+                        category: selected ? null : category,
+                      })
+                    }
+                  >
+                    {category}
+                  </Button>
+                );
+              })}
             </div>
           </div>
         )}

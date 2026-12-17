@@ -140,6 +140,15 @@ describe("community multi-board routing and filters", () => {
     });
     expect(byQuery.map((item) => item.slug)).toEqual(["per-site-reader-typography"]);
 
+    // Case-insensitive category matching stays aligned with collectBoardCategories deduplication.
+    const byLowercaseCategory = filterFeedbackItems(xenonItems, {
+      q: "",
+      status: null,
+      category: "sync",
+      sort: "top",
+    });
+    expect(byLowercaseCategory.map((item) => item.slug)).toEqual(["vertical-tab-groups-sync"]);
+
     expect(collectBoardCategories(["Performance", "Sync", "Accessibility"], xenonItems)).toEqual([
       "Performance",
       "Sync",
