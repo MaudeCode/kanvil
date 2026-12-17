@@ -339,3 +339,149 @@ test("supports community email-code registration, explicit OAuth linking with pr
     await fixture.close();
   }
 });
+
+test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-filtered audit trail, live revocation, and foldable management layout", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const seeded = fixture.seedParticipant({
+    email: "sam-maintainer@example.test",
+    displayName: "Sam Maintainer",
+  });
+
+  try {
+    // Guests visiting /manage see a localized refusal alert requiring sign-in.
+    await page.goto(`${fixture.url}manage`);
+    await expect(
+      page.getByRole("heading", { name: "Manage", level: 1, exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText("Sign in to manage boards and access.");
+
+    // Sign in as the first user via email code -> receives zero admin rights, sees bootstrap form.
+    await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
+    const signInDialog = page.getByRole("dialog");
+    await signInDialog.getByLabel("Email").fill("owner@example.test");
+    await signInDialog.getByRole("button", { name: "Send code" }).click();
+    const ownerOtp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    await signInDialog.getByLabel("6-digit code").fill(ownerOtp);
+    await signInDialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(signInDialog).toHaveCount(0);
+
+    // Submitting a token before an operator arms bootstrap shows localized refusal.
+    await page.getByLabel("Bootstrap token").fill("invalid-token-0123456789abcdef");
+    await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Owner bootstrap has not been armed by an operator.",
+    );
+
+    // Operator issues one-use token -> wrong token refused, valid token promotes verified owner.
+    const validToken = fixture.issueBootstrapToken();
+    await page.getByLabel("Bootstrap token").fill("wrong-token-0123456789abcdef0123");
+    await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("That bootstrap token is invalid.");
+
+    await page.getByLabel("Bootstrap token").fill(validToken);
+    await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(page.getByText("Boards & grants", { exact: true })).toBeVisible();
+    await expect(page.getByText("Accounts & owners", { exact: true })).toBeVisible();
+    await expect(page.getByText("Write limits", { exact: true })).toBeVisible();
+
+    // Attempting to revoke the last active owner surfaces the localized last-owner refusal.
+    await page
+      .getByRole("button", { name: "Revoke owner from Community member", exact: true })
+      .click();
+    await expect(page.getByRole("alert")).toContainText(
+      "At least one active installation owner must remain.",
+    );
+    await page.getByRole("alert").getByRole("button", { name: "Close", exact: true }).click();
+
+    // Owner grants board-scoped maintainer rights on Xenon to Sam Maintainer.
+    await page.getByRole("button", { name: "Grant maintainer · Xenon", exact: true }).click();
+    const grantDialog = page.getByRole("dialog");
+    await grantDialog.getByLabel("Existing account").selectOption(seeded.handle);
+    await grantDialog.getByRole("button", { name: "Grant", exact: true }).click();
+    await expect(grantDialog).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Revoke maintainer for Sam Maintainer", exact: true }),
+    ).toBeVisible();
+
+    // Owner updates installation write limits and sees saved status.
+    await page.getByLabel("Account max writes").fill("15");
+    await page.getByLabel("Board max writes").fill("60");
+    await page.getByRole("button", { name: "Save limits", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("Saved");
+
+    // URL-synced management filters work via the unified Filters popup and removable chips.
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: "Xenon", exact: true }).click();
+    await page.getByRole("button", { name: "Maintainer granted", exact: true }).click();
+    await expect(page).toHaveURL(/\/manage\?board=xenon&action=board_grant\.grant$/);
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText("Granted maintainer access on Xenon to Sam Maintainer"),
+    ).toBeVisible();
+
+    // Switching language translates generated audit summaries while preserving board and display names.
+    await page.getByRole("button", { name: "Language", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Deutsch", exact: true }).click();
+    await expect(
+      page.getByText("Betreuer-Zugriff auf Xenon an Sam Maintainer erteilt"),
+    ).toBeVisible();
+    await page.getByRole("button", { name: de("common.language.label"), exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "English", exact: true }).click();
+    await expect(
+      page.getByText("Granted maintainer access on Xenon to Sam Maintainer"),
+    ).toBeVisible();
+
+    // Verify management UI fits desktop, phone 390px, and foldable viewports in light and dark modes.
+    for (const mode of ["light", "dark"] as const) {
+      await page.getByRole("button", { name: "Appearance", exact: true }).click();
+      await page
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(page)).toBe(true);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Clear URL filters, sign out owner, sign in as Sam Maintainer -> sees ONLY Xenon, then live revocation refuses session.
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(page).toHaveURL(/\/manage$/);
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+
+    await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
+    const samDialog = page.getByRole("dialog");
+    await samDialog.getByLabel("Email").fill("sam-maintainer@example.test");
+    await samDialog.getByRole("button", { name: "Send code" }).click();
+    const samOtp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    await samDialog.getByLabel("6-digit code").fill(samOtp);
+    await samDialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(samDialog).toHaveCount(0);
+
+    await expect(page.getByText("Maintainer", { exact: true })).toBeVisible();
+    await expect(page.getByText("/xenon", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("/talaria", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Accounts & owners", { exact: true })).toHaveCount(0);
+
+    // Live revocation of Sam's grant while session stays open immediately shows refusal alert.
+    fixture.revokeBoardMaintainerLive("xenon", seeded.handle);
+    await expect(page.getByRole("alert")).toContainText(
+      "You do not have permission to perform this management action.",
+    );
+  } finally {
+    await fixture.close();
+  }
+});

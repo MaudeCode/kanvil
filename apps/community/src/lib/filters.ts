@@ -1,4 +1,5 @@
 import type { FeedbackItem, FeedbackStatus, PortalBoard } from "../../convex/exampleContent.ts";
+import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
 
 export const feedbackStatuses: readonly FeedbackStatus[] = [
   "under_review",
@@ -20,8 +21,15 @@ export interface BoardFilterState {
   category: string | null;
 }
 
+export interface ManageFilterState {
+  q: string;
+  board: string | null;
+  action: CommunityAuditAction | null;
+}
+
 export type PortalRouteState =
   | { kind: "directory"; q: string }
+  | ({ kind: "manage" } & ManageFilterState)
   | ({ kind: "board"; boardSlug: string; view: PortalView } & BoardFilterState)
   | { kind: "item"; boardSlug: string; itemSlug: string };
 
@@ -30,6 +38,11 @@ const isFeedbackStatus = (value: string | null): value is FeedbackStatus =>
 
 const isFeedbackSort = (value: string | null): value is FeedbackSort =>
   feedbackSorts.some((candidate) => candidate === value);
+
+const isAuditAction = (value: string | null): value is CommunityAuditAction =>
+  communityAuditActions.some((candidate) => candidate === value);
+
+export const managePath = "/manage";
 
 function decodeSegment(segment: string): string {
   try {
@@ -55,6 +68,17 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
 
   if (segments.length === 0) {
     return { kind: "directory", q };
+  }
+
+  if (segments[0] === "manage") {
+    const rawBoard = params.get("board")?.trim() ?? "";
+    const rawAction = params.get("action");
+    return {
+      kind: "manage",
+      q,
+      board: rawBoard.length > 0 ? rawBoard : null,
+      action: isAuditAction(rawAction) ? rawAction : null,
+    };
   }
 
   const boardSlug = segments[0] ?? "";
@@ -86,6 +110,14 @@ export function serializePortalLocation(state: PortalRouteState): string {
     if (state.q.trim()) params.set("q", state.q.trim());
     const query = params.toString();
     return query ? `/?${query}` : "/";
+  }
+
+  if (state.kind === "manage") {
+    if (state.q.trim()) params.set("q", state.q.trim());
+    if (state.board) params.set("board", state.board);
+    if (state.action) params.set("action", state.action);
+    const query = params.toString();
+    return query ? `${managePath}?${query}` : managePath;
   }
 
   if (state.kind === "item") {

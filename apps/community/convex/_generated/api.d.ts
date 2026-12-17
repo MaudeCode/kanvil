@@ -13,14 +13,17 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as access from "../access.js";
 import type * as auth from "../auth.js";
 import type * as authComponent from "../authComponent.js";
 import type * as authEnv from "../authEnv.js";
+import type * as authz from "../authz.js";
 import type * as exampleContent from "../exampleContent.js";
 import type * as http from "../http.js";
 import type * as mail from "../mail.js";
 import type * as participants from "../participants.js";
 import type * as participantsHelpers from "../participantsHelpers.js";
+import type * as policy from "../policy.js";
 import type * as portal from "../portal.js";
 import type * as redaction from "../redaction.js";
 
@@ -33,14 +36,17 @@ import type * as redaction from "../redaction.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  access: typeof access;
   auth: typeof auth;
   authComponent: typeof authComponent;
   authEnv: typeof authEnv;
+  authz: typeof authz;
   exampleContent: typeof exampleContent;
   http: typeof http;
   mail: typeof mail;
   participants: typeof participants;
   participantsHelpers: typeof participantsHelpers;
+  policy: typeof policy;
   portal: typeof portal;
   redaction: typeof redaction;
 }>;

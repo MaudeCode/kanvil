@@ -19,6 +19,12 @@ import {
   type CommunityAuthEnvInput,
   type CommunitySocialProviderId,
 } from "./authEnv";
+import {
+  enforceWriteRateLimit,
+  ensureParticipantRecord,
+  getBootstrapAvailability,
+  resolveActor,
+} from "./authz";
 import type { CommunityMailAdapter } from "./mail";
 import {
   convexId,
@@ -28,6 +34,7 @@ import {
   toPublicParticipant,
   type PublicParticipant,
 } from "./participantsHelpers";
+import { communityError } from "./policy";
 import { redactLogValue, redactSensitiveText } from "./redaction";
 
 export { authComponent };
@@ -632,6 +639,13 @@ export const viewer = query({
           linkedAt: v.number(),
         }),
       ),
+      access: v.object({
+        suspended: v.boolean(),
+        isOwner: v.boolean(),
+        maintainerBoardIds: v.array(v.string()),
+        hasOwner: v.boolean(),
+        canClaimBootstrap: v.boolean(),
+      }),
     }),
   ),
   handler: async (ctx) => {
@@ -643,10 +657,16 @@ export const viewer = query({
       };
     }
     const authUserId = convexId(authUser);
-    const existing = await ctx.db
-      .query("participants")
-      .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
-      .unique();
+    const [actor, bootstrap, accountsRaw] = await Promise.all([
+      resolveActor(ctx),
+      getBootstrapAvailability(ctx),
+      ctx.runQuery(components.betterAuth.adapter.findMany, {
+        model: "account",
+        where: [{ field: "userId", value: authUserId }],
+        paginationOpts: { cursor: null, numItems: 20 },
+      }) as Promise<unknown>,
+    ]);
+    const existing = actor.authenticated ? actor.participant : null;
     const avatarUrl = sanitizeAvatarUrl(authUser.image);
     const participant = existing
       ? toPublicParticipant(existing)
@@ -655,11 +675,6 @@ export const viewer = query({
           displayName: sanitizePublicDisplayName(authUser.name),
           ...(avatarUrl ? { avatarUrl } : {}),
         };
-    const accountsRaw: unknown = await ctx.runQuery(components.betterAuth.adapter.findMany, {
-      model: "account",
-      where: [{ field: "userId", value: authUserId }],
-      paginationOpts: { cursor: null, numItems: 20 },
-    });
     const parsedAccounts = linkedAccountsPageSchema.safeParse(accountsRaw);
     const linkedProviders: { providerId: CommunitySocialProviderId; linkedAt: number }[] = [];
     if (parsedAccounts.success) {
@@ -678,6 +693,18 @@ export const viewer = query({
       email: authUser.email,
       emailCodeEnabled: existing?.emailCodeEnabled ?? false,
       linkedProviders,
+      access: {
+        suspended: actor.authenticated ? actor.suspended : false,
+        isOwner: actor.authenticated ? actor.isOwner : false,
+        maintainerBoardIds: actor.authenticated ? [...actor.maintainerBoardIds] : [],
+        hasOwner: bootstrap.hasOwner,
+        canClaimBootstrap:
+          actor.authenticated &&
+          !actor.suspended &&
+          actor.emailVerified &&
+          !bootstrap.hasOwner &&
+          bootstrap.bootstrapArmed,
+      },
     };
   },
 });
@@ -686,12 +713,14 @@ export const ensureParticipant = mutation({
   args: {},
   returns: v.union(v.null(), publicParticipantValidator),
   handler: async (ctx): Promise<PublicParticipant | null> => {
-    const authUser = await authComponent.safeGetAuthUser(ctx);
-    if (!authUser) return null;
-    return await ctx.runMutation(internal.participants.ensureForAuthUser, {
-      authUserId: convexId(authUser),
-      name: authUser.name,
-      avatarUrl: authUser.image ?? null,
-    });
+    const now = Date.now();
+    const actor = await resolveActor(ctx);
+    if (!actor.authenticated) return null;
+    if (actor.suspended) {
+      throw communityError("account_suspended", "This account is suspended.");
+    }
+    await enforceWriteRateLimit(ctx, { actor, nowMs: now });
+    const participant = await ensureParticipantRecord(ctx, actor, now);
+    return toPublicParticipant(participant);
   },
 });

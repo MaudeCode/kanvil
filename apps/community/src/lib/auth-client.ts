@@ -46,7 +46,47 @@ export function currentSafeReturnPath(
   return sanitizeReturnPath(`${loc.pathname}${loc.search}${loc.hash}`);
 }
 
-export function mapCommunityAuthError(codeOrMessage: string | null | undefined): string {
+export interface ExtractedCommunityError {
+  code: string;
+  retryAfterMs?: number;
+  scope?: string;
+  field?: string;
+}
+
+export function extractCommunityError(error: unknown): ExtractedCommunityError {
+  if (!error) return { code: "" };
+  if (typeof error === "string") return { code: error };
+  if (typeof error === "object") {
+    const data: unknown = Reflect.get(error, "data");
+    if (typeof data === "object" && data !== null) {
+      const dataCode: unknown = Reflect.get(data, "code");
+      const retryAfterMs: unknown = Reflect.get(data, "retryAfterMs");
+      const scope: unknown = Reflect.get(data, "scope");
+      const field: unknown = Reflect.get(data, "field");
+      if (typeof dataCode === "string" && dataCode.trim()) {
+        return {
+          code: dataCode.trim(),
+          ...(typeof retryAfterMs === "number" ? { retryAfterMs } : {}),
+          ...(typeof scope === "string" ? { scope } : {}),
+          ...(typeof field === "string" ? { field } : {}),
+        };
+      }
+    }
+    if (typeof data === "string" && data.trim()) {
+      return { code: data.trim() };
+    }
+    const code: unknown = Reflect.get(error, "code");
+    if (typeof code === "string" && code.trim()) return { code: code.trim() };
+    const message: unknown = Reflect.get(error, "message");
+    if (typeof message === "string" && message.trim()) return { code: message.trim() };
+  }
+  return { code: "" };
+}
+
+export function mapCommunityAuthError(
+  codeOrMessage: string | null | undefined,
+  retryAfterMs?: number,
+): string {
   const normalized = (codeOrMessage ?? "").trim().toLowerCase();
   if (!normalized) return t("community.auth.error.providerFailed");
   if (normalized === "access_denied" || normalized.includes("cancel")) {
@@ -59,6 +99,9 @@ export function mapCommunityAuthError(codeOrMessage: string | null | undefined):
     normalized === "expired" ||
     normalized.includes("expired")
   ) {
+    if (normalized === "bootstrap_token_expired") {
+      return t("community.manage.error.bootstrapExpired");
+    }
     return t("community.auth.error.expired");
   }
   if (normalized === "invalid_otp" || normalized.includes("invalid otp")) {
@@ -68,6 +111,11 @@ export function mapCommunityAuthError(codeOrMessage: string | null | undefined):
     return t("community.auth.error.tooManyAttempts");
   }
   if (normalized === "rate_limited" || normalized.includes("too many")) {
+    if (typeof retryAfterMs === "number" && retryAfterMs > 0) {
+      return t("community.manage.error.rateLimitedRetry", {
+        seconds: Math.max(1, Math.ceil(retryAfterMs / 1000)),
+      });
+    }
     return t("community.auth.error.rateLimited");
   }
   if (normalized === "email_delivery_failed") {
@@ -91,21 +139,52 @@ export function mapCommunityAuthError(codeOrMessage: string | null | undefined):
   if (normalized === "sign_out_failed") {
     return t("community.auth.error.signOutFailed");
   }
+  if (normalized === "unauthenticated") {
+    return t("community.manage.error.unauthenticated");
+  }
+  if (normalized === "account_suspended") {
+    return t("community.manage.error.accountSuspended");
+  }
+  if (normalized === "forbidden") {
+    return t("community.manage.error.forbidden");
+  }
+  if (normalized === "not_found") {
+    return t("community.manage.error.notFound");
+  }
+  if (normalized === "invalid_input") {
+    return t("community.manage.error.invalidInput");
+  }
+  if (normalized === "conflict") {
+    return t("community.manage.error.conflict");
+  }
+  if (normalized === "participation_disabled") {
+    return t("community.manage.error.participationDisabled");
+  }
+  if (normalized === "board_capacity_reached") {
+    return t("community.manage.error.boardCapacityReached");
+  }
+  if (normalized === "bootstrap_already_completed") {
+    return t("community.manage.error.bootstrapCompleted");
+  }
+  if (normalized === "bootstrap_not_configured") {
+    return t("community.manage.error.bootstrapNotConfigured");
+  }
+  if (normalized === "invalid_bootstrap_token") {
+    return t("community.manage.error.bootstrapInvalid");
+  }
+  if (normalized === "last_owner_required") {
+    return t("community.manage.error.lastOwnerRequired");
+  }
   return t("community.auth.error.providerFailed");
 }
 
 export function extractAuthErrorCode(error: unknown): string {
-  if (!error) return "";
-  if (typeof error === "string") return error;
-  if (typeof error === "object") {
-    const code: unknown = Reflect.get(error, "code");
-    if (typeof code === "string" && code.trim()) return code;
-    const data: unknown = Reflect.get(error, "data");
-    if (typeof data === "string" && data.trim()) return data;
-    const message: unknown = Reflect.get(error, "message");
-    if (typeof message === "string" && message.trim()) return message;
-  }
-  return "";
+  return extractCommunityError(error).code;
+}
+
+export function formatCommunityError(error: unknown): string {
+  const extracted = extractCommunityError(error);
+  return mapCommunityAuthError(extracted.code, extracted.retryAfterMs);
 }
 
 export function clearPrivateCommunityAuthCache(
