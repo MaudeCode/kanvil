@@ -21,6 +21,7 @@ import { Spinner } from "@kanvil/ui/spinner";
 import { ThemeProvider } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
+import type { PublicComment } from "../convex/comments.ts";
 import type {
   BoardVotingMode,
   FeedbackItem,
@@ -36,7 +37,10 @@ import {
 } from "./components/auth-dialog.tsx";
 import { BoardDirectoryView } from "./components/board-directory.tsx";
 import { ChangelogView } from "./components/changelog-view.tsx";
-import { FeedbackDetailPage } from "./components/feedback-detail-page.tsx";
+import {
+  FeedbackDetailPage,
+  type DiscussionController,
+} from "./components/feedback-detail-page.tsx";
 import { FeedbackListView } from "./components/feedback-list.tsx";
 import { ManagementView } from "./components/management-view.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
@@ -57,9 +61,14 @@ import {
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
 import {
+  mergeChronologicalComments,
+  retainScrolledOffOlderComments,
+} from "./lib/discussion-merge.ts";
+import {
   applyLocalDemoVote,
   itemPath,
   managePath,
+  parseCommentHash,
   parsePortalLocation,
   sanitizeBoardCategoryParam,
   sanitizeBoardSearchInput,
@@ -177,29 +186,39 @@ function usePortalNavigation() {
   const [route, setRoute] = useState<PortalRouteState>(() =>
     parsePortalLocation(window.location.pathname, window.location.search),
   );
+  const [hash, setHash] = useState<string>(() => window.location.hash);
 
   useEffect(() => {
-    const onPopState = () => {
+    const syncLocation = () => {
       setRoute(parsePortalLocation(window.location.pathname, window.location.search));
+      setHash(window.location.hash);
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener("popstate", syncLocation);
+    window.addEventListener("hashchange", syncLocation);
+    return () => {
+      window.removeEventListener("popstate", syncLocation);
+      window.removeEventListener("hashchange", syncLocation);
+    };
   }, []);
 
   const navigate = (href: string) => {
     const url = new URL(href, window.location.origin);
     const next = parsePortalLocation(url.pathname, url.search);
     setRoute(next);
+    setHash(url.hash);
     window.history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
-    window.scrollTo({ top: 0 });
+    if (!url.hash) {
+      window.scrollTo({ top: 0 });
+    }
   };
 
   const replaceRoute = (next: PortalRouteState) => {
     setRoute(next);
+    setHash("");
     window.history.replaceState(null, "", serializePortalLocation(next));
   };
 
-  return { route, navigate, replaceRoute };
+  return { route, hash, navigate, replaceRoute };
 }
 
 function AuthErrorBanner({ errorCode, onDismiss }: { errorCode: string; onDismiss: () => void }) {
@@ -243,14 +262,65 @@ function mergeUniqueFeedbackItems(
   return merged;
 }
 
+interface OlderCommentsPagination {
+  anchorKey: string | undefined;
+  comments: PublicComment[];
+  hasOlder: boolean;
+  beforeCreatedAt?: number;
+  beforeId?: string;
+}
+
+interface NewerCommentsPagination {
+  anchorKey: string | undefined;
+  comments: PublicComment[];
+  hasNewer: boolean;
+  afterCreatedAt?: number;
+  afterId?: string;
+}
+
+function patchCommentInList(
+  list: readonly PublicComment[],
+  updated: PublicComment,
+): PublicComment[] {
+  return list.map((entry) => (entry.id === updated.id ? updated : entry));
+}
+
+function applyWithdrawalToList(
+  list: readonly PublicComment[],
+  result: { id: string; retainPlaceholder: boolean; version: number; withdrawnAt: number },
+): PublicComment[] {
+  if (!result.retainPlaceholder) {
+    return list.filter((entry) => entry.id !== result.id);
+  }
+  return list.map((entry) =>
+    entry.id === result.id
+      ? {
+          id: entry.id,
+          boardId: entry.boardId,
+          feedbackItemId: entry.feedbackItemId,
+          visibility: entry.visibility,
+          withdrawn: true,
+          withdrawnAt: result.withdrawnAt,
+          version: result.version,
+          createdAt: entry.createdAt,
+          updatedAt: result.withdrawnAt,
+          canEdit: false,
+          canWithdraw: false,
+        }
+      : entry,
+  );
+}
+
 function ItemRouteView({
   boardSlug,
   itemSlug,
+  hash,
   configured,
   boards,
   fallbackBoard,
   fallbackItem,
   hubBranding,
+  convexClient,
   viewer,
   canSignIn,
   demoVotes,
@@ -263,11 +333,13 @@ function ItemRouteView({
 }: {
   boardSlug: string;
   itemSlug: string;
+  hash: string;
   configured: boolean;
   boards: readonly PortalBoard[];
   fallbackBoard: PortalBoard | null;
   fallbackItem: FeedbackItem | null;
   hubBranding: PortalBranding;
+  convexClient: ConvexReactClient;
   viewer: PortalViewer | undefined;
   canSignIn: boolean;
   demoVotes: ReadonlyMap<string, ViewerVote>;
@@ -286,6 +358,67 @@ function ItemRouteView({
   const setVoteMutation = useMutation(api.portal.setVote);
   const [busyVote, setBusyVote] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
+  const createComment = useMutation(api.comments.create);
+  const editComment = useMutation(api.comments.edit);
+  const withdrawComment = useMutation(api.comments.withdraw);
+
+  const highlightedCommentId = parseCommentHash(hash);
+  const [anchorQueryId, setAnchorQueryId] = useState<string | undefined>(
+    () => highlightedCommentId ?? undefined,
+  );
+  const [observedHighlightId, setObservedHighlightId] = useState<string | null>(
+    () => highlightedCommentId,
+  );
+  const activeAnchorId = anchorQueryId;
+
+  const rawItem = configured
+    ? queriedItem !== undefined
+      ? queriedItem
+      : fallbackItem
+    : fallbackItem;
+
+  const commentsPage = useQuery(
+    api.comments.list,
+    configured && rawItem
+      ? {
+          boardSlug,
+          itemSlug,
+          limit: COMMUNITY_QUERY_LIMITS.defaultCommentsLimit,
+          ...(activeAnchorId ? { targetCommentId: activeAnchorId } : {}),
+        }
+      : "skip",
+  );
+
+  const [lastLiveState, setLastLiveState] = useState<{
+    anchorKey: string | undefined;
+    comments: readonly PublicComment[];
+    scrolledOlder: readonly PublicComment[];
+  }>({
+    anchorKey: activeAnchorId,
+    comments: [],
+    scrolledOlder: [],
+  });
+  const [olderState, setOlderState] = useState<OlderCommentsPagination | null>(null);
+  const [newerState, setNewerState] = useState<NewerCommentsPagination | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadingNewer, setLoadingNewer] = useState(false);
+
+  if (commentsPage && commentsPage.comments !== lastLiveState.comments) {
+    const sameAnchor = lastLiveState.anchorKey === activeAnchorId;
+    const nextScrolled =
+      sameAnchor && !commentsPage.hasNewer
+        ? retainScrolledOffOlderComments(
+            lastLiveState.scrolledOlder,
+            lastLiveState.comments,
+            commentsPage.comments,
+          )
+        : [];
+    setLastLiveState({
+      anchorKey: activeAnchorId,
+      comments: commentsPage.comments,
+      scrolledOlder: nextScrolled,
+    });
+  }
 
   if (configured && !fallbackBoard && boardPage === undefined) {
     return (
@@ -336,11 +469,6 @@ function ItemRouteView({
   const votingMode: BoardVotingMode = configured
     ? (boardPage?.votingMode ?? activeBoard.votingMode ?? "positive")
     : (activeBoard.votingMode ?? "positive");
-  const rawItem = configured
-    ? queriedItem !== undefined
-      ? queriedItem
-      : fallbackItem
-    : fallbackItem;
   const activeItem =
     rawItem && !configured
       ? applyLocalDemoVote(
@@ -380,6 +508,198 @@ function ItemRouteView({
     }
   };
 
+  const activeOlder = olderState?.anchorKey === activeAnchorId ? olderState : null;
+  const activeNewer = newerState?.anchorKey === activeAnchorId ? newerState : null;
+  const scrolledOlder =
+    lastLiveState.anchorKey === activeAnchorId ? lastLiveState.scrolledOlder : [];
+  const liveComments = commentsPage?.comments ?? [];
+  const combinedOlder = mergeChronologicalComments(activeOlder?.comments ?? [], scrolledOlder);
+  const mergedComments = mergeChronologicalComments(
+    combinedOlder,
+    liveComments,
+    activeNewer?.comments ?? [],
+  );
+
+  if (highlightedCommentId !== observedHighlightId) {
+    setObservedHighlightId(highlightedCommentId);
+    if (
+      highlightedCommentId &&
+      !mergedComments.some((comment) => comment.id === highlightedCommentId)
+    ) {
+      setAnchorQueryId(highlightedCommentId);
+    }
+  }
+
+  const hasOlder = activeOlder ? activeOlder.hasOlder : (commentsPage?.hasOlder ?? false);
+  const oldestLoaded = mergedComments[0];
+  const olderBeforeCreatedAt = activeOlder
+    ? activeOlder.beforeCreatedAt
+    : (oldestLoaded?.createdAt ?? commentsPage?.olderBeforeCreatedAt);
+  const olderBeforeId = activeOlder
+    ? activeOlder.beforeId
+    : (oldestLoaded?.id ?? commentsPage?.olderBeforeId);
+
+  const hasNewer = activeNewer ? activeNewer.hasNewer : (commentsPage?.hasNewer ?? false);
+  const newestLoaded = mergedComments[mergedComments.length - 1];
+  const newerAfterCreatedAt = activeNewer
+    ? activeNewer.afterCreatedAt
+    : (newestLoaded?.createdAt ?? commentsPage?.newerAfterCreatedAt);
+  const newerAfterId = activeNewer
+    ? activeNewer.afterId
+    : (newestLoaded?.id ?? commentsPage?.newerAfterId);
+
+  const jumpToLatest = () => {
+    setAnchorQueryId(undefined);
+    setOlderState(null);
+    setNewerState(null);
+    if (hash) {
+      onNavigate(itemPath(boardSlug, itemSlug));
+    }
+  };
+
+  const handleLoadOlder = async () => {
+    if (!hasOlder || loadingOlder || olderBeforeCreatedAt === undefined) return;
+    setLoadingOlder(true);
+    const requestAnchorKey = activeAnchorId;
+    try {
+      const page = await convexClient.query(api.comments.list, {
+        boardSlug,
+        itemSlug,
+        limit: COMMUNITY_QUERY_LIMITS.defaultCommentsLimit,
+        beforeCreatedAt: olderBeforeCreatedAt,
+        ...(olderBeforeId !== undefined ? { beforeId: olderBeforeId } : {}),
+      });
+      if (!page) {
+        setOlderState((current) => ({
+          anchorKey: requestAnchorKey,
+          comments: current && current.anchorKey === requestAnchorKey ? current.comments : [],
+          hasOlder: false,
+        }));
+        return;
+      }
+      setOlderState((current) => {
+        const previous = current && current.anchorKey === requestAnchorKey ? current.comments : [];
+        const combined = mergeChronologicalComments(page.comments, previous);
+        const earliest = combined[0];
+        return {
+          anchorKey: requestAnchorKey,
+          comments: combined,
+          hasOlder: page.hasOlder,
+          ...(page.hasOlder && earliest
+            ? { beforeCreatedAt: earliest.createdAt, beforeId: earliest.id }
+            : {}),
+        };
+      });
+    } catch {
+      // Keep the current cursor so the user can retry after a transient failure.
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const handleLoadNewer = async () => {
+    if (!hasNewer || loadingNewer || newerAfterCreatedAt === undefined) return;
+    setLoadingNewer(true);
+    const requestAnchorKey = activeAnchorId;
+    try {
+      const page = await convexClient.query(api.comments.list, {
+        boardSlug,
+        itemSlug,
+        limit: COMMUNITY_QUERY_LIMITS.defaultCommentsLimit,
+        afterCreatedAt: newerAfterCreatedAt,
+        ...(newerAfterId !== undefined ? { afterId: newerAfterId } : {}),
+      });
+      if (!page || !page.hasNewer) {
+        jumpToLatest();
+        return;
+      }
+      setNewerState((current) => {
+        const previous = current && current.anchorKey === requestAnchorKey ? current.comments : [];
+        const combined = mergeChronologicalComments(previous, page.comments);
+        const latest = combined[combined.length - 1];
+        return {
+          anchorKey: requestAnchorKey,
+          comments: combined,
+          hasNewer: page.hasNewer,
+          ...(latest ? { afterCreatedAt: latest.createdAt, afterId: latest.id } : {}),
+        };
+      });
+    } catch {
+      // Keep the current cursor so the user can retry after a transient failure.
+    } finally {
+      setLoadingNewer(false);
+    }
+  };
+
+  const discussion: DiscussionController | undefined =
+    configured && activeItem
+      ? {
+          loading: commentsPage === undefined,
+          comments: mergedComments,
+          commentCount: commentsPage?.commentCount ?? activeItem.commentCount,
+          discussionsEnabled: commentsPage?.discussionsEnabled ?? false,
+          canComment: commentsPage?.canComment ?? false,
+          hasOlder,
+          loadingOlder,
+          onLoadOlder: handleLoadOlder,
+          hasNewer,
+          loadingNewer,
+          onLoadNewer: handleLoadNewer,
+          onJumpToLatest: jumpToLatest,
+          onCreateComment: async ({ body, requestId }) => {
+            if (!commentsPage) {
+              throw new Error("Discussion is still loading.");
+            }
+            const created = await createComment({
+              boardId: commentsPage.boardId,
+              feedbackItemId: commentsPage.feedbackItemId,
+              body,
+              requestId,
+            });
+            if (hasNewer || activeAnchorId) {
+              setAnchorQueryId(undefined);
+              setNewerState(null);
+            }
+            return created;
+          },
+          onEditComment: async ({ commentId, body, expectedVersion }) => {
+            const updated = await editComment({ commentId, body, expectedVersion });
+            setOlderState((current) =>
+              current
+                ? { ...current, comments: patchCommentInList(current.comments, updated) }
+                : null,
+            );
+            setNewerState((current) =>
+              current
+                ? { ...current, comments: patchCommentInList(current.comments, updated) }
+                : null,
+            );
+            setLastLiveState((current) => ({
+              ...current,
+              scrolledOlder: patchCommentInList(current.scrolledOlder, updated),
+            }));
+            return updated;
+          },
+          onWithdrawComment: async ({ commentId, expectedVersion }) => {
+            const result = await withdrawComment({ commentId, expectedVersion });
+            setOlderState((current) =>
+              current
+                ? { ...current, comments: applyWithdrawalToList(current.comments, result) }
+                : null,
+            );
+            setNewerState((current) =>
+              current
+                ? { ...current, comments: applyWithdrawalToList(current.comments, result) }
+                : null,
+            );
+            setLastLiveState((current) => ({
+              ...current,
+              scrolledOlder: applyWithdrawalToList(current.scrolledOlder, result),
+            }));
+          },
+        }
+      : undefined;
+
   return (
     <PortalShell
       branding={boardBranding}
@@ -400,6 +720,11 @@ function ItemRouteView({
         onDismissVoteError={() => setVoteError(null)}
         onVote={(item, direction) => void handleVote(item, direction)}
         onNavigate={onNavigate}
+        viewer={viewer}
+        canSignIn={canSignIn}
+        onOpenSignIn={onOpenSignIn}
+        highlightedCommentId={highlightedCommentId}
+        discussion={discussion}
       />
       {authDialogs}
     </PortalShell>
@@ -905,7 +1230,7 @@ function PortalStatusView({
   const viewer = useQuery(api.auth.viewer, {}) as PortalViewer | undefined;
   const updateDisplayName = useMutation(api.participants.updateDisplayName);
   const connection = useConvexConnectionState();
-  const { route, navigate, replaceRoute } = usePortalNavigation();
+  const { route, hash, navigate, replaceRoute } = usePortalNavigation();
   const [demoVotes, setDemoVotes] = useState<ReadonlyMap<string, ViewerVote>>(() => new Map());
   const [signInOpen, setSignInOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -1077,6 +1402,8 @@ function PortalStatusView({
     status.boards.find((candidate) => candidate.slug === route.boardSlug) ?? null;
   const fallbackItems = status.items.filter((item) => item.projectSlug === route.boardSlug);
 
+  const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
+
   if (route.kind === "item") {
     const fallbackItem =
       fallbackItems.find((candidate) => candidate.slug === route.itemSlug) ?? null;
@@ -1085,11 +1412,13 @@ function PortalStatusView({
         key={`${route.boardSlug}/${route.itemSlug}`}
         boardSlug={route.boardSlug}
         itemSlug={route.itemSlug}
+        hash={hash}
         configured={status.configured}
         boards={status.boards}
         fallbackBoard={fallbackBoard}
         fallbackItem={fallbackItem}
         hubBranding={hubBranding}
+        convexClient={convexClient}
         viewer={viewer}
         canSignIn={canSignIn}
         demoVotes={demoVotes}

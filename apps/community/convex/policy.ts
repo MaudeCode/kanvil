@@ -81,8 +81,10 @@ export const COMMUNITY_INPUT_LIMITS = {
   requestIdMin: 8,
   requestIdMax: 128,
   submissionReceiptTtlMs: 86_400_000,
+  commentReceiptTtlMs: 86_400_000,
   commentBodyMin: 1,
   commentBodyMax: 2000,
+  maxCommentsPerItem: 500,
   maxFeedbackItemsPerBoard: 500,
   maxFeedbackItemsPerAccountPerBoard: 50,
 } as const;
@@ -95,6 +97,9 @@ export const COMMUNITY_QUERY_LIMITS = {
   maxPortalStatusItemsTotal: 200,
   defaultBoardItemsLimit: 25,
   maxBoardItemsLimit: 200,
+  defaultCommentsLimit: 20,
+  maxCommentsLimit: 100,
+  maxCommentsScan: 600,
   defaultSimilarLimit: 5,
   maxSimilarLimit: 10,
   maxSimilarScan: 40,
@@ -331,6 +336,12 @@ export interface VisibilityItemLike {
   readonly visibility?: FeedbackVisibility | undefined;
 }
 
+export interface VisibilityCommentLike {
+  readonly visibility?: FeedbackVisibility | undefined;
+  readonly withdrawnAt?: number | undefined;
+  readonly retainPlaceholder?: boolean | undefined;
+}
+
 export interface PolicyActorLike {
   readonly authenticated: boolean;
   readonly suspended: boolean;
@@ -385,6 +396,44 @@ export function canReadFeedbackItem(
 ): boolean {
   if (getFeedbackItemVisibility(item) === "removed") return false;
   if (isFeedbackItemPublished(board, item)) return true;
+  const { _id: boardId } = board;
+  if (!boardId) return false;
+  return canManageBoard(actor, boardId);
+}
+
+export function getCommentVisibility(comment: VisibilityCommentLike): FeedbackVisibility {
+  if (comment.visibility === "removed") return "removed";
+  if (comment.visibility === "hidden") return "hidden";
+  return "public";
+}
+
+export function isCommentWithdrawn(comment: VisibilityCommentLike): boolean {
+  return comment.withdrawnAt !== undefined;
+}
+
+export function isCommentPublished(
+  board: VisibilityBoardLike,
+  item: VisibilityItemLike,
+  comment: VisibilityCommentLike,
+): boolean {
+  if (!isFeedbackItemPublished(board, item)) return false;
+  if (getCommentVisibility(comment) !== "public") return false;
+  if (isCommentWithdrawn(comment) && comment.retainPlaceholder !== true) return false;
+  return true;
+}
+
+// Common comment visibility check shared across public discussion queries, moderation, attachments, and followers.
+export function canReadComment(
+  actor: PolicyActorLike,
+  board: VisibilityBoardLike & { readonly _id?: string | undefined },
+  item: VisibilityItemLike,
+  comment: VisibilityCommentLike,
+): boolean {
+  if (!canReadFeedbackItem(actor, board, item)) return false;
+  const visibility = getCommentVisibility(comment);
+  if (visibility === "removed") return false;
+  if (isCommentWithdrawn(comment) && comment.retainPlaceholder !== true) return false;
+  if (visibility === "public") return true;
   const { _id: boardId } = board;
   if (!boardId) return false;
   return canManageBoard(actor, boardId);
@@ -619,9 +668,31 @@ export function assertFeedbackItemVersion(
   return currentVersion;
 }
 
+export function assertCommentVersion(
+  comment: { readonly version?: number | undefined },
+  expectedVersion: number,
+): number {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw communityError("invalid_input", "expectedVersion must be a positive integer.", {
+      field: "expectedVersion",
+    });
+  }
+  const currentVersion = comment.version ?? 1;
+  if (currentVersion !== expectedVersion) {
+    throw communityError(
+      "version_conflict",
+      "This comment was updated elsewhere. Reload and try again.",
+      { field: "expectedVersion" },
+    );
+  }
+  return currentVersion;
+}
+
 const htmlTagPattern = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/;
 const markdownImagePattern = /!\[[^\]]*\]\([^)]*\)/;
-const unsafeUriSchemePattern = /(?:javascript|vbscript|data)\s*:/i;
+const markdownRefImagePattern = /!\[[^\]]*\]\s*\[[^\]]*\]/;
+const unsafeUriSchemePattern = /(?:javascript|vbscript|data|file)\s*:/i;
+const privateMentionLinkPattern = /\]\(\s*mention:|<mention:/i;
 
 function hasHtmlComment(value: string): boolean {
   return value.includes("<!--") || value.includes("-->") || value.includes("--!>");
@@ -632,7 +703,9 @@ export function assertNoUnsupportedMarkup(value: string, field: string): void {
     hasHtmlComment(value) ||
     htmlTagPattern.test(value) ||
     markdownImagePattern.test(value) ||
-    unsafeUriSchemePattern.test(value)
+    markdownRefImagePattern.test(value) ||
+    unsafeUriSchemePattern.test(value) ||
+    privateMentionLinkPattern.test(value)
   ) {
     throw communityError(
       "unsupported_markup",

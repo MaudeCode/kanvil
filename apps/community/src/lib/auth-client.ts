@@ -84,10 +84,13 @@ export function extractCommunityError(error: unknown): ExtractedCommunityError {
   return { code: "" };
 }
 
+export type CommunityErrorContext = "default" | "comment";
+
 export function mapCommunityAuthError(
   codeOrMessage: string | null | undefined,
   retryAfterMs?: number,
   field?: string,
+  context: CommunityErrorContext = "default",
 ): string {
   const normalized = (codeOrMessage ?? "").trim().toLowerCase();
   if (!normalized) return t("community.auth.error.providerFailed");
@@ -167,18 +170,27 @@ export function mapCommunityAuthError(
   }
   if (normalized === "conflict") {
     if (field === "requestId") {
-      return t("community.submit.error.duplicateRequest");
+      return context === "comment"
+        ? t("community.discussion.error.duplicateRequest")
+        : t("community.submit.error.duplicateRequest");
+    }
+    if (context === "comment") {
+      return t("community.discussion.error.withdrawn");
     }
     return t("community.manage.error.conflict");
   }
   if (normalized === "version_conflict") {
-    return t("community.manage.error.versionConflict");
+    return context === "comment"
+      ? t("community.discussion.error.versionConflict")
+      : t("community.manage.error.versionConflict");
   }
   if (normalized === "participation_disabled") {
     return t("community.manage.error.participationDisabled");
   }
   if (normalized === "board_capacity_reached") {
-    return t("community.manage.error.boardCapacityReached");
+    return context === "comment"
+      ? t("community.discussion.error.capacityReached")
+      : t("community.manage.error.boardCapacityReached");
   }
   if (normalized === "bootstrap_already_completed") {
     return t("community.manage.error.bootstrapCompleted");
@@ -207,9 +219,12 @@ export function extractOtpChallenge(data: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export function formatCommunityError(error: unknown): string {
+export function formatCommunityError(
+  error: unknown,
+  context: CommunityErrorContext = "default",
+): string {
   const extracted = extractCommunityError(error);
-  return mapCommunityAuthError(extracted.code, extracted.retryAfterMs, extracted.field);
+  return mapCommunityAuthError(extracted.code, extracted.retryAfterMs, extracted.field, context);
 }
 
 export function clearPrivateCommunityAuthCache(

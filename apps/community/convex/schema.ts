@@ -110,6 +110,37 @@ export default defineSchema({
     .index("by_item_and_user", ["feedbackItemId", "authUserId"])
     .index("by_board_and_user", ["boardId", "authUserId"])
     .index("by_trending_expires_at", ["trendingExpiresAt"]),
+  // Chronological discussion comments owned by Community (never stored in private Kanvil).
+  feedbackComments: defineTable({
+    boardId: v.id("boards"),
+    feedbackItemId: v.id("feedbackItems"),
+    authorAuthUserId: v.string(),
+    authorName: v.string(),
+    authorHandle: v.optional(v.string()),
+    body: v.string(),
+    visibility: feedbackVisibilityValidator,
+    withdrawnAt: v.optional(v.number()),
+    retainPlaceholder: v.optional(v.boolean()),
+    version: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    editedAt: v.optional(v.number()),
+  })
+    .index("by_item_and_created_at", ["feedbackItemId", "createdAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"])
+    .index("by_item_and_author", ["feedbackItemId", "authorAuthUserId"]),
+  // Idempotency receipts for deduplicating retried or concurrent replies per request and actor.
+  commentReceipts: defineTable({
+    feedbackItemId: v.id("feedbackItems"),
+    authorAuthUserId: v.string(),
+    requestId: v.string(),
+    requestHash: v.string(),
+    commentId: v.id("feedbackComments"),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_scope_and_request_id", ["feedbackItemId", "authorAuthUserId", "requestId"])
+    .index("by_expires_at", ["expiresAt"]),
   // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
   participants: defineTable({
     authUserId: v.string(),

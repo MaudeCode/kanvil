@@ -1,0 +1,925 @@
+import { v } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
+import type { QueryCtx } from "./_generated/server";
+import { mutation, query } from "./_generated/server";
+import {
+  enforceWriteRateLimit,
+  ensureParticipantRecord,
+  requireAuthenticatedActor,
+  requireBoardParticipation,
+  resolveActor,
+  sha256Hex,
+  type CommunityDbCtx,
+  type ResolvedActor,
+} from "./authz";
+import { feedbackVisibilityValidator, type FeedbackVisibility } from "./exampleContent";
+import { convexId } from "./participantsHelpers";
+import {
+  COMMUNITY_INPUT_LIMITS,
+  COMMUNITY_QUERY_LIMITS,
+  assertCommentVersion,
+  assertNoUnsupportedMarkup,
+  canManageBoard,
+  canReadBoard,
+  canReadComment,
+  canReadFeedbackItem,
+  communityError,
+  getCommentVisibility,
+  isCommentWithdrawn,
+  isFeedbackItemPublished,
+  isParticipationEnabled,
+  validateBoundedText,
+  validateRateLimitNumber,
+  validateRequestId,
+} from "./policy";
+
+const RECEIPT_PRUNE_BATCH = 32;
+
+export const publicCommentValidator = v.object({
+  id: v.string(),
+  boardId: v.string(),
+  feedbackItemId: v.string(),
+  authorName: v.optional(v.string()),
+  authorRole: v.optional(v.literal("team")),
+  body: v.optional(v.string()),
+  visibility: feedbackVisibilityValidator,
+  withdrawn: v.boolean(),
+  withdrawnAt: v.optional(v.number()),
+  version: v.number(),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+  editedAt: v.optional(v.number()),
+  canEdit: v.boolean(),
+  canWithdraw: v.boolean(),
+});
+
+export interface PublicComment {
+  readonly id: string;
+  readonly boardId: string;
+  readonly feedbackItemId: string;
+  readonly authorName?: string;
+  readonly authorRole?: "team";
+  readonly body?: string;
+  readonly visibility: FeedbackVisibility;
+  readonly withdrawn: boolean;
+  readonly withdrawnAt?: number;
+  readonly version: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly editedAt?: number;
+  readonly canEdit: boolean;
+  readonly canWithdraw: boolean;
+}
+
+export const listCommentsResultValidator = v.object({
+  boardId: v.string(),
+  feedbackItemId: v.string(),
+  discussionsEnabled: v.boolean(),
+  canComment: v.boolean(),
+  commentCount: v.number(),
+  comments: v.array(publicCommentValidator),
+  hasOlder: v.boolean(),
+  olderBeforeCreatedAt: v.optional(v.number()),
+  olderBeforeId: v.optional(v.string()),
+  hasNewer: v.boolean(),
+  newerAfterCreatedAt: v.optional(v.number()),
+  newerAfterId: v.optional(v.string()),
+  targetFound: v.optional(v.boolean()),
+});
+
+export interface ListCommentsResult {
+  readonly boardId: string;
+  readonly feedbackItemId: string;
+  readonly discussionsEnabled: boolean;
+  readonly canComment: boolean;
+  readonly commentCount: number;
+  readonly comments: PublicComment[];
+  readonly hasOlder: boolean;
+  readonly olderBeforeCreatedAt?: number;
+  readonly olderBeforeId?: string;
+  readonly hasNewer: boolean;
+  readonly newerAfterCreatedAt?: number;
+  readonly newerAfterId?: string;
+  readonly targetFound?: boolean;
+}
+
+export interface PublicCommentProjectionOptions {
+  readonly staffUserIds: ReadonlySet<string>;
+  readonly viewerAuthUserId?: string | null;
+  readonly canAuthorMutate: boolean;
+  readonly participantNames?: ReadonlyMap<string, string>;
+}
+
+// Resolves active staff (installation owners and board-scoped maintainers) for a board from live grants,
+// excluding suspended accounts so revoked or suspended staff badges disappear immediately.
+export async function resolveBoardStaffUserIds(
+  ctx: CommunityDbCtx,
+  boardId: Id<"boards">,
+): Promise<ReadonlySet<string>> {
+  const [owners, grants] = await Promise.all([
+    ctx.db
+      .query("installationRoles")
+      .withIndex("by_role", (q) => q.eq("role", "owner"))
+      .collect(),
+    ctx.db
+      .query("boardGrants")
+      .withIndex("by_board", (q) => q.eq("boardId", boardId))
+      .collect(),
+  ]);
+
+  const candidateIds = new Set<string>();
+  for (const owner of owners) {
+    candidateIds.add(owner.authUserId);
+  }
+  for (const grant of grants) {
+    if (grant.role === "maintainer") {
+      candidateIds.add(grant.authUserId);
+    }
+  }
+  if (candidateIds.size === 0) return candidateIds;
+
+  const staffIds = new Set<string>();
+  await Promise.all(
+    [...candidateIds].map(async (authUserId) => {
+      const participant = await ctx.db
+        .query("participants")
+        .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
+        .unique();
+      if (participant?.suspendedAt === undefined) {
+        staffIds.add(authUserId);
+      }
+    }),
+  );
+  return staffIds;
+}
+
+async function loadParticipantDisplayNames(
+  ctx: CommunityDbCtx,
+  comments: readonly Doc<"feedbackComments">[],
+): Promise<ReadonlyMap<string, string>> {
+  const authorIds = new Set<string>();
+  for (const comment of comments) {
+    if (!isCommentWithdrawn(comment)) {
+      authorIds.add(comment.authorAuthUserId);
+    }
+  }
+  const names = new Map<string, string>();
+  await Promise.all(
+    [...authorIds].map(async (authUserId) => {
+      const participant = await ctx.db
+        .query("participants")
+        .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
+        .unique();
+      if (participant?.displayName) {
+        names.set(authUserId, participant.displayName);
+      }
+    }),
+  );
+  return names;
+}
+
+// Single public comment projection shared by discussion queries, moderation, attachments, and followers.
+// Never exposes private auth IDs, handles, or withdrawn bodies.
+export function toPublicComment(
+  comment: Doc<"feedbackComments">,
+  options: PublicCommentProjectionOptions,
+): PublicComment {
+  const id = convexId(comment);
+  const visibility = getCommentVisibility(comment);
+  if (isCommentWithdrawn(comment)) {
+    return {
+      id,
+      boardId: comment.boardId,
+      feedbackItemId: comment.feedbackItemId,
+      visibility,
+      withdrawn: true,
+      ...(comment.withdrawnAt !== undefined ? { withdrawnAt: comment.withdrawnAt } : {}),
+      version: comment.version,
+      createdAt: comment.createdAt,
+      updatedAt: comment.updatedAt,
+      canEdit: false,
+      canWithdraw: false,
+    };
+  }
+
+  const isAuthor =
+    Boolean(options.viewerAuthUserId) && options.viewerAuthUserId === comment.authorAuthUserId;
+  const isTeam = options.staffUserIds.has(comment.authorAuthUserId);
+  const canAuthorAct = isAuthor && options.canAuthorMutate && visibility === "public";
+
+  return {
+    id,
+    boardId: comment.boardId,
+    feedbackItemId: comment.feedbackItemId,
+    authorName: options.participantNames?.get(comment.authorAuthUserId) ?? comment.authorName,
+    ...(isTeam ? { authorRole: "team" as const } : {}),
+    body: comment.body,
+    visibility,
+    withdrawn: false,
+    version: comment.version,
+    createdAt: comment.createdAt,
+    updatedAt: comment.updatedAt,
+    ...(comment.editedAt !== undefined ? { editedAt: comment.editedAt } : {}),
+    canEdit: canAuthorAct,
+    canWithdraw: canAuthorAct,
+  };
+}
+
+// Common readable comment lookup shared across public reads, moderation, attachments, and followers.
+export async function loadReadableComment(
+  ctx: CommunityDbCtx,
+  actor: ResolvedActor,
+  rawCommentId: string,
+): Promise<{
+  readonly comment: Doc<"feedbackComments">;
+  readonly item: Doc<"feedbackItems">;
+  readonly board: Doc<"boards">;
+  readonly staffUserIds: ReadonlySet<string>;
+} | null> {
+  const commentId = ctx.db.normalizeId("feedbackComments", rawCommentId);
+  if (!commentId) return null;
+  const comment = await ctx.db.get(commentId);
+  if (!comment) return null;
+  const [board, item] = await Promise.all([
+    ctx.db.get(comment.boardId),
+    ctx.db.get(comment.feedbackItemId),
+  ]);
+  if (!board || !item || !canReadComment(actor, board, item, comment)) {
+    return null;
+  }
+  const staffUserIds = await resolveBoardStaffUserIds(ctx, convexId(board));
+  return { comment, item, board, staffUserIds };
+}
+
+function compareOldestFirst(a: Doc<"feedbackComments">, b: Doc<"feedbackComments">): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  const aId = convexId(a);
+  const bId = convexId(b);
+  if (aId === bId) return 0;
+  return aId < bId ? -1 : 1;
+}
+
+function isBeforeCommentCursor(
+  row: { readonly createdAt: number },
+  rowId: string,
+  beforeCreatedAt: number | undefined,
+  beforeId: string | undefined,
+): boolean {
+  if (beforeCreatedAt === undefined) return true;
+  if (row.createdAt < beforeCreatedAt) return true;
+  if (row.createdAt > beforeCreatedAt) return false;
+  return beforeId !== undefined && rowId < beforeId;
+}
+
+function isAfterCommentCursor(
+  row: { readonly createdAt: number },
+  rowId: string,
+  afterCreatedAt: number | undefined,
+  afterId: string | undefined,
+): boolean {
+  if (afterCreatedAt === undefined) return true;
+  if (row.createdAt > afterCreatedAt) return true;
+  if (row.createdAt < afterCreatedAt) return false;
+  return afterId !== undefined && rowId > afterId;
+}
+
+async function queryCommentsBefore(
+  ctx: QueryCtx,
+  options: {
+    readonly actor: ResolvedActor;
+    readonly board: Doc<"boards">;
+    readonly item: Doc<"feedbackItems">;
+    readonly limit: number;
+    readonly beforeCreatedAt?: number | undefined;
+    readonly beforeId?: string | undefined;
+  },
+): Promise<{ readonly page: Doc<"feedbackComments">[]; readonly hasOlder: boolean }> {
+  const { actor, board, item, limit, beforeCreatedAt, beforeId } = options;
+  if (limit <= 0) {
+    const check = await queryCommentsBefore(ctx, { ...options, limit: 1 });
+    return { page: [], hasOlder: check.page.length > 0 };
+  }
+  const itemId = convexId(item);
+  const stream = ctx.db
+    .query("feedbackComments")
+    .withIndex("by_item_and_created_at", (q) => {
+      const scoped = q.eq("feedbackItemId", itemId);
+      if (beforeCreatedAt === undefined) return scoped;
+      return beforeId !== undefined
+        ? scoped.lte("createdAt", beforeCreatedAt)
+        : scoped.lt("createdAt", beforeCreatedAt);
+    })
+    .order("desc");
+
+  const collected: Doc<"feedbackComments">[] = [];
+  let scanned = 0;
+  let boundaryCreatedAt: number | undefined;
+
+  for await (const comment of stream) {
+    scanned += 1;
+    if (boundaryCreatedAt !== undefined && comment.createdAt < boundaryCreatedAt) {
+      break;
+    }
+    if (!isBeforeCommentCursor(comment, convexId(comment), beforeCreatedAt, beforeId)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+      continue;
+    }
+    if (!canReadComment(actor, board, item, comment)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+      continue;
+    }
+    collected.push(comment);
+    if (collected.length > limit && boundaryCreatedAt === undefined) {
+      boundaryCreatedAt = comment.createdAt;
+    }
+    if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) {
+      break;
+    }
+  }
+
+  collected.sort(compareOldestFirst);
+  const hasOlder = collected.length > limit;
+  const page = hasOlder ? collected.slice(collected.length - limit) : collected;
+  return { page, hasOlder };
+}
+
+async function queryCommentsAfter(
+  ctx: QueryCtx,
+  options: {
+    readonly actor: ResolvedActor;
+    readonly board: Doc<"boards">;
+    readonly item: Doc<"feedbackItems">;
+    readonly limit: number;
+    readonly afterCreatedAt: number;
+    readonly afterId?: string | undefined;
+  },
+): Promise<{ readonly page: Doc<"feedbackComments">[]; readonly hasNewer: boolean }> {
+  const { actor, board, item, limit, afterCreatedAt, afterId } = options;
+  if (limit <= 0) {
+    const check = await queryCommentsAfter(ctx, { ...options, limit: 1 });
+    return { page: [], hasNewer: check.page.length > 0 };
+  }
+  const itemId = convexId(item);
+  const stream = ctx.db
+    .query("feedbackComments")
+    .withIndex("by_item_and_created_at", (q) => {
+      const scoped = q.eq("feedbackItemId", itemId);
+      return afterId !== undefined
+        ? scoped.gte("createdAt", afterCreatedAt)
+        : scoped.gt("createdAt", afterCreatedAt);
+    })
+    .order("asc");
+
+  const collected: Doc<"feedbackComments">[] = [];
+  let scanned = 0;
+  let boundaryCreatedAt: number | undefined;
+
+  for await (const comment of stream) {
+    scanned += 1;
+    if (boundaryCreatedAt !== undefined && comment.createdAt > boundaryCreatedAt) {
+      break;
+    }
+    if (!isAfterCommentCursor(comment, convexId(comment), afterCreatedAt, afterId)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+      continue;
+    }
+    if (!canReadComment(actor, board, item, comment)) {
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+      continue;
+    }
+    collected.push(comment);
+    if (collected.length > limit && boundaryCreatedAt === undefined) {
+      boundaryCreatedAt = comment.createdAt;
+    }
+    if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) {
+      break;
+    }
+  }
+
+  collected.sort(compareOldestFirst);
+  const hasNewer = collected.length > limit;
+  const page = hasNewer ? collected.slice(0, limit) : collected;
+  return { page, hasNewer };
+}
+
+export const list = query({
+  args: {
+    boardSlug: v.string(),
+    itemSlug: v.string(),
+    limit: v.optional(v.number()),
+    beforeCreatedAt: v.optional(v.number()),
+    beforeId: v.optional(v.string()),
+    afterCreatedAt: v.optional(v.number()),
+    afterId: v.optional(v.string()),
+    targetCommentId: v.optional(v.string()),
+  },
+  returns: v.union(v.null(), listCommentsResultValidator),
+  handler: async (ctx, args): Promise<ListCommentsResult | null> => {
+    if (args.beforeCreatedAt !== undefined && args.afterCreatedAt !== undefined) {
+      throw communityError("invalid_input", "Specify either beforeCreatedAt or afterCreatedAt.", {
+        field: "beforeCreatedAt",
+      });
+    }
+    if (args.beforeCreatedAt !== undefined && !Number.isFinite(args.beforeCreatedAt)) {
+      throw communityError("invalid_input", "beforeCreatedAt must be a finite number.", {
+        field: "beforeCreatedAt",
+      });
+    }
+    if (args.afterCreatedAt !== undefined && !Number.isFinite(args.afterCreatedAt)) {
+      throw communityError("invalid_input", "afterCreatedAt must be a finite number.", {
+        field: "afterCreatedAt",
+      });
+    }
+    const limit =
+      args.limit !== undefined
+        ? validateRateLimitNumber(args.limit, {
+            field: "limit",
+            min: 1,
+            max: COMMUNITY_QUERY_LIMITS.maxCommentsLimit,
+          })
+        : COMMUNITY_QUERY_LIMITS.defaultCommentsLimit;
+
+    const normalizedBoardSlug = args.boardSlug.trim().toLowerCase();
+    const normalizedItemSlug = args.itemSlug.trim();
+    const [actor, board] = await Promise.all([
+      resolveActor(ctx),
+      ctx.db
+        .query("boards")
+        .withIndex("by_slug", (q) => q.eq("slug", normalizedBoardSlug))
+        .unique(),
+    ]);
+    if (!board || !canReadBoard(actor, board)) {
+      return null;
+    }
+    const item = await ctx.db
+      .query("feedbackItems")
+      .withIndex("by_project_and_slug", (q) =>
+        q.eq("projectSlug", board.slug).eq("slug", normalizedItemSlug),
+      )
+      .unique();
+    if (!item || !canReadFeedbackItem(actor, board, item)) {
+      return null;
+    }
+
+    const boardId = convexId(board);
+    const itemId = convexId(item);
+    const discussionsEnabled =
+      isParticipationEnabled(board, "discussion") && isFeedbackItemPublished(board, item);
+    const canComment = actor.authenticated && !actor.suspended && discussionsEnabled;
+
+    let page: Doc<"feedbackComments">[];
+    let hasOlder = false;
+    let hasNewer = false;
+    let targetFound: boolean | undefined;
+
+    if (args.afterCreatedAt !== undefined) {
+      const result = await queryCommentsAfter(ctx, {
+        actor,
+        board,
+        item,
+        limit,
+        afterCreatedAt: args.afterCreatedAt,
+        afterId: args.afterId,
+      });
+      page = result.page;
+      hasNewer = result.hasNewer;
+      hasOlder = true;
+    } else if (args.beforeCreatedAt !== undefined) {
+      const result = await queryCommentsBefore(ctx, {
+        actor,
+        board,
+        item,
+        limit,
+        beforeCreatedAt: args.beforeCreatedAt,
+        beforeId: args.beforeId,
+      });
+      page = result.page;
+      hasOlder = result.hasOlder;
+      hasNewer = true;
+    } else if (args.targetCommentId !== undefined && args.targetCommentId.trim().length > 0) {
+      const targetId = ctx.db.normalizeId("feedbackComments", args.targetCommentId.trim());
+      const target = targetId ? await ctx.db.get(targetId) : null;
+      const targetReadable =
+        target !== null &&
+        target.feedbackItemId === itemId &&
+        canReadComment(actor, board, item, target);
+
+      const latest = await queryCommentsBefore(ctx, { actor, board, item, limit });
+      if (!targetReadable || !target) {
+        page = latest.page;
+        hasOlder = latest.hasOlder;
+        hasNewer = false;
+        targetFound = false;
+      } else if (latest.page.some((entry) => convexId(entry) === convexId(target))) {
+        page = latest.page;
+        hasOlder = latest.hasOlder;
+        hasNewer = false;
+        targetFound = true;
+      } else {
+        const beforeBudget = Math.floor((limit - 1) / 2);
+        const older = await queryCommentsBefore(ctx, {
+          actor,
+          board,
+          item,
+          limit: beforeBudget,
+          beforeCreatedAt: target.createdAt,
+          beforeId: convexId(target),
+        });
+        const afterBudget = Math.max(0, limit - 1 - older.page.length);
+        const newer = await queryCommentsAfter(ctx, {
+          actor,
+          board,
+          item,
+          limit: afterBudget,
+          afterCreatedAt: target.createdAt,
+          afterId: convexId(target),
+        });
+        page = [...older.page, target, ...newer.page];
+        hasOlder = older.hasOlder;
+        hasNewer = newer.hasNewer;
+        targetFound = true;
+      }
+    } else {
+      const latest = await queryCommentsBefore(ctx, { actor, board, item, limit });
+      page = latest.page;
+      hasOlder = latest.hasOlder;
+      hasNewer = false;
+    }
+
+    const [staffUserIds, participantNames] = await Promise.all([
+      resolveBoardStaffUserIds(ctx, boardId),
+      loadParticipantDisplayNames(ctx, page),
+    ]);
+    const viewerAuthUserId = actor.authenticated ? actor.authUserId : null;
+    const projected = page.map((comment) =>
+      toPublicComment(comment, {
+        staffUserIds,
+        viewerAuthUserId,
+        canAuthorMutate: canComment,
+        participantNames,
+      }),
+    );
+
+    const first = page[0];
+    const last = page[page.length - 1];
+
+    return {
+      boardId,
+      feedbackItemId: itemId,
+      discussionsEnabled,
+      canComment,
+      commentCount: item.commentCount,
+      comments: projected,
+      hasOlder,
+      ...(hasOlder && first
+        ? { olderBeforeCreatedAt: first.createdAt, olderBeforeId: convexId(first) }
+        : {}),
+      hasNewer,
+      ...(hasNewer && last
+        ? { newerAfterCreatedAt: last.createdAt, newerAfterId: convexId(last) }
+        : {}),
+      ...(targetFound !== undefined ? { targetFound } : {}),
+    };
+  },
+});
+
+export const get = query({
+  args: {
+    commentId: v.string(),
+  },
+  returns: v.union(v.null(), publicCommentValidator),
+  handler: async (ctx, args): Promise<PublicComment | null> => {
+    const actor = await resolveActor(ctx);
+    const loaded = await loadReadableComment(ctx, actor, args.commentId);
+    if (!loaded) return null;
+    const participantNames = await loadParticipantDisplayNames(ctx, [loaded.comment]);
+    const discussionsEnabled =
+      isParticipationEnabled(loaded.board, "discussion") &&
+      isFeedbackItemPublished(loaded.board, loaded.item);
+    return toPublicComment(loaded.comment, {
+      staffUserIds: loaded.staffUserIds,
+      viewerAuthUserId: actor.authenticated ? actor.authUserId : null,
+      canAuthorMutate: actor.authenticated && !actor.suspended && discussionsEnabled,
+      participantNames,
+    });
+  },
+});
+
+export const create = mutation({
+  args: {
+    boardId: v.string(),
+    feedbackItemId: v.string(),
+    body: v.string(),
+    requestId: v.optional(v.string()),
+  },
+  returns: publicCommentValidator,
+  handler: async (ctx, args): Promise<PublicComment> => {
+    const now = Date.now();
+    const { actor, board } = await requireBoardParticipation(ctx, args.boardId, "discussion");
+    const boardId = convexId(board);
+
+    const itemId = ctx.db.normalizeId("feedbackItems", args.feedbackItemId);
+    const item = itemId ? await ctx.db.get(itemId) : null;
+    if (
+      !item ||
+      (item.boardId !== undefined ? item.boardId !== boardId : item.projectSlug !== board.slug)
+    ) {
+      throw communityError("not_found", "Request not found.");
+    }
+    if (!isFeedbackItemPublished(board, item)) {
+      if (canManageBoard(actor, boardId) && item.visibility !== "removed") {
+        throw communityError("participation_disabled", "Discussions are closed on this request.");
+      }
+      throw communityError("not_found", "Request not found.");
+    }
+
+    const body = validateBoundedText(args.body, {
+      field: "body",
+      min: COMMUNITY_INPUT_LIMITS.commentBodyMin,
+      max: COMMUNITY_INPUT_LIMITS.commentBodyMax,
+      allowNewlines: true,
+    });
+    assertNoUnsupportedMarkup(body, "body");
+
+    const requestId = args.requestId !== undefined ? validateRequestId(args.requestId) : undefined;
+    const requestHash =
+      requestId !== undefined
+        ? await sha256Hex(JSON.stringify({ boardId, feedbackItemId: convexId(item), body }))
+        : undefined;
+
+    if (requestId !== undefined && requestHash !== undefined) {
+      const existingReceipt = await ctx.db
+        .query("commentReceipts")
+        .withIndex("by_scope_and_request_id", (q) =>
+          q
+            .eq("feedbackItemId", convexId(item))
+            .eq("authorAuthUserId", actor.authUserId)
+            .eq("requestId", requestId),
+        )
+        .unique();
+      if (existingReceipt) {
+        if (existingReceipt.requestHash !== requestHash) {
+          throw communityError(
+            "conflict",
+            "This request ID was already used for a different comment.",
+            { field: "requestId" },
+          );
+        }
+        const existingComment = await ctx.db.get(existingReceipt.commentId);
+        if (!existingComment || !canReadComment(actor, board, item, existingComment)) {
+          throw communityError(
+            "conflict",
+            "The original comment for this request ID is no longer available.",
+            { field: "requestId" },
+          );
+        }
+        const [staffUserIds, participantNames] = await Promise.all([
+          resolveBoardStaffUserIds(ctx, boardId),
+          loadParticipantDisplayNames(ctx, [existingComment]),
+        ]);
+        return toPublicComment(existingComment, {
+          staffUserIds,
+          viewerAuthUserId: actor.authUserId,
+          canAuthorMutate: true,
+          participantNames,
+        });
+      }
+    }
+
+    await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    const existingComments = await ctx.db
+      .query("feedbackComments")
+      .withIndex("by_item_and_created_at", (q) => q.eq("feedbackItemId", convexId(item)))
+      .take(COMMUNITY_INPUT_LIMITS.maxCommentsPerItem);
+    if (existingComments.length >= COMMUNITY_INPUT_LIMITS.maxCommentsPerItem) {
+      throw communityError(
+        "board_capacity_reached",
+        "This request has reached its comment limit.",
+        { scope: "board" },
+      );
+    }
+
+    const participant = await ensureParticipantRecord(ctx, actor, now);
+    const insertedId = await ctx.db.insert("feedbackComments", {
+      boardId,
+      feedbackItemId: convexId(item),
+      authorAuthUserId: actor.authUserId,
+      authorName: participant.displayName,
+      authorHandle: participant.handle,
+      body,
+      visibility: "public",
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    if (requestId !== undefined && requestHash !== undefined) {
+      const expiredReceipts = await ctx.db
+        .query("commentReceipts")
+        .withIndex("by_expires_at", (q) => q.lte("expiresAt", now))
+        .take(RECEIPT_PRUNE_BATCH);
+      for (const expired of expiredReceipts) {
+        await ctx.db.delete(convexId(expired));
+      }
+      await ctx.db.insert("commentReceipts", {
+        feedbackItemId: convexId(item),
+        authorAuthUserId: actor.authUserId,
+        requestId,
+        requestHash,
+        commentId: insertedId,
+        createdAt: now,
+        expiresAt: now + COMMUNITY_INPUT_LIMITS.commentReceiptTtlMs,
+      });
+    }
+
+    await ctx.db.patch(convexId(item), {
+      commentCount: item.commentCount + 1,
+      updatedAt: now,
+    });
+
+    const [created, staffUserIds] = await Promise.all([
+      ctx.db.get(insertedId),
+      resolveBoardStaffUserIds(ctx, boardId),
+    ]);
+    if (!created) {
+      throw communityError("not_found", "Comment could not be loaded after creation.");
+    }
+    return toPublicComment(created, {
+      staffUserIds,
+      viewerAuthUserId: actor.authUserId,
+      canAuthorMutate: true,
+      participantNames: new Map([[actor.authUserId, participant.displayName]]),
+    });
+  },
+});
+
+export const edit = mutation({
+  args: {
+    commentId: v.string(),
+    body: v.string(),
+    expectedVersion: v.number(),
+  },
+  returns: publicCommentValidator,
+  handler: async (ctx, args): Promise<PublicComment> => {
+    const now = Date.now();
+    const actor = await requireAuthenticatedActor(ctx);
+
+    const commentId = ctx.db.normalizeId("feedbackComments", args.commentId);
+    const comment = commentId ? await ctx.db.get(commentId) : null;
+    if (!comment) {
+      throw communityError("not_found", "Comment not found.");
+    }
+    const [board, item] = await Promise.all([
+      ctx.db.get(comment.boardId),
+      ctx.db.get(comment.feedbackItemId),
+    ]);
+    if (!board || !item || !isFeedbackItemPublished(board, item)) {
+      if (board && canManageBoard(actor, convexId(board)) && item?.visibility !== "removed") {
+        throw communityError("participation_disabled", "Discussions are closed on this request.");
+      }
+      throw communityError("not_found", "Comment not found.");
+    }
+    if (!isParticipationEnabled(board, "discussion")) {
+      throw communityError("participation_disabled", "Discussions are disabled on this board.");
+    }
+    if (getCommentVisibility(comment) !== "public") {
+      throw communityError("not_found", "Comment not found.");
+    }
+    if (comment.authorAuthUserId !== actor.authUserId) {
+      throw communityError("forbidden", "You can only edit your own comments.");
+    }
+    if (isCommentWithdrawn(comment)) {
+      throw communityError("conflict", "Withdrawn comments cannot be edited.");
+    }
+
+    const currentVersion = assertCommentVersion(comment, args.expectedVersion);
+
+    const body = validateBoundedText(args.body, {
+      field: "body",
+      min: COMMUNITY_INPUT_LIMITS.commentBodyMin,
+      max: COMMUNITY_INPUT_LIMITS.commentBodyMax,
+      allowNewlines: true,
+    });
+    assertNoUnsupportedMarkup(body, "body");
+
+    await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    await ctx.db.patch(convexId(comment), {
+      body,
+      version: currentVersion + 1,
+      updatedAt: now,
+      editedAt: now,
+    });
+
+    const [updated, staffUserIds] = await Promise.all([
+      ctx.db.get(convexId(comment)),
+      resolveBoardStaffUserIds(ctx, convexId(board)),
+    ]);
+    if (!updated) {
+      throw communityError("not_found", "Comment could not be loaded after edit.");
+    }
+    const participantNames = await loadParticipantDisplayNames(ctx, [updated]);
+    return toPublicComment(updated, {
+      staffUserIds,
+      viewerAuthUserId: actor.authUserId,
+      canAuthorMutate: true,
+      participantNames,
+    });
+  },
+});
+
+export const withdraw = mutation({
+  args: {
+    commentId: v.string(),
+    expectedVersion: v.number(),
+  },
+  returns: v.object({
+    id: v.string(),
+    withdrawn: v.literal(true),
+    retainPlaceholder: v.boolean(),
+    version: v.number(),
+    withdrawnAt: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const actor = await requireAuthenticatedActor(ctx);
+
+    const commentId = ctx.db.normalizeId("feedbackComments", args.commentId);
+    const comment = commentId ? await ctx.db.get(commentId) : null;
+    if (!comment) {
+      throw communityError("not_found", "Comment not found.");
+    }
+    const [board, item] = await Promise.all([
+      ctx.db.get(comment.boardId),
+      ctx.db.get(comment.feedbackItemId),
+    ]);
+    if (!board || !item || !isFeedbackItemPublished(board, item)) {
+      if (board && canManageBoard(actor, convexId(board)) && item?.visibility !== "removed") {
+        throw communityError("participation_disabled", "Discussions are closed on this request.");
+      }
+      throw communityError("not_found", "Comment not found.");
+    }
+    if (!isParticipationEnabled(board, "discussion")) {
+      throw communityError("participation_disabled", "Discussions are disabled on this board.");
+    }
+    if (getCommentVisibility(comment) !== "public") {
+      throw communityError("not_found", "Comment not found.");
+    }
+    if (comment.authorAuthUserId !== actor.authUserId) {
+      throw communityError("forbidden", "You can only withdraw your own comments.");
+    }
+    if (isCommentWithdrawn(comment)) {
+      throw communityError("conflict", "This comment has already been withdrawn.");
+    }
+
+    const currentVersion = assertCommentVersion(comment, args.expectedVersion);
+
+    await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    // Retain a placeholder only when subsequent visible discussion exists after this comment.
+    const selfId = convexId(comment);
+    let hasLaterVisibleReply = false;
+    const laterStream = ctx.db
+      .query("feedbackComments")
+      .withIndex("by_item_and_created_at", (q) =>
+        q.eq("feedbackItemId", comment.feedbackItemId).gte("createdAt", comment.createdAt),
+      )
+      .order("asc");
+    for await (const candidate of laterStream) {
+      const candidateId = convexId(candidate);
+      if (candidateId === selfId) continue;
+      if (candidate.createdAt === comment.createdAt && candidateId <= selfId) continue;
+      if (
+        getCommentVisibility(candidate) === "public" &&
+        (!isCommentWithdrawn(candidate) || candidate.retainPlaceholder === true)
+      ) {
+        hasLaterVisibleReply = true;
+        break;
+      }
+    }
+
+    const nextVersion = currentVersion + 1;
+    await ctx.db.patch(selfId, {
+      body: "",
+      withdrawnAt: now,
+      retainPlaceholder: hasLaterVisibleReply,
+      visibility: hasLaterVisibleReply ? "public" : "removed",
+      version: nextVersion,
+      updatedAt: now,
+    });
+
+    await ctx.db.patch(convexId(item), {
+      commentCount: Math.max(0, item.commentCount - 1),
+      updatedAt: now,
+    });
+
+    return {
+      id: selfId,
+      withdrawn: true as const,
+      retainPlaceholder: hasLaterVisibleReply,
+      version: nextVersion,
+      withdrawnAt: now,
+    };
+  },
+});

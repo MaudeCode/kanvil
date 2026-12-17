@@ -1118,6 +1118,20 @@ export const deleteFeedbackItem = mutation({
 
     const wasPublished = getFeedbackItemVisibility(item) === "public";
     const itemId = convexId(item);
+    const itemComments = await ctx.db
+      .query("feedbackComments")
+      .withIndex("by_item_and_created_at", (q) => q.eq("feedbackItemId", itemId))
+      .take(COMMUNITY_INPUT_LIMITS.maxCommentsPerItem);
+    for (const comment of itemComments) {
+      await ctx.db.delete(convexId(comment));
+    }
+    const itemCommentReceipts = await ctx.db
+      .query("commentReceipts")
+      .withIndex("by_scope_and_request_id", (q) => q.eq("feedbackItemId", itemId))
+      .take(COMMUNITY_INPUT_LIMITS.maxCommentsPerItem);
+    for (const receipt of itemCommentReceipts) {
+      await ctx.db.delete(convexId(receipt));
+    }
     await ctx.db.delete(itemId);
 
     // Clean up associated vote records in bounded batches so deleted requests leave no dangling rows or jobs.

@@ -29,14 +29,18 @@ import {
 } from "../apps/community/convex/exampleContent.ts";
 import {
   assertBoardVersion,
+  assertCommentVersion,
   assertNoUnsupportedMarkup,
+  canReadComment,
   COMMUNITY_INPUT_LIMITS,
   COMMUNITY_QUERY_LIMITS,
   COMMUNITY_VOTING_LIMITS,
   computeEffectiveVoteCounts,
   computeNetScoreForPolicy,
   getBoardVotingMode,
+  getCommentVisibility,
   getEffectiveVoteDirection,
+  isCommentWithdrawn,
   matchesSearchTokens,
   normalizeSearchQuery,
   resolveNextVotingPolicy,
@@ -51,6 +55,7 @@ import {
   validateRequestId,
   validateSafeBrandMarkUrl,
 } from "../apps/community/convex/policy.ts";
+import type { PublicComment } from "../apps/community/convex/comments.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const wsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -285,6 +290,29 @@ interface FixtureAuditLog {
   createdAt: number;
 }
 
+interface FixtureComment {
+  id: string;
+  boardId: string;
+  feedbackItemId: string;
+  authorUserId?: string;
+  authorName: string;
+  staticTeam?: boolean;
+  body: string;
+  visibility: FeedbackVisibility;
+  withdrawnAt?: number;
+  retainPlaceholder?: boolean;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  editedAt?: number;
+}
+
+function compareCommentsAsc(a: FixtureComment, b: FixtureComment): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+}
+
 interface FixtureSession {
   id: string;
   token: string;
@@ -361,6 +389,7 @@ export interface CommunityFixture {
   setBoardSubmissionsEnabled: (slug: string, enabled: boolean) => void;
   setBoardVotingMode: (slug: string, mode: BoardVotingMode) => void;
   advanceClock: (ms: number) => void;
+  setBoardDiscussionsEnabled: (slug: string, enabled: boolean) => void;
   seedFeedbackItem: (input: {
     boardSlug: string;
     slug?: string;
@@ -377,6 +406,20 @@ export interface CommunityFixture {
     trendingUpvotes?: number;
     trendingDownvotes?: number;
   }) => FeedbackItem;
+  seedComment: (input: {
+    boardSlug: string;
+    itemSlug: string;
+    id?: string;
+    authorName: string;
+    authorUserId?: string;
+    staticTeam?: boolean;
+    body: string;
+    visibility?: FeedbackVisibility;
+    createdAt?: number;
+  }) => PublicComment;
+  editCommentExternally: (commentId: string, body: string) => void;
+  setNextCommentError: (error: { code: string; message: string } | null) => void;
+  grantBoardMaintainerLive: (boardSlug: string, handle: string) => void;
   getBoardItems: (boardSlug: string) => readonly FeedbackItem[];
   setNextOAuthOutcome: (outcome: ScriptedOAuthOutcome) => void;
   getEmailCodes: () => readonly { email: string; purpose: string; code: string }[];
@@ -496,13 +539,34 @@ export async function startCommunityFixture(
   }));
   const items: FixtureItem[] = exampleFeedbackItems.map((item) => ({
     ...item,
+    boardId: `board_${item.projectSlug}`,
     trendingUpvotes: Math.max(0, item.trendingScore),
     trendingDownvotes: Math.max(0, -item.trendingScore),
     comments: item.comments.map((comment) => ({ ...comment })),
   }));
   const votesByKey = new Map<string, FixtureVote>();
+  const fixtureComments: FixtureComment[] = [];
+  for (const item of items) {
+    for (const comment of item.comments) {
+      fixtureComments.push({
+        id: comment.id,
+        boardId: item.boardId ?? `board_${item.projectSlug}`,
+        feedbackItemId: item.id,
+        authorName: comment.authorName,
+        ...(comment.authorRole === "team" ? { staticTeam: true } : {}),
+        body: comment.body,
+        visibility: "public",
+        version: 1,
+        createdAt: comment.createdAt,
+        updatedAt: comment.createdAt,
+      });
+    }
+  }
   const submissionReceipts = new Map<string, { requestHash: string; itemId: string }>();
+  const commentReceipts = new Map<string, { requestHash: string; commentId: string }>();
   let itemSeq = 0;
+  let commentSeq = 0;
+  let nextCommentError: { code: string; message: string } | null = null;
   const ownerIds = new Set<string>();
   const ownerGrantedAt = new Map<string, number>();
   const boardGrants = new Map<string, Map<string, number>>();
@@ -887,6 +951,52 @@ export async function startCommunityFixture(
     };
   }
 
+  function projectFixtureComment(
+    comment: FixtureComment,
+    board: FixtureBoard,
+    viewer: FixtureUser | null,
+    canAuthorMutate: boolean,
+  ): PublicComment {
+    const visibility = getCommentVisibility(comment);
+    if (isCommentWithdrawn(comment)) {
+      return {
+        id: comment.id,
+        boardId: comment.boardId,
+        feedbackItemId: comment.feedbackItemId,
+        visibility,
+        withdrawn: true,
+        ...(comment.withdrawnAt !== undefined ? { withdrawnAt: comment.withdrawnAt } : {}),
+        version: comment.version,
+        createdAt: comment.createdAt,
+        updatedAt: comment.updatedAt,
+        canEdit: false,
+        canWithdraw: false,
+      };
+    }
+    const authorUser = comment.authorUserId ? usersById.get(comment.authorUserId) : undefined;
+    const isTeam = authorUser
+      ? !authorUser.suspended &&
+        (isUserOwner(authorUser) || maintainerBoardIdsFor(authorUser).includes(board.id))
+      : Boolean(comment.staticTeam);
+    const isAuthor = Boolean(viewer && comment.authorUserId && viewer.id === comment.authorUserId);
+    const canAct = isAuthor && canAuthorMutate && visibility === "public";
+    return {
+      id: comment.id,
+      boardId: comment.boardId,
+      feedbackItemId: comment.feedbackItemId,
+      authorName: authorUser?.displayName ?? comment.authorName,
+      ...(isTeam ? { authorRole: "team" as const } : {}),
+      body: comment.body,
+      visibility,
+      withdrawn: false,
+      version: comment.version,
+      createdAt: comment.createdAt,
+      updatedAt: comment.updatedAt,
+      ...(comment.editedAt !== undefined ? { editedAt: comment.editedAt } : {}),
+      canEdit: canAct,
+      canWithdraw: canAct,
+    };
+  }
   function evaluateQuery(udfPath: string, args: unknown[], wsSession: SessionState) {
     expireFixtureTrendingVotes(fixtureNow());
     if (udfPath === "portal:status") {
@@ -1144,6 +1254,183 @@ export async function startCommunityFixture(
       }
       const viewerId = resolved && !resolved.user.suspended ? resolved.user.id : null;
       return { ok: true as const, value: projectItemForViewer(item, target, viewerId) };
+    }
+
+    if (udfPath === "comments:list") {
+      const parsed = z
+        .object({
+          boardSlug: z.string(),
+          itemSlug: z.string(),
+          limit: z.number().optional(),
+          beforeCreatedAt: z.number().optional(),
+          beforeId: z.string().optional(),
+          afterCreatedAt: z.number().optional(),
+          afterId: z.string().optional(),
+          targetCommentId: z.string().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      if (!parsed.success) {
+        return {
+          ok: false as const,
+          errorMessage: "Arguments failed validation for comments:list",
+        };
+      }
+      const boardSlug = parsed.data.boardSlug.trim().toLowerCase();
+      const itemSlug = parsed.data.itemSlug.trim();
+      const target = boards.find((board) => board.slug === boardSlug);
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const actor = {
+        authenticated: resolved !== null,
+        suspended: resolved?.user.suspended ?? false,
+        isOwner: resolved ? isUserOwner(resolved.user) : false,
+        maintainerBoardIds: new Set(resolved ? maintainerBoardIdsFor(resolved.user) : []),
+      };
+      const isManager =
+        actor.authenticated &&
+        !actor.suspended &&
+        (actor.isOwner || (target !== undefined && actor.maintainerBoardIds.has(target.id)));
+      if (!target || (!isManager && (!target.published || target.archived))) {
+        return { ok: true as const, value: null };
+      }
+      const item =
+        items.find(
+          (candidate) => candidate.projectSlug === target.slug && candidate.slug === itemSlug,
+        ) ?? null;
+      if (!item || item.visibility === "removed" || (!isManager && item.visibility !== "public")) {
+        return { ok: true as const, value: null };
+      }
+      const boardLike = { ...target, _id: target.id };
+      const allVisible = fixtureComments
+        .filter(
+          (candidate) =>
+            candidate.feedbackItemId === item.id &&
+            canReadComment(actor, boardLike, item, candidate),
+        )
+        .toSorted(compareCommentsAsc);
+      const limit = parsed.data.limit ?? COMMUNITY_QUERY_LIMITS.defaultCommentsLimit;
+      const discussionsEnabled =
+        target.published &&
+        !target.archived &&
+        target.discussionsEnabled &&
+        item.visibility === "public";
+      const canComment = actor.authenticated && !actor.suspended && discussionsEnabled;
+
+      let page: FixtureComment[] = [];
+      let hasOlder = false;
+      let hasNewer = false;
+      let targetFound: boolean | undefined;
+
+      if (parsed.data.afterCreatedAt !== undefined) {
+        const afterTs = parsed.data.afterCreatedAt;
+        const afterId = parsed.data.afterId;
+        const filtered = allVisible.filter(
+          (row) =>
+            row.createdAt > afterTs ||
+            (row.createdAt === afterTs && afterId !== undefined && row.id > afterId),
+        );
+        hasNewer = filtered.length > limit;
+        page = filtered.slice(0, limit);
+        hasOlder = true;
+      } else if (parsed.data.beforeCreatedAt !== undefined) {
+        const beforeTs = parsed.data.beforeCreatedAt;
+        const beforeId = parsed.data.beforeId;
+        const filtered = allVisible.filter(
+          (row) =>
+            row.createdAt < beforeTs ||
+            (row.createdAt === beforeTs && beforeId !== undefined && row.id < beforeId),
+        );
+        hasOlder = filtered.length > limit;
+        page = hasOlder ? filtered.slice(filtered.length - limit) : filtered;
+        hasNewer = true;
+      } else if (parsed.data.targetCommentId) {
+        const targetIndex = allVisible.findIndex((row) => row.id === parsed.data.targetCommentId);
+        const latestStart = Math.max(0, allVisible.length - limit);
+        if (targetIndex === -1) {
+          page = allVisible.slice(latestStart);
+          hasOlder = latestStart > 0;
+          hasNewer = false;
+          targetFound = false;
+        } else if (targetIndex >= latestStart) {
+          page = allVisible.slice(latestStart);
+          hasOlder = latestStart > 0;
+          hasNewer = false;
+          targetFound = true;
+        } else {
+          const beforeBudget = Math.floor((limit - 1) / 2);
+          const start = Math.max(0, targetIndex - beforeBudget);
+          const end = Math.min(allVisible.length, start + limit);
+          page = allVisible.slice(start, end);
+          hasOlder = start > 0;
+          hasNewer = end < allVisible.length;
+          targetFound = true;
+        }
+      } else {
+        const start = Math.max(0, allVisible.length - limit);
+        page = allVisible.slice(start);
+        hasOlder = start > 0;
+        hasNewer = false;
+      }
+
+      const first = page[0];
+      const last = page[page.length - 1];
+      return {
+        ok: true as const,
+        value: {
+          boardId: target.id,
+          feedbackItemId: item.id,
+          discussionsEnabled,
+          canComment,
+          commentCount: item.commentCount,
+          comments: page.map((comment) =>
+            projectFixtureComment(comment, target, resolved?.user ?? null, canComment),
+          ),
+          hasOlder,
+          ...(hasOlder && first
+            ? { olderBeforeCreatedAt: first.createdAt, olderBeforeId: first.id }
+            : {}),
+          hasNewer,
+          ...(hasNewer && last
+            ? { newerAfterCreatedAt: last.createdAt, newerAfterId: last.id }
+            : {}),
+          ...(targetFound !== undefined ? { targetFound } : {}),
+        },
+      };
+    }
+
+    if (udfPath === "comments:get") {
+      const parsed = z.object({ commentId: z.string() }).safeParse(args[0] ?? {});
+      if (!parsed.success) {
+        return { ok: false as const, errorMessage: "Invalid commentId" };
+      }
+      const comment = fixtureComments.find((c) => c.id === parsed.data.commentId);
+      if (!comment) return { ok: true as const, value: null };
+      const target = boards.find((b) => b.id === comment.boardId);
+      const item = items.find((i) => i.id === comment.feedbackItemId);
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const actor = {
+        authenticated: resolved !== null,
+        suspended: resolved?.user.suspended ?? false,
+        isOwner: resolved ? isUserOwner(resolved.user) : false,
+        maintainerBoardIds: new Set(resolved ? maintainerBoardIdsFor(resolved.user) : []),
+      };
+      if (
+        !target ||
+        !item ||
+        !canReadComment(actor, { ...target, _id: target.id }, item, comment)
+      ) {
+        return { ok: true as const, value: null };
+      }
+      const canComment =
+        actor.authenticated &&
+        !actor.suspended &&
+        target.published &&
+        !target.archived &&
+        target.discussionsEnabled &&
+        item.visibility === "public";
+      return {
+        ok: true as const,
+        value: projectFixtureComment(comment, target, resolved?.user ?? null, canComment),
+      };
     }
 
     if (udfPath === "auth:methods") {
@@ -2764,6 +3051,374 @@ export async function startCommunityFixture(
             return;
           }
 
+          if (message.udfPath === "comments:create") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "unauthenticated",
+                "Sign in to perform this action.",
+              );
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            if (nextCommentError) {
+              const scripted = nextCommentError;
+              nextCommentError = null;
+              mutationFailure(socket, message.requestId, scripted.code, scripted.message);
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                feedbackItemId: z.string(),
+                body: z.string(),
+                requestId: z.string().optional(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid comment.");
+              return;
+            }
+            const targetBoard = boards.find((b) => b.id === arg.data.boardId);
+            const targetItem = items.find((i) => i.id === arg.data.feedbackItemId);
+            if (
+              !targetBoard ||
+              !targetItem ||
+              targetItem.projectSlug !== targetBoard.slug ||
+              targetItem.visibility !== "public"
+            ) {
+              mutationFailure(socket, message.requestId, "not_found", "Request not found.");
+              return;
+            }
+            if (!targetBoard.published || targetBoard.archived || !targetBoard.discussionsEnabled) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "participation_disabled",
+                "Participation is disabled on this board.",
+              );
+              return;
+            }
+            try {
+              const body = validateBoundedText(arg.data.body, {
+                field: "body",
+                min: COMMUNITY_INPUT_LIMITS.commentBodyMin,
+                max: COMMUNITY_INPUT_LIMITS.commentBodyMax,
+                allowNewlines: true,
+              });
+              assertNoUnsupportedMarkup(body, "body");
+              const normalizedReqId =
+                arg.data.requestId !== undefined
+                  ? validateRequestId(arg.data.requestId)
+                  : undefined;
+              const requestHash =
+                normalizedReqId !== undefined
+                  ? createHash("sha256")
+                      .update(
+                        JSON.stringify({
+                          boardId: targetBoard.id,
+                          feedbackItemId: targetItem.id,
+                          body,
+                        }),
+                      )
+                      .digest("hex")
+                  : undefined;
+              if (normalizedReqId !== undefined && requestHash !== undefined) {
+                const commentReceiptKey = `${targetItem.id}:${resolved.user.id}:${normalizedReqId}`;
+                const existingReceipt = commentReceipts.get(commentReceiptKey);
+                if (existingReceipt) {
+                  if (existingReceipt.requestHash !== requestHash) {
+                    mutationFailure(
+                      socket,
+                      message.requestId,
+                      "conflict",
+                      "This request ID was already used for a different comment.",
+                      { field: "requestId" },
+                    );
+                    return;
+                  }
+                  const existingComment = fixtureComments.find(
+                    (c) => c.id === existingReceipt.commentId,
+                  );
+                  if (existingComment) {
+                    const isTeam =
+                      !resolved.user.suspended &&
+                      (isUserOwner(resolved.user) ||
+                        maintainerBoardIdsFor(resolved.user).includes(targetBoard.id));
+                    finishMutation({
+                      id: existingComment.id,
+                      boardId: existingComment.boardId,
+                      feedbackItemId: existingComment.feedbackItemId,
+                      authorName: resolved.user.displayName,
+                      ...(isTeam ? { authorRole: "team" as const } : {}),
+                      body: existingComment.body,
+                      visibility: existingComment.visibility,
+                      withdrawn: false,
+                      version: existingComment.version,
+                      createdAt: existingComment.createdAt,
+                      updatedAt: existingComment.updatedAt,
+                      canEdit: true,
+                      canWithdraw: true,
+                    });
+                    return;
+                  }
+                }
+              }
+
+              commentSeq += 1;
+              const now = Date.now();
+              const created: FixtureComment = {
+                id: `cmt_${commentSeq}`,
+                boardId: targetBoard.id,
+                feedbackItemId: targetItem.id,
+                authorUserId: resolved.user.id,
+                authorName: resolved.user.displayName,
+                body,
+                visibility: "public",
+                version: 1,
+                createdAt: now,
+                updatedAt: now,
+              };
+              fixtureComments.push(created);
+              targetItem.commentCount += 1;
+              targetItem.updatedAt = now;
+              if (normalizedReqId !== undefined && requestHash !== undefined) {
+                commentReceipts.set(`${targetItem.id}:${resolved.user.id}:${normalizedReqId}`, {
+                  requestHash,
+                  commentId: created.id,
+                });
+              }
+              const isTeam =
+                !resolved.user.suspended &&
+                (isUserOwner(resolved.user) ||
+                  maintainerBoardIdsFor(resolved.user).includes(targetBoard.id));
+              finishMutation({
+                id: created.id,
+                boardId: created.boardId,
+                feedbackItemId: created.feedbackItemId,
+                authorName: resolved.user.displayName,
+                ...(isTeam ? { authorRole: "team" as const } : {}),
+                body: created.body,
+                visibility: "public",
+                withdrawn: false,
+                version: 1,
+                createdAt: now,
+                updatedAt: now,
+                canEdit: true,
+                canWithdraw: true,
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Invalid comment.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "comments:edit") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                commentId: z.string(),
+                body: z.string(),
+                expectedVersion: z.number(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid comment edit.");
+              return;
+            }
+            const target = fixtureComments.find((c) => c.id === arg.data.commentId);
+            const board = target ? boards.find((b) => b.id === target.boardId) : undefined;
+            const item = target ? items.find((i) => i.id === target.feedbackItemId) : undefined;
+            if (!target || !board || !item || item.visibility !== "public") {
+              mutationFailure(socket, message.requestId, "not_found", "Comment not found.");
+              return;
+            }
+            if (!board.published || board.archived || !board.discussionsEnabled) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "participation_disabled",
+                "Discussions are disabled.",
+              );
+              return;
+            }
+            if (target.authorUserId !== resolved.user.id) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (isCommentWithdrawn(target)) {
+              mutationFailure(socket, message.requestId, "conflict", "Already withdrawn.");
+              return;
+            }
+            try {
+              const currentVersion = assertCommentVersion(target, arg.data.expectedVersion);
+              const body = validateBoundedText(arg.data.body, {
+                field: "body",
+                min: COMMUNITY_INPUT_LIMITS.commentBodyMin,
+                max: COMMUNITY_INPUT_LIMITS.commentBodyMax,
+                allowNewlines: true,
+              });
+              assertNoUnsupportedMarkup(body, "body");
+              const now = Date.now();
+              target.body = body;
+              target.version = currentVersion + 1;
+              target.updatedAt = now;
+              target.editedAt = now;
+              const isTeam =
+                !resolved.user.suspended &&
+                (isUserOwner(resolved.user) ||
+                  maintainerBoardIdsFor(resolved.user).includes(board.id));
+              finishMutation({
+                id: target.id,
+                boardId: target.boardId,
+                feedbackItemId: target.feedbackItemId,
+                authorName: resolved.user.displayName,
+                ...(isTeam ? { authorRole: "team" as const } : {}),
+                body: target.body,
+                visibility: target.visibility,
+                withdrawn: false,
+                version: target.version,
+                createdAt: target.createdAt,
+                updatedAt: target.updatedAt,
+                editedAt: target.editedAt,
+                canEdit: true,
+                canWithdraw: true,
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Could not edit comment.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "comments:withdraw") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                commentId: z.string(),
+                expectedVersion: z.number(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid request.");
+              return;
+            }
+            const target = fixtureComments.find((c) => c.id === arg.data.commentId);
+            const board = target ? boards.find((b) => b.id === target.boardId) : undefined;
+            const item = target ? items.find((i) => i.id === target.feedbackItemId) : undefined;
+            if (!target || !board || !item || item.visibility !== "public") {
+              mutationFailure(socket, message.requestId, "not_found", "Comment not found.");
+              return;
+            }
+            if (!board.published || board.archived || !board.discussionsEnabled) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "participation_disabled",
+                "Discussions are disabled.",
+              );
+              return;
+            }
+            if (target.authorUserId !== resolved.user.id) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (isCommentWithdrawn(target)) {
+              mutationFailure(socket, message.requestId, "conflict", "Already withdrawn.");
+              return;
+            }
+            try {
+              const currentVersion = assertCommentVersion(target, arg.data.expectedVersion);
+              const now = Date.now();
+              const hasLaterVisible = fixtureComments.some(
+                (candidate) =>
+                  candidate.feedbackItemId === target.feedbackItemId &&
+                  candidate.id !== target.id &&
+                  (candidate.createdAt > target.createdAt ||
+                    (candidate.createdAt === target.createdAt && candidate.id > target.id)) &&
+                  getCommentVisibility(candidate) === "public" &&
+                  (!isCommentWithdrawn(candidate) || candidate.retainPlaceholder === true),
+              );
+              target.body = "";
+              target.withdrawnAt = now;
+              target.retainPlaceholder = hasLaterVisible;
+              target.visibility = hasLaterVisible ? "public" : "removed";
+              target.version = currentVersion + 1;
+              target.updatedAt = now;
+              item.commentCount = Math.max(0, item.commentCount - 1);
+              item.updatedAt = now;
+              finishMutation({
+                id: target.id,
+                withdrawn: true,
+                retainPlaceholder: hasLaterVisible,
+                version: target.version,
+                withdrawnAt: now,
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Could not withdraw comment.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
           if (message.udfPath === "access:setParticipantSuspension") {
             const resolved = resolveSessionByToken(session.sessionToken);
             const arg = z
@@ -2983,6 +3638,94 @@ export async function startCommunityFixture(
       clockOffsetMs += ms;
       expireFixtureTrendingVotes(fixtureNow());
       if (!outage && !held) pushAllSessions();
+    },
+    setBoardDiscussionsEnabled(slug: string, enabled: boolean) {
+      boards = boards.map((board) =>
+        board.slug === slug
+          ? { ...board, discussionsEnabled: enabled, version: board.version + 1 }
+          : board,
+      );
+      persistState();
+      if (!outage && !held) pushAllSessions();
+    },
+    seedComment(input: {
+      boardSlug: string;
+      itemSlug: string;
+      id?: string;
+      authorName: string;
+      authorUserId?: string;
+      staticTeam?: boolean;
+      body: string;
+      visibility?: FeedbackVisibility;
+      createdAt?: number;
+    }) {
+      const board = boards.find((b) => b.slug === input.boardSlug);
+      const item = items.find(
+        (i) => i.projectSlug === input.boardSlug && i.slug === input.itemSlug,
+      );
+      if (!board || !item) {
+        throw new Error(`Missing board/item ${input.boardSlug}/${input.itemSlug}`);
+      }
+      commentSeq += 1;
+      const createdAt = input.createdAt ?? Date.now();
+      const visibility = input.visibility ?? "public";
+      const record: FixtureComment = {
+        id: input.id ?? `seed_cmt_${commentSeq}`,
+        boardId: board.id,
+        feedbackItemId: item.id,
+        ...(input.authorUserId ? { authorUserId: input.authorUserId } : {}),
+        authorName: input.authorName,
+        ...(input.staticTeam ? { staticTeam: true } : {}),
+        body: input.body,
+        visibility,
+        version: 1,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      fixtureComments.push(record);
+      if (visibility === "public") {
+        item.commentCount += 1;
+      }
+      if (!outage && !held) pushAllSessions();
+      return {
+        id: record.id,
+        boardId: record.boardId,
+        feedbackItemId: record.feedbackItemId,
+        authorName: record.authorName,
+        ...(record.staticTeam ? { authorRole: "team" as const } : {}),
+        body: record.body,
+        visibility: record.visibility,
+        withdrawn: false,
+        version: record.version,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        canEdit: false,
+        canWithdraw: false,
+      };
+    },
+    editCommentExternally(commentId: string, body: string) {
+      const target = fixtureComments.find((c) => c.id === commentId);
+      if (!target) throw new Error(`Missing comment ${commentId}`);
+      const now = Date.now();
+      target.body = body;
+      target.version += 1;
+      target.updatedAt = now;
+      target.editedAt = now;
+      if (!outage && !held) pushAllSessions();
+    },
+    setNextCommentError(error: { code: string; message: string } | null) {
+      nextCommentError = error;
+    },
+    grantBoardMaintainerLive(boardSlug: string, handle: string) {
+      const board = boards.find((candidate) => candidate.slug === boardSlug);
+      const user = findUserByHandle(handle);
+      if (board && user) {
+        const boardMap = boardGrants.get(board.id) ?? new Map<string, number>();
+        boardMap.set(user.id, Date.now());
+        boardGrants.set(board.id, boardMap);
+        persistState();
+        if (!outage && !held) pushAllSessions();
+      }
     },
     seedFeedbackItem(input: {
       boardSlug: string;

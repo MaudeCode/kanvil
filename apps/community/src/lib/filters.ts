@@ -80,6 +80,24 @@ export function itemPath(boardSlug: string, itemSlug: string): string {
   return `/${encodeURIComponent(boardSlug)}/p/${encodeURIComponent(itemSlug)}`;
 }
 
+const commentHashIdPattern = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function commentAnchorId(commentId: string): string {
+  return `comment-${commentId}`;
+}
+
+export function commentPath(boardSlug: string, itemSlug: string, commentId: string): string {
+  return `${itemPath(boardSlug, itemSlug)}#${commentAnchorId(encodeURIComponent(commentId))}`;
+}
+
+export function parseCommentHash(hash: string): string | null {
+  const normalized = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!normalized.startsWith("comment-")) return null;
+  const rawId = decodeSegment(normalized.slice("comment-".length)).trim();
+  if (!rawId || !commentHashIdPattern.test(rawId)) return null;
+  return rawId;
+}
+
 export function sanitizeBoardSearchInput(raw: string): string {
   let clean = "";
   for (let i = 0; i < raw.length && clean.length < COMMUNITY_INPUT_LIMITS.searchQueryMax; i += 1) {
