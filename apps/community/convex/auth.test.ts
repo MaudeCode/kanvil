@@ -209,7 +209,13 @@ function extractActiveCookies(response: Response): string {
 }
 
 function stubCommunityEnv(env: CommunityAuthEnvInput) {
-  for (const key of Object.keys(baseEnv)) {
+  const keys = new Set([
+    ...Object.keys(baseEnv),
+    ...Object.keys(env),
+    "COMMUNITY_TRUSTED_ORIGINS",
+    "COMMUNITY_BOOTSTRAP_TOKEN",
+  ]);
+  for (const key of keys) {
     const value = Reflect.get(env, key);
     vi.stubEnv(key, typeof value === "string" ? value : "");
   }
@@ -880,5 +886,59 @@ describe("community authentication via Convex Better Auth adapter", () => {
       email: "[redacted]",
       nested: { otp: "[redacted]", ok: true },
     });
+  });
+
+  it("fails closed when COMMUNITY_SITE_URL is missing and reports non-secret deployment diagnostics", async () => {
+    const missing = createHarness({
+      CONVEX_SITE_URL: convexSiteUrl,
+      COMMUNITY_AUTH_SECRET: "short",
+      COMMUNITY_GITHUB_CLIENT_ID: "gh-only-id",
+      COMMUNITY_TRUSTED_ORIGINS: "https://*.wildcard.invalid",
+    });
+
+    await expect(
+      missing.authFetch("/sign-in/social", {
+        method: "POST",
+        body: { provider: "github", callbackURL: "/" },
+      }),
+    ).rejects.toThrow("COMMUNITY_SITE_URL");
+
+    const missingCheck = await missing.t.query(internal.access.deploymentCheck, {});
+    expect(missingCheck.ok).toBe(false);
+    expect(missingCheck.siteUrl).toBeNull();
+    expect(missingCheck.issues).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("COMMUNITY_SITE_URL"),
+        expect.stringContaining("COMMUNITY_AUTH_SECRET"),
+        expect.stringContaining("COMMUNITY_GITHUB_CLIENT_ID"),
+        expect.stringContaining("COMMUNITY_TRUSTED_ORIGINS"),
+      ]),
+    );
+
+    const healthy = createHarness();
+    const healthyCheck = await healthy.t.query(internal.access.deploymentCheck, {});
+    expect(healthyCheck).toEqual({
+      ok: true,
+      issues: [],
+      siteUrl,
+      convexSiteUrl,
+      trustedOrigins: [siteUrl],
+      methods: {
+        providers: ["github", "google"],
+        emailCode: true,
+      },
+      callbacks: {
+        github: `${convexSiteUrl}${communityAuthBasePath}/callback/github`,
+        google: `${convexSiteUrl}${communityAuthBasePath}/callback/google`,
+      },
+      hasOwner: false,
+      bootstrapArmed: false,
+      boardCount: 0,
+    });
+    const serialized = JSON.stringify(healthyCheck);
+    expect(serialized).not.toContain(baseEnv.COMMUNITY_AUTH_SECRET);
+    expect(serialized).not.toContain(baseEnv.COMMUNITY_GITHUB_CLIENT_SECRET);
+    expect(serialized).not.toContain(baseEnv.COMMUNITY_GOOGLE_CLIENT_SECRET);
+    expect(serialized).not.toContain(baseEnv.COMMUNITY_RESEND_API_KEY);
   });
 });

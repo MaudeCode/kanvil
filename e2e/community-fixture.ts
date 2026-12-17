@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { tmpdir } from "node:os";
@@ -225,8 +233,10 @@ export interface CommunityBuildArtifact {
 }
 
 // Builds the standalone static Community artifact with all private Kanvil, database, Vercel,
-// and Convex credentials stripped from the environment.
-export function buildCommunityStatic(): CommunityBuildArtifact {
+// and Convex credentials stripped from the environment unless explicitly supplied for isolation tests.
+export function buildCommunityStatic(
+  envOverrides: Record<string, string | undefined> = {},
+): CommunityBuildArtifact {
   const distDir = mkdtempSync(join(tmpdir(), "kanvil-community-dist-"));
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of [
@@ -239,10 +249,16 @@ export function buildCommunityStatic(): CommunityBuildArtifact {
     "CONVEX_DEPLOY_KEY",
     "VITE_CONVEX_URL",
     "VITE_CONVEX_SITE_URL",
+    "VITE_PORTAL_NAME",
+    "VITE_PORTAL_BRAND_MARK_URL",
     "VERCEL",
     "VERCEL_URL",
   ]) {
     delete env[key];
+  }
+  for (const [key, value] of Object.entries(envOverrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
   }
   execFileSync(
     "pnpm",
@@ -271,6 +287,8 @@ export interface CommunityFixture {
     handle: string;
   };
   revokeBoardMaintainerLive: (boardSlug: string, handle: string) => void;
+  exportSnapshot: (outputPath: string) => void;
+  importSnapshot: (inputPath: string) => void;
   close: () => Promise<void>;
 }
 
@@ -356,6 +374,7 @@ export async function startCommunityFixture(
   options: {
     holdInitialQuery?: boolean;
     authMethods?: { providers: readonly ("github" | "google")[]; emailCode: boolean };
+    stateFile?: string;
   } = {},
 ): Promise<CommunityFixture> {
   let held = options.holdInitialQuery ?? false;
@@ -400,6 +419,175 @@ export async function startCommunityFixture(
   };
   let userSeq = 0;
 
+  const persistedStateSchema = z.object({
+    boards: z.array(
+      z.object({
+        id: z.string(),
+        slug: z.string(),
+        name: z.string(),
+        summary: z.string(),
+        brandMarkUrl: z.string().optional(),
+        accentColor: z.string().optional(),
+        published: z.boolean(),
+        archived: z.boolean(),
+        submissionsEnabled: z.boolean(),
+        discussionsEnabled: z.boolean(),
+        votingEnabled: z.boolean(),
+      }),
+    ),
+    ownerIds: z.array(z.string()),
+    ownerGrantedAt: z.array(z.tuple([z.string(), z.number()])),
+    boardGrants: z.array(z.tuple([z.string(), z.array(z.tuple([z.string(), z.number()]))])),
+    auditLogs: z.array(
+      z.object({
+        id: z.string(),
+        action: z.string(),
+        actorHandle: z.string().optional(),
+        actorDisplayName: z.string().optional(),
+        targetHandle: z.string().optional(),
+        targetDisplayName: z.string().optional(),
+        boardId: z.string().optional(),
+        boardSlug: z.string().optional(),
+        boardName: z.string().optional(),
+        summary: z.string(),
+        createdAt: z.number(),
+      }),
+    ),
+    auditSeq: z.number(),
+    bootstrapToken: z.string().nullable(),
+    bootstrappedAt: z.number().optional(),
+    installationSettings: z.object({
+      accountWriteLimitMax: z.number(),
+      accountWriteLimitWindowMs: z.number(),
+      boardWriteLimitMax: z.number(),
+      boardWriteLimitWindowMs: z.number(),
+    }),
+    users: z.array(
+      z.object({
+        id: z.string(),
+        handle: z.string(),
+        email: z.string(),
+        displayName: z.string(),
+        emailCodeEnabled: z.boolean(),
+        suspended: z.boolean(),
+        suspendedReason: z.string().optional(),
+        linkedProviders: z.array(
+          z.object({
+            providerId: z.enum(["github", "google"]),
+            accountId: z.string(),
+            linkedAt: z.number(),
+          }),
+        ),
+      }),
+    ),
+    authSessions: z.array(
+      z.object({
+        id: z.string(),
+        token: z.string(),
+        userId: z.string(),
+        expiresAt: z.string(),
+      }),
+    ),
+    userSeq: z.number(),
+  });
+
+  function serializeState(): string {
+    return JSON.stringify({
+      boards,
+      ownerIds: [...ownerIds],
+      ownerGrantedAt: [...ownerGrantedAt.entries()],
+      boardGrants: [...boardGrants.entries()].map(([boardId, grants]) => [
+        boardId,
+        [...grants.entries()],
+      ]),
+      auditLogs,
+      auditSeq,
+      bootstrapToken,
+      ...(bootstrappedAt !== undefined ? { bootstrappedAt } : {}),
+      installationSettings,
+      users: [...usersById.values()],
+      authSessions: [...authSessionsByToken.values()],
+      userSeq,
+    });
+  }
+
+  function applySerializedState(raw: string) {
+    const parsed = persistedStateSchema.parse(JSON.parse(raw));
+    boards = parsed.boards.map((board) => ({
+      id: board.id,
+      slug: board.slug,
+      name: board.name,
+      summary: board.summary,
+      published: board.published,
+      archived: board.archived,
+      submissionsEnabled: board.submissionsEnabled,
+      discussionsEnabled: board.discussionsEnabled,
+      votingEnabled: board.votingEnabled,
+      ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
+      ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
+    }));
+    ownerIds.clear();
+    for (const id of parsed.ownerIds) ownerIds.add(id);
+    ownerGrantedAt.clear();
+    for (const [id, ts] of parsed.ownerGrantedAt) ownerGrantedAt.set(id, ts);
+    boardGrants.clear();
+    for (const [boardId, grants] of parsed.boardGrants) {
+      boardGrants.set(boardId, new Map(grants));
+    }
+    auditLogs.splice(
+      0,
+      auditLogs.length,
+      ...parsed.auditLogs.map((entry) => ({
+        id: entry.id,
+        action: entry.action,
+        summary: entry.summary,
+        createdAt: entry.createdAt,
+        ...(entry.actorHandle !== undefined ? { actorHandle: entry.actorHandle } : {}),
+        ...(entry.actorDisplayName !== undefined
+          ? { actorDisplayName: entry.actorDisplayName }
+          : {}),
+        ...(entry.targetHandle !== undefined ? { targetHandle: entry.targetHandle } : {}),
+        ...(entry.targetDisplayName !== undefined
+          ? { targetDisplayName: entry.targetDisplayName }
+          : {}),
+        ...(entry.boardId !== undefined ? { boardId: entry.boardId } : {}),
+        ...(entry.boardSlug !== undefined ? { boardSlug: entry.boardSlug } : {}),
+        ...(entry.boardName !== undefined ? { boardName: entry.boardName } : {}),
+      })),
+    );
+    auditSeq = parsed.auditSeq;
+    bootstrapToken = parsed.bootstrapToken;
+    bootstrappedAt = parsed.bootstrappedAt;
+    installationSettings = { ...parsed.installationSettings };
+    usersById.clear();
+    for (const user of parsed.users) {
+      usersById.set(user.id, {
+        id: user.id,
+        handle: user.handle,
+        email: user.email,
+        displayName: user.displayName,
+        emailCodeEnabled: user.emailCodeEnabled,
+        suspended: user.suspended,
+        linkedProviders: [...user.linkedProviders],
+        ...(user.suspendedReason !== undefined ? { suspendedReason: user.suspendedReason } : {}),
+      });
+    }
+    authSessionsByToken.clear();
+    for (const authSession of parsed.authSessions) {
+      authSessionsByToken.set(authSession.token, authSession);
+    }
+    userSeq = parsed.userSeq;
+  }
+
+  function persistState() {
+    if (!options.stateFile) return;
+    writeFileSync(options.stateFile, serializeState(), { mode: 0o600 });
+  }
+
+  if (options.stateFile && existsSync(options.stateFile)) {
+    applySerializedState(readFileSync(options.stateFile, "utf8"));
+  }
+
   function findUserByEmail(email: string): FixtureUser | undefined {
     const normalized = email.trim().toLowerCase();
     for (const user of usersById.values()) {
@@ -433,6 +621,7 @@ export async function startCommunityFixture(
       expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
     };
     authSessionsByToken.set(token, session);
+    persistState();
     return session;
   }
 
@@ -1397,6 +1586,7 @@ export async function startCommunityFixture(
               return;
             }
             resolved.user.displayName = trimmed;
+            persistState();
             const mutationTs = session.ts + 1;
             sendWsText(socket, {
               type: "MutationResponse",
@@ -1411,6 +1601,7 @@ export async function startCommunityFixture(
           }
 
           const finishMutation = (result: unknown) => {
+            persistState();
             const mutationTs = session.ts + 1;
             sendWsText(socket, {
               type: "MutationResponse",
@@ -1422,6 +1613,57 @@ export async function startCommunityFixture(
             });
             pushAllSessions();
           };
+
+          if (message.udfPath === "access:createBoard") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            const arg = z
+              .object({
+                slug: z.string(),
+                name: z.string(),
+                summary: z.string(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid board input.");
+              return;
+            }
+            const slug = arg.data.slug.trim().toLowerCase();
+            if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(slug)) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid board slug.");
+              return;
+            }
+            if (boards.some((candidate) => candidate.slug === slug)) {
+              mutationFailure(socket, message.requestId, "conflict", "Board already exists.");
+              return;
+            }
+            const created: FixtureBoard = {
+              id: `board_${slug}`,
+              slug,
+              name: arg.data.name.trim(),
+              summary: arg.data.summary.trim(),
+              published: true,
+              archived: false,
+              submissionsEnabled: true,
+              discussionsEnabled: true,
+              votingEnabled: true,
+            };
+            boards = [...boards, created];
+            recordAudit({
+              action: "board.create",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              boardId: created.id,
+              boardSlug: created.slug,
+              boardName: created.name,
+              summary: `Created board ${created.name}`,
+            });
+            finishMutation({ id: created.id, slug: created.slug });
+            return;
+          }
 
           if (message.udfPath === "access:claimOwnerBootstrap") {
             const resolved = resolveSessionByToken(session.sessionToken);
@@ -1811,7 +2053,15 @@ export async function startCommunityFixture(
         /* Fall back to SPA index.html. */
       }
     }
-    res.writeHead(200, { "Content-Type": mimeTypes[".html"] });
+    if (pathname.startsWith("/assets/")) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": mimeTypes[".html"],
+      "Cache-Control": "no-cache",
+    });
     res.end(configuredIndexHtml);
   });
 
@@ -1843,6 +2093,7 @@ export async function startCommunityFixture(
     },
     setBoardName(slug: string, name: string) {
       boards = boards.map((board) => (board.slug === slug ? { ...board, name } : board));
+      persistState();
       if (!outage && !held) pushAllSessions();
     },
     setNextOAuthOutcome(outcome: ScriptedOAuthOutcome) {
@@ -1857,6 +2108,7 @@ export async function startCommunityFixture(
         action: "bootstrap_token.issue",
         summary: "Operator issued a one-use owner bootstrap token",
       });
+      persistState();
       if (!outage && !held) pushAllSessions();
       return bootstrapToken;
     },
@@ -1872,6 +2124,7 @@ export async function startCommunityFixture(
         linkedProviders: [],
       };
       usersById.set(user.id, user);
+      persistState();
       if (!outage && !held) pushAllSessions();
       return { id: user.id, handle: user.handle };
     },
@@ -1889,10 +2142,21 @@ export async function startCommunityFixture(
           boardName: board.name,
           summary: `Revoked maintainer access on ${board.name} from ${user.displayName}`,
         });
+        persistState();
         if (!outage && !held) pushAllSessions();
       }
     },
+    exportSnapshot(outputPath: string) {
+      writeFileSync(outputPath, serializeState(), { mode: 0o600 });
+      chmodSync(outputPath, 0o600);
+    },
+    importSnapshot(inputPath: string) {
+      applySerializedState(readFileSync(inputPath, "utf8"));
+      persistState();
+      if (!outage && !held) pushAllSessions();
+    },
     async close() {
+      persistState();
       for (const session of sessions) {
         session.socket.destroy();
       }

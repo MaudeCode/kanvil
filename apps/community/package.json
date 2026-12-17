@@ -6,6 +6,10 @@
   "scripts": {
     "dev": "vp dev --host 127.0.0.1 --port 5174",
     "build": "vp build",
+    "build:vercel": "node scripts/vercel-build.ts",
+    "check-config": "node scripts/check-config.ts",
+    "backup": "node scripts/snapshot.ts backup",
+    "restore": "node scripts/snapshot.ts restore",
     "codegen": "node scripts/codegen.mjs",
     "typecheck": "tsc --noEmit && tsc -p convex/tsconfig.json --noEmit",
     "test": "vp test run --root ../.. apps/community"
