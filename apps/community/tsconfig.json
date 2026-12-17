@@ -3,8 +3,14 @@
   "compilerOptions": {
     "paths": { "@/*": ["./src/*"] },
     "jsx": "react-jsx",
-    "types": ["react", "react-dom", "vite-plus/client"],
+    "types": ["node", "react", "react-dom", "vite-plus/client"],
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "convex/**/*.test.ts", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "scripts/**/*.ts",
+    "convex/**/*.test.ts",
+    "vite.config.ts"
+  ]
 }

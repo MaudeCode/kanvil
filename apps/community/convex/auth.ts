@@ -160,7 +160,10 @@ export function createCommunityAuth(
     options.env,
     options.mailAdapter !== undefined ? { mailAdapter: options.mailAdapter } : {},
   );
-  if (config.secret.length < 32) {
+  if (!config.siteUrlConfigured) {
+    throw new Error("COMMUNITY_SITE_URL must be configured as an exact http or https origin");
+  }
+  if (!config.secretConfigured) {
     throw new Error("COMMUNITY_AUTH_SECRET must be at least 32 characters");
   }
   const now = options.now ?? (() => Date.now());

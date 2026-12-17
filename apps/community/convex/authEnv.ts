@@ -1,3 +1,4 @@
+import { communityAuthBasePath } from "./auth.config";
 import { createResendMailAdapter, type CommunityMailAdapter } from "./mail";
 
 export type CommunitySocialProviderId = "github" | "google";
@@ -24,14 +25,22 @@ export interface CommunityAuthMethods {
 
 export interface ResolvedCommunityAuthConfig {
   readonly siteUrl: string;
+  readonly siteUrlConfigured: boolean;
   readonly convexSiteUrl: string;
+  readonly convexSiteUrlConfigured: boolean;
   readonly trustedOrigins: readonly string[];
   readonly secret: string;
+  readonly secretConfigured: boolean;
   readonly github: { readonly clientId: string; readonly clientSecret: string } | null;
   readonly google: { readonly clientId: string; readonly clientSecret: string } | null;
   readonly mailAdapter: CommunityMailAdapter | null;
   readonly bootstrapToken: string | null;
   readonly methods: CommunityAuthMethods;
+  readonly callbacks: {
+    readonly github: string | null;
+    readonly google: string | null;
+  };
+  readonly issues: readonly string[];
 }
 
 export function parseExactHttpOrigin(value: string | undefined | null): string | null {
@@ -136,16 +145,45 @@ export function readCommunityAuthConfig(
   env: CommunityAuthEnvInput = readRuntimeEnv(),
   overrides: { mailAdapter?: CommunityMailAdapter | null } = {},
 ): ResolvedCommunityAuthConfig {
-  const siteUrl = parseExactHttpOrigin(env.COMMUNITY_SITE_URL) ?? "http://127.0.0.1:5174";
-  const convexSiteUrl = parseExactHttpOrigin(env.CONVEX_SITE_URL) ?? siteUrl;
-  const origins = new Set<string>([siteUrl]);
-  for (const entry of (env.COMMUNITY_TRUSTED_ORIGINS ?? "").split(",")) {
-    const parsed = parseExactHttpOrigin(entry);
+  const issues: string[] = [];
+  const parsedSiteUrl = parseExactHttpOrigin(env.COMMUNITY_SITE_URL);
+  const siteUrlConfigured = parsedSiteUrl !== null;
+  if (!siteUrlConfigured) {
+    issues.push("COMMUNITY_SITE_URL must be configured as an exact http or https origin.");
+  }
+  const siteUrl = parsedSiteUrl ?? "http://127.0.0.1:5174";
+
+  const parsedConvexSiteUrl = parseExactHttpOrigin(env.CONVEX_SITE_URL);
+  const convexSiteUrlConfigured = parsedConvexSiteUrl !== null;
+  if (!convexSiteUrlConfigured) {
+    issues.push("CONVEX_SITE_URL must be configured as an exact http or https origin.");
+  }
+  const convexSiteUrl = parsedConvexSiteUrl ?? siteUrl;
+
+  const origins = new Set<string>(siteUrlConfigured ? [siteUrl] : []);
+  for (const rawEntry of (env.COMMUNITY_TRUSTED_ORIGINS ?? "").split(",")) {
+    const trimmed = rawEntry.trim();
+    if (!trimmed) continue;
+    const parsed = parseExactHttpOrigin(trimmed);
     if (parsed) origins.add(parsed);
+    else {
+      issues.push("COMMUNITY_TRUSTED_ORIGINS contains an invalid or wildcard origin entry.");
+    }
+  }
+
+  const secret = nonEmpty(env.COMMUNITY_AUTH_SECRET) ?? "";
+  const secretConfigured = secret.length >= 32;
+  if (!secretConfigured) {
+    issues.push("COMMUNITY_AUTH_SECRET must be set to at least 32 characters.");
   }
 
   const githubClientId = nonEmpty(env.COMMUNITY_GITHUB_CLIENT_ID);
   const githubClientSecret = nonEmpty(env.COMMUNITY_GITHUB_CLIENT_SECRET);
+  if ((githubClientId !== null) !== (githubClientSecret !== null)) {
+    issues.push(
+      "COMMUNITY_GITHUB_CLIENT_ID and COMMUNITY_GITHUB_CLIENT_SECRET must be set together.",
+    );
+  }
   const github =
     githubClientId && githubClientSecret
       ? { clientId: githubClientId, clientSecret: githubClientSecret }
@@ -153,6 +191,11 @@ export function readCommunityAuthConfig(
 
   const googleClientId = nonEmpty(env.COMMUNITY_GOOGLE_CLIENT_ID);
   const googleClientSecret = nonEmpty(env.COMMUNITY_GOOGLE_CLIENT_SECRET);
+  if ((googleClientId !== null) !== (googleClientSecret !== null)) {
+    issues.push(
+      "COMMUNITY_GOOGLE_CLIENT_ID and COMMUNITY_GOOGLE_CLIENT_SECRET must be set together.",
+    );
+  }
   const google =
     googleClientId && googleClientSecret
       ? { clientId: googleClientId, clientSecret: googleClientSecret }
@@ -165,6 +208,9 @@ export function readCommunityAuthConfig(
     const resendApiKey = nonEmpty(env.COMMUNITY_RESEND_API_KEY);
     const emailFrom = nonEmpty(env.COMMUNITY_EMAIL_FROM);
     const resendApiUrl = nonEmpty(env.COMMUNITY_RESEND_API_URL);
+    if ((resendApiKey !== null) !== (emailFrom !== null)) {
+      issues.push("COMMUNITY_RESEND_API_KEY and COMMUNITY_EMAIL_FROM must be set together.");
+    }
     mailAdapter =
       resendApiKey && emailFrom
         ? createResendMailAdapter({
@@ -180,14 +226,22 @@ export function readCommunityAuthConfig(
   if (google) providers.push({ id: "google" });
 
   const rawBootstrapToken = nonEmpty(env.COMMUNITY_BOOTSTRAP_TOKEN);
+  if (rawBootstrapToken && rawBootstrapToken.length < 32) {
+    issues.push("COMMUNITY_BOOTSTRAP_TOKEN must be at least 32 characters when set.");
+  }
   const bootstrapToken =
     rawBootstrapToken && rawBootstrapToken.length >= 32 ? rawBootstrapToken : null;
 
+  const callbackBase = convexSiteUrlConfigured ? `${convexSiteUrl}${communityAuthBasePath}` : null;
+
   return {
     siteUrl,
+    siteUrlConfigured,
     convexSiteUrl,
+    convexSiteUrlConfigured,
     trustedOrigins: [...origins],
-    secret: nonEmpty(env.COMMUNITY_AUTH_SECRET) ?? "",
+    secret,
+    secretConfigured,
     github,
     google,
     mailAdapter,
@@ -196,5 +250,10 @@ export function readCommunityAuthConfig(
       providers,
       emailCode: mailAdapter !== null,
     },
+    callbacks: {
+      github: callbackBase ? `${callbackBase}/callback/github` : null,
+      google: callbackBase ? `${callbackBase}/callback/google` : null,
+    },
+    issues,
   };
 }

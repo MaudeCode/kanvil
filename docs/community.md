@@ -4,22 +4,236 @@ Kanvil Community (`apps/community`) is a standalone public feedback portal built
 
 All Community authentication, ownership, board-scoped grants, visibility checks, write limits, and audit logs live in Convex. Private Kanvil project roles never authorize Community accounts.
 
-## Environment variables (Convex)
+## Public client settings vs server secrets
 
-Configure these environment variables on your Convex deployment (managed Convex Cloud dashboard/CLI or self-hosted Convex deployment):
+Only four public build-time or runtime settings may enter the browser bundle:
 
-| Variable                                                        | Required                                          | Purpose                                                                                                                                                                       |
-| --------------------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `COMMUNITY_SITE_URL`                                            | Yes                                               | Public origin serving the Community frontend (for example `https://feedback.example.com`).                                                                                    |
-| `COMMUNITY_AUTH_SECRET`                                         | Yes                                               | Random signing secret for Community Better Auth (at least 32 characters). Keep separate from private Kanvil secrets.                                                          |
-| `CONVEX_SITE_URL`                                               | Managed: automatic; Self-hosted: set if different | Public origin of the Convex HTTP actions endpoint (`/api/community-auth`).                                                                                                    |
-| `COMMUNITY_TRUSTED_ORIGINS`                                     | No                                                | Comma-separated extra exact HTTP(S) origins allowed for sign-in redirects and CORS.                                                                                           |
-| `COMMUNITY_GITHUB_CLIENT_ID` / `COMMUNITY_GITHUB_CLIENT_SECRET` | No                                                | Enables GitHub sign-in when both are set.                                                                                                                                     |
-| `COMMUNITY_GOOGLE_CLIENT_ID` / `COMMUNITY_GOOGLE_CLIENT_SECRET` | No                                                | Enables Google sign-in with verified ID tokens when both are set.                                                                                                             |
-| `COMMUNITY_RESEND_API_KEY` / `COMMUNITY_EMAIL_FROM`             | No                                                | Enables single-use 6-digit email sign-in codes through the replaceable mail adapter.                                                                                          |
-| `COMMUNITY_BOOTSTRAP_TOKEN`                                     | No (optional)                                     | Optional operator-set one-use bootstrap secret (at least 32 characters) for claiming the initial owner when CLI token issuance is not used. Remove after bootstrap completes. |
+| Variable                     | Scope         | Purpose                                                                                                                              |
+| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `VITE_CONVEX_URL`            | Public client | Public origin of the Convex backend (`https://<deployment>.convex.cloud` or your self-hosted Convex URL).                            |
+| `VITE_CONVEX_SITE_URL`       | Public client | Optional public origin of Convex HTTP actions (`/api/community-auth`). Derived from `*.convex.cloud` → `*.convex.site` when omitted. |
+| `VITE_PORTAL_NAME`           | Public client | Optional fallback portal name shown before boards load.                                                                              |
+| `VITE_PORTAL_BRAND_MARK_URL` | Public client | Optional fallback portal mark URL (`https://...` or `/...`).                                                                         |
+
+Never prefix a secret with `VITE_`. `apps/community/vite.config.ts`, `apps/community/scripts/vercel-build.ts`, and `apps/community/scripts/check-config.ts` reject secret-like `VITE_*` variables and scan `apps/community/dist` after build to verify that no server secret value enters browser assets.
+
+### Convex backend environment variables (server-only)
+
+Configure these environment variables on your Convex deployment (managed Convex Cloud dashboard/CLI or self-hosted Convex via `convex env set`). Never commit values or copy them from private Kanvil:
+
+| Variable                                                        | Required                       | Purpose                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `COMMUNITY_SITE_URL`                                            | Yes                            | Exact public HTTPS origin serving the Community frontend (for example `https://feedback.example.com`). Auth fails closed when unset or invalid.                                                                                                        |
+| `COMMUNITY_AUTH_SECRET`                                         | Yes                            | Random signing secret for Community Better Auth (at least 32 characters; generate with `openssl rand -hex 32`). Keep separate from private Kanvil and isolated per environment.                                                                        |
+| `CONVEX_SITE_URL`                                               | Built-in (read-only in Convex) | Exact public HTTPS origin of the Convex HTTP actions endpoint (`/api/community-auth`). Set automatically by Convex Cloud, and derived from `CONVEX_SITE_ORIGIN` (`COMMUNITY_CONVEX_SITE_URL`) in self-hosted Compose; do not pass to `convex env set`. |
+| `COMMUNITY_TRUSTED_ORIGINS`                                     | No                             | Comma-separated extra exact HTTP(S) origins allowed for sign-in redirects and CORS. Wildcards are rejected.                                                                                                                                            |
+| `COMMUNITY_GITHUB_CLIENT_ID` / `COMMUNITY_GITHUB_CLIENT_SECRET` | No                             | Enables GitHub sign-in when both are set. Half-configured pairs are flagged by deployment checks.                                                                                                                                                      |
+| `COMMUNITY_GOOGLE_CLIENT_ID` / `COMMUNITY_GOOGLE_CLIENT_SECRET` | No                             | Enables Google sign-in with verified ID tokens when both are set.                                                                                                                                                                                      |
+| `COMMUNITY_RESEND_API_KEY` / `COMMUNITY_EMAIL_FROM`             | No                             | Enables single-use 6-digit email sign-in codes through the replaceable mail adapter.                                                                                                                                                                   |
+| `COMMUNITY_BOOTSTRAP_TOKEN`                                     | No (optional)                  | Optional operator-set one-use bootstrap secret (at least 32 characters) for claiming the initial owner when CLI token issuance is not used. Remove after bootstrap completes.                                                                          |
 
 Only configured sign-in methods appear in the portal. First public registration creates a standard participant with zero administrative permissions.
+
+## Deploying on Vercel + Convex Cloud (monorepo with isolated previews)
+
+`apps/community/vercel.json` and `apps/community/scripts/vercel-build.ts` package the Community app as a Vercel monorepo project rooted at `apps/community`.
+
+### Project settings
+
+- **Root Directory**: `apps/community`
+- **Install Command** (in `apps/community/vercel.json`): `cd ../.. && pnpm install --frozen-lockfile` (resolves workspace packages `@kanvil/contracts` and `@kanvil/ui` from the monorepo root using the pinned pnpm version)
+- **Build Command** (in `apps/community/vercel.json`): `node scripts/vercel-build.ts`
+- **Output Directory**: `dist`
+- **Node.js Version**: matches `.node-version` (`24.x`)
+- **SPA rewrites and headers** (in `apps/community/vercel.json`):
+  - Rewrites non-asset paths (`/((?!assets/|favicon\.svg).*)`) to `/index.html` so deep links such as `/xenon`, `/xenon/roadmap`, `/xenon/changelog`, `/xenon/p/<slug>`, and `/manage` load directly.
+  - Leaves missing `/assets/*` requests unrewritten (404), marks hashed `/assets/*` immutable (`max-age=31536000, immutable`), sets `Cache-Control: no-cache` on `/index.html`, and adds `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `X-Frame-Options: DENY`.
+
+### Production vs Preview environment mapping
+
+Keep Production and Preview deployments strictly separated. Previews either deploy against an isolated ephemeral Convex preview deployment with preview-only secrets, or fail closed.
+
+| Environment | Vercel Project Variables                                                                              | Convex Deployment Variables                                                                                                                                                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Production  | `CONVEX_DEPLOY_KEY` (`prod:...`), optional `COMMUNITY_SITE_URL` (`https://feedback.example.com`)      | Production Convex deployment: `COMMUNITY_SITE_URL=https://feedback.example.com`, production `COMMUNITY_AUTH_SECRET`, production OAuth/mail credentials                                      |
+| Preview     | `CONVEX_DEPLOY_KEY` (`preview:...`), `COMMUNITY_PRODUCTION_CONVEX_URL`, `COMMUNITY_PRODUCTION_ORIGIN` | Convex Preview Environment Variables: preview-only `COMMUNITY_AUTH_SECRET`, preview `COMMUNITY_SITE_URL` (or preview-scoped origin), preview-only OAuth credentials or read-only/email-code |
+
+How `apps/community/scripts/vercel-build.ts` enforces isolation:
+
+1. **Production (`VERCEL_ENV=production`)**: accepts only a `prod:` `CONVEX_DEPLOY_KEY` (or explicit HTTPS `VITE_CONVEX_URL`), strips private Kanvil env vars before running `convex deploy --cmd 'pnpm build' --cmd-url-env-var-name VITE_CONVEX_URL`, and scans `dist/` for leaked server secrets.
+2. **Preview (`VERCEL_ENV=preview`)**:
+   - Rejects any `prod:` `CONVEX_DEPLOY_KEY`.
+   - With a `preview:` `CONVEX_DEPLOY_KEY`, requires manual `VITE_CONVEX_URL` to be unset so `convex deploy --cmd 'pnpm build' --cmd-url-env-var-name VITE_CONVEX_URL --preview-create <branch>` provisions an isolated preview backend and injects `VITE_CONVEX_URL` explicitly (necessary because `apps/community` uses `vite-plus` rather than a direct `vite` dependency).
+   - Without a `preview:` key (for example an untrusted fork preview), fails closed unless both an explicit dedicated HTTPS `VITE_CONVEX_URL` and a distinct `COMMUNITY_PRODUCTION_CONVEX_URL` guard are set.
+   - Rejects any preview where `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL` (including derived `*.convex.site`), or `COMMUNITY_SITE_URL` matches the production origin.
+3. Validate Vercel environment mappings before deploying:
+   ```sh
+   pnpm community:check-config --target vercel-production --env-file /path/to/prod.env
+   pnpm community:check-config --target vercel-preview --env-file /path/to/preview.env
+   ```
+
+### Custom domain, configurable HTTPS origin, and auth callbacks
+
+1. Attach your custom HTTPS domain (for example `feedback.example.com`) to the Vercel Production deployment.
+2. Set `COMMUNITY_SITE_URL=https://feedback.example.com` on the Production Convex deployment. Add any additional exact origins (never wildcards) to `COMMUNITY_TRUSTED_ORIGINS` only when deliberately serving multiple origins.
+3. Determine `CONVEX_SITE_URL`:
+   - Default Convex Cloud HTTP origin: `https://<production-deployment>.convex.site`
+   - Optional custom Convex HTTP domain: `https://auth.feedback.example.com` (also set `VITE_CONVEX_SITE_URL=https://auth.feedback.example.com` in Vercel Production so the browser auth client targets the same origin)
+4. Register the exact matching OAuth callback URLs with each enabled provider:
+   - **GitHub**: `<CONVEX_SITE_URL>/api/community-auth/callback/github`
+   - **Google**: `<CONVEX_SITE_URL>/api/community-auth/callback/google`
+5. Verify the live deployment without printing secrets:
+   ```sh
+   pnpm --filter @kanvil/community exec convex run --prod access:deploymentCheck '{}'
+   ```
+
+## Self-hosted static host + self-hosted Convex recipe
+
+`apps/community/deploy/self-hosted/` provides a reproducible, Kanvil-independent deployment using pinned multi-architecture images (`linux/amd64` and `linux/arm64`) with SHA-256 digests:
+
+- `apps/community/deploy/self-hosted/compose.yml`: runs `convex-backend` (`ghcr.io/convex/convex-backend` pinned by commit tag + digest) with persistent storage in the `convex-data` volume (`/convex/data`), `web` (`caddy:2.11.9-alpine` pinned by digest, read-only root filesystem, dropped Linux capabilities) serving the built `apps/community/dist` static bundle, and an optional `dashboard` profile (`--profile dashboard`). All ports bind to `127.0.0.1` only.
+- `apps/community/deploy/self-hosted/Caddyfile`: serves `/healthz`, caches hashed `/assets/*` immutably (returning 404 for missing assets), rewrites SPA deep links to `/index.html` with `Cache-Control: no-cache`, and sets standard security headers.
+- `apps/community/deploy/self-hosted/.env.example`: template with empty secret fields (no literal example secrets).
+
+### 1. Create and validate `.env`
+
+```sh
+umask 077
+cp apps/community/deploy/self-hosted/.env.example apps/community/deploy/self-hosted/.env
+```
+
+Fill in your public HTTPS origins (`COMMUNITY_SITE_URL`, `COMMUNITY_CONVEX_URL`, `COMMUNITY_CONVEX_SITE_URL`), a unique `COMMUNITY_INSTANCE_NAME`, and freshly generated random secrets (`openssl rand -hex 32` for both `COMMUNITY_INSTANCE_SECRET` and `COMMUNITY_AUTH_SECRET`). Never reuse private Kanvil secrets or PostgreSQL databases.
+
+Validate configuration (prints expected OAuth callback URLs and fails closed on missing, placeholder, HTTP, or leaked variables without echoing any secret):
+
+```sh
+pnpm community:check-config --target self-hosted --env-file apps/community/deploy/self-hosted/.env
+```
+
+### 2. Build the static bundle and start the services
+
+```sh
+set -a
+source apps/community/deploy/self-hosted/.env
+set +a
+
+VITE_CONVEX_URL="$COMMUNITY_CONVEX_URL" \
+VITE_CONVEX_SITE_URL="$COMMUNITY_CONVEX_SITE_URL" \
+pnpm community:build
+
+docker compose \
+  -f apps/community/deploy/self-hosted/compose.yml \
+  --env-file apps/community/deploy/self-hosted/.env \
+  up -d --wait
+```
+
+### 3. Deploy Convex functions and set backend auth environment variables
+
+Generate the self-hosted admin key once and store it privately (never commit it or expose it to browsers):
+
+```sh
+export CONVEX_SELF_HOSTED_URL="http://127.0.0.1:${COMMUNITY_CONVEX_PORT:-3210}"
+export CONVEX_SELF_HOSTED_ADMIN_KEY="$(
+  docker compose -f apps/community/deploy/self-hosted/compose.yml \
+    --env-file apps/community/deploy/self-hosted/.env \
+    exec -T convex-backend ./generate_admin_key.sh | tail -n 1
+)"
+
+pnpm --filter @kanvil/community exec convex deploy --yes
+pnpm --filter @kanvil/community exec convex env set COMMUNITY_SITE_URL "$COMMUNITY_SITE_URL"
+pnpm --filter @kanvil/community exec convex env set COMMUNITY_AUTH_SECRET "$COMMUNITY_AUTH_SECRET"
+```
+
+`CONVEX_SITE_URL` is a built-in Convex variable derived from `CONVEX_SITE_ORIGIN` (`COMMUNITY_CONVEX_SITE_URL` in `compose.yml`) and must not be passed to `convex env set`.
+
+Set optional provider credentials (`COMMUNITY_GITHUB_CLIENT_ID` + `COMMUNITY_GITHUB_CLIENT_SECRET`, `COMMUNITY_GOOGLE_CLIENT_ID` + `COMMUNITY_GOOGLE_CLIENT_SECRET`, `COMMUNITY_RESEND_API_KEY` + `COMMUNITY_EMAIL_FROM`, `COMMUNITY_TRUSTED_ORIGINS`) the same way, then run the live operator check:
+
+```sh
+pnpm --filter @kanvil/community exec convex run access:deploymentCheck '{}'
+```
+
+### 4. HTTPS reverse proxy (Caddy or nginx)
+
+Terminate TLS in front of the loopback ports (`5174` static web, `3210` Convex sync + WebSockets, `3211` Convex HTTP actions).
+
+Caddy example:
+
+```caddyfile
+feedback.example.com {
+    reverse_proxy 127.0.0.1:5174
+}
+
+convex.feedback.example.com {
+    reverse_proxy 127.0.0.1:3210
+}
+
+auth.feedback.example.com {
+    reverse_proxy 127.0.0.1:3211
+}
+```
+
+nginx example (enable WebSocket upgrade for `convex.feedback.example.com` and disable response buffering):
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# convex.feedback.example.com -> 127.0.0.1:3210
+location / {
+    proxy_pass http://127.0.0.1:3210;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+```
+
+Route `feedback.example.com` to `http://127.0.0.1:5174` and `auth.feedback.example.com` to `http://127.0.0.1:3211` with `Host` and `X-Forwarded-Proto` forwarded.
+
+### 5. Storage persistence, backup, restoration, and restart recovery
+
+- **Persistence**: `convex-backend` stores its SQLite database and file storage in the named `convex-data` volume mounted at `/convex/data`. `docker compose down` preserves the volume; `docker compose down -v` deletes it. If you point self-hosted Convex at an external PostgreSQL or MySQL instance via `COMMUNITY_CONVEX_POSTGRES_URL` / `COMMUNITY_CONVEX_MYSQL_URL`, use a database dedicated to Community—never private Kanvil's database.
+- **Backup** (writes a mode-`0600` ZIP snapshot including file storage and refuses to overwrite existing files):
+  ```sh
+  # Self-hosted (with CONVEX_SELF_HOSTED_URL and CONVEX_SELF_HOSTED_ADMIN_KEY exported)
+  pnpm community:backup --output /secure/backups/community-$(date +%Y%m%d-%H%M%S).zip
+
+  # Managed Convex Cloud production
+  pnpm community:backup --prod --output /secure/backups/community-$(date +%Y%m%d-%H%M%S).zip
+  ```
+  Store `.env` (`COMMUNITY_AUTH_SECRET` and `COMMUNITY_INSTANCE_SECRET`) securely alongside snapshots; changing `COMMUNITY_AUTH_SECRET` invalidates existing sessions.
+- **Restoration** (verifies the ZIP header before touching the target deployment; `--replace-all` requires explicit `--yes`):
+  ```sh
+  # Self-hosted target (after deploying functions to the target backend)
+  pnpm community:restore --file /secure/backups/community-backup.zip --replace-all --yes
+
+  # Managed Convex Cloud production
+  pnpm community:restore --prod --file /secure/backups/community-backup.zip --replace-all --yes
+  ```
+- **Recovery after restart**: restart services with `docker compose -f apps/community/deploy/self-hosted/compose.yml --env-file apps/community/deploy/self-hosted/.env restart`, wait for `/version` and `/healthz`, then re-run `convex run access:deploymentCheck '{}'` and `convex run access:bootstrapStatus '{}'` to confirm persisted data and auth configuration recovered cleanly.
+
+## Operator prerequisites (external services)
+
+The repository packages configuration, guards, and verification scripts only. Operators provision external accounts, domains, and live credentials outside this repository:
+
+- **Vercel & DNS** (managed frontend): Vercel project linked to this repository with Root Directory `apps/community`, custom domain DNS pointing to Vercel, and separate Production and Preview environment variable scopes.
+- **Convex Cloud** (managed backend) **or Linux/Docker host** (self-hosted): Convex Cloud project with separate Production (`prod:...`) and Preview (`preview:...`) deploy keys, or a self-hosted host with Docker Compose and an HTTPS reverse proxy.
+- **GitHub OAuth App** (optional): create separate OAuth Apps for Production and Preview (never share production credentials with previews). Set the Authorization callback URL to `<CONVEX_SITE_URL>/api/community-auth/callback/github`.
+- **Google OAuth Client** (optional): create separate Web Application OAuth clients for Production and Preview. Add `<CONVEX_SITE_URL>/api/community-auth/callback/google` under Authorized redirect URIs.
+- **Resend email transport** (optional): verify a sending domain in Resend, set `COMMUNITY_EMAIL_FROM` to an address on that domain, and keep separate API keys per environment.
+
+## Automated local verification (no live accounts required)
+
+All repository checks run against synthetic identities, synthetic preview/production settings, and disposable local storage without live Vercel, Convex Cloud, OAuth, or email accounts:
+
+- `pnpm check` / `pnpm community:test`: runs TypeScript, Oxlint, Oxfmt, `convex-test` auth/authorization/deployment-check suites, and `apps/community/scripts/deploy-policy.test.ts` (Vercel preview/prod isolation, fail-closed checks, secret-leak scanner, config validation, and backup/restore guardrails).
+- `pnpm test:e2e` (`e2e/community.spec.ts`): builds isolated synthetic preview and production static bundles to verify zero crossover and zero secret leaks, and exercises SPA deep-link rewrites, auth config, owner bootstrap, saved board persistence across restart, and snapshot restore in Chromium against the disposable local fixture.
+- `node apps/community/scripts/self-hosted-smoke.ts` (optional local Docker smoke): starts disposable `apps/community/deploy/self-hosted/compose.yml` containers with pinned images, builds a secret-free static bundle, deploys Convex functions, exercises missing settings via `access:deploymentCheck`, configures synthetic auth, verifies a saved record and SPA deep links across `convex-backend` restart, backs up with `snapshot.ts`, restores onto a fresh disposable backend, and tears down all containers and volumes.
 
 ## Bootstrapping the initial owner
 

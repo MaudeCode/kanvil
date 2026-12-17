@@ -1,3 +1,6 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type Page } from "@playwright/test";
 import { expect, test } from "./test.ts";
 import {
@@ -5,6 +8,10 @@ import {
   startCommunityFixture,
   type CommunityBuildArtifact,
 } from "./community-fixture.ts";
+import {
+  collectSensitiveEnvEntries,
+  scanBuildDirectoryForSecrets,
+} from "../apps/community/scripts/deploy-policy.ts";
 import german from "../packages/contracts/src/i18n/de-DE/index.ts";
 
 type Catalog = { readonly [key: string]: string | Catalog };
@@ -483,5 +490,166 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
     );
   } finally {
     await fixture.close();
+  }
+});
+
+function readBuiltBundleText(distDir: string): string {
+  const chunks: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const fullPath = join(dir, entry);
+      if (statSync(fullPath).isDirectory()) walk(fullPath);
+      else if (/\.(?:html|js|css)$/.test(entry)) chunks.push(readFileSync(fullPath, "utf8"));
+    }
+  };
+  walk(distDir);
+  return chunks.join("\n");
+}
+
+test("isolates synthetic preview and production builds without secret leaks and recovers deep links, auth config, and saved boards across restart and restore", async ({
+  page,
+}) => {
+  const workDir = mkdtempSync(join(tmpdir(), "kanvil-community-deploy-e2e-"));
+  const previewSecrets = {
+    COMMUNITY_AUTH_SECRET: "preview-only-auth-secret-0123456789abcdef",
+    COMMUNITY_GITHUB_CLIENT_SECRET: "ghs_preview_secret_0123456789",
+    COMMUNITY_RESEND_API_KEY: "re_preview_secret_0123456789",
+    CONVEX_DEPLOY_KEY: "preview:synth:community|0123456789abcdef",
+    BETTER_AUTH_SECRET: "private-kanvil-secret-must-never-leak",
+  };
+  const productionSecrets = {
+    COMMUNITY_AUTH_SECRET: "production-only-auth-secret-fedcba9876543210",
+    COMMUNITY_GITHUB_CLIENT_SECRET: "ghs_prod_secret_fedcba9876",
+    COMMUNITY_RESEND_API_KEY: "re_prod_secret_fedcba9876",
+    CONVEX_DEPLOY_KEY: "prod:synth-prod|fedcba9876543210",
+    BETTER_AUTH_SECRET: "private-kanvil-prod-secret-must-never-leak",
+  };
+  const previewBuild = buildCommunityStatic({
+    ...previewSecrets,
+    VITE_CONVEX_URL: "https://preview-synth.convex.cloud",
+    VITE_PORTAL_NAME: "Preview Synth Portal",
+  });
+  const productionBuild = buildCommunityStatic({
+    ...productionSecrets,
+    VITE_CONVEX_URL: "https://prod-synth.convex.cloud",
+    VITE_PORTAL_NAME: "Production Synth Portal",
+  });
+
+  const primaryStateFile = join(workDir, "primary-state.json");
+  const snapshotFile = join(workDir, "backup-snapshot.json");
+  const restoredStateFile = join(workDir, "restored-state.json");
+  let primaryFixture: Awaited<ReturnType<typeof startCommunityFixture>> | null = null;
+  let restartedFixture: Awaited<ReturnType<typeof startCommunityFixture>> | null = null;
+  let restoredFixture: Awaited<ReturnType<typeof startCommunityFixture>> | null = null;
+
+  try {
+    // 1. Verify zero crossover between preview and production bundles and zero leaked server secrets.
+    const previewBundle = readBuiltBundleText(previewBuild.distDir);
+    const productionBundle = readBuiltBundleText(productionBuild.distDir);
+
+    expect(previewBundle).toContain("https://preview-synth.convex.cloud");
+    expect(previewBundle).toContain("Preview Synth Portal");
+    expect(previewBundle).not.toContain("https://prod-synth.convex.cloud");
+    expect(previewBundle).not.toContain("Production Synth Portal");
+    expect(
+      scanBuildDirectoryForSecrets(
+        previewBuild.distDir,
+        collectSensitiveEnvEntries({ ...previewSecrets, ...productionSecrets }),
+      ),
+    ).toEqual([]);
+
+    expect(productionBundle).toContain("https://prod-synth.convex.cloud");
+    expect(productionBundle).toContain("Production Synth Portal");
+    expect(productionBundle).not.toContain("https://preview-synth.convex.cloud");
+    expect(productionBundle).not.toContain("Preview Synth Portal");
+    expect(
+      scanBuildDirectoryForSecrets(
+        productionBuild.distDir,
+        collectSensitiveEnvEntries({ ...previewSecrets, ...productionSecrets }),
+      ),
+    ).toEqual([]);
+
+    // 2. Start disposable persisted backend, verify SPA deep-link + asset 404, auth config, and create a saved board.
+    primaryFixture = await startCommunityFixture(artifact.distDir, {
+      authMethods: { providers: ["github"], emailCode: true },
+      stateFile: primaryStateFile,
+    });
+
+    const missingAsset = await page.request.get(`${primaryFixture.url}assets/does-not-exist.js`);
+    expect(missingAsset.status()).toBe(404);
+    const deepLinkHeaders = await page.request.get(
+      `${primaryFixture.url}xenon/p/vertical-tab-groups-sync`,
+    );
+    expect(deepLinkHeaders.status()).toBe(200);
+    expect(deepLinkHeaders.headers()["cache-control"]).toBe("no-cache");
+
+    await page.goto(`${primaryFixture.url}manage`);
+    await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
+    const signInDialog = page.getByRole("dialog");
+    await expect(signInDialog.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
+    await signInDialog.getByLabel("Email").fill("ops-owner@example.test");
+    await signInDialog.getByRole("button", { name: "Send code" }).click();
+    const ownerOtp = primaryFixture.getEmailCodes().at(-1)?.code ?? "";
+    await signInDialog.getByLabel("6-digit code").fill(ownerOtp);
+    await signInDialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(signInDialog).toHaveCount(0);
+
+    const bootstrapToken = primaryFixture.issueBootstrapToken();
+    await page.getByLabel("Bootstrap token").fill(bootstrapToken);
+    await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(page.getByText("Boards & grants", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "New board", exact: true }).click();
+    const createDialog = page.getByRole("dialog");
+    await createDialog.getByLabel("Slug").fill("ops-deploy");
+    await createDialog.getByLabel("Name").fill("Ops Deploy");
+    await createDialog.getByLabel("Summary").fill("Deployment persistence verification board.");
+    await createDialog.getByRole("button", { name: "Create board", exact: true }).click();
+    await expect(createDialog).toHaveCount(0);
+    await expect(page.getByText("/ops-deploy", { exact: true }).first()).toBeVisible();
+
+    primaryFixture.exportSnapshot(snapshotFile);
+    expect(statSync(snapshotFile).mode & 0o777).toBe(0o600);
+
+    // 3. Restart the backend against the same persisted state file and verify deep link + auth config survive.
+    await primaryFixture.close();
+    primaryFixture = null;
+
+    restartedFixture = await startCommunityFixture(artifact.distDir, {
+      authMethods: { providers: ["github"], emailCode: true },
+      stateFile: primaryStateFile,
+    });
+    await page.goto(`${restartedFixture.url}ops-deploy`);
+    await expect(page.getByRole("banner")).toContainText("Ops Deploy");
+    await expect(
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(
+      page.getByRole("dialog").getByRole("button", { name: "Continue with GitHub" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // 4. Restore snapshot into a fresh empty disposable backend and verify the saved board recovers.
+    restoredFixture = await startCommunityFixture(artifact.distDir, {
+      authMethods: { providers: ["github"], emailCode: true },
+      stateFile: restoredStateFile,
+    });
+    await page.goto(`${restoredFixture.url}ops-deploy`);
+    await expect(page.getByText("Project not found", { exact: true })).toBeVisible();
+
+    restoredFixture.importSnapshot(snapshotFile);
+    await page.goto(`${restoredFixture.url}ops-deploy`);
+    await expect(page.getByRole("banner")).toContainText("Ops Deploy");
+    await expect(
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
+    ).toBeVisible();
+  } finally {
+    await primaryFixture?.close();
+    await restartedFixture?.close();
+    await restoredFixture?.close();
+    previewBuild.cleanup();
+    productionBuild.cleanup();
+    rmSync(workDir, { recursive: true, force: true });
   }
 });

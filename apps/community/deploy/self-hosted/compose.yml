@@ -1,0 +1,75 @@
+name: kanvil-community
+services:
+  convex-backend:
+    image: ${COMMUNITY_CONVEX_IMAGE:-ghcr.io/convex/convex-backend:eff360563609bd6961ec7f9d1fa0dd9bbc991fa8@sha256:f9796168811800ae832c2f185dfe39f948becbd716b23e293840a3f5bb693f84}
+    restart: unless-stopped
+    stop_grace_period: 10s
+    stop_signal: SIGINT
+    environment:
+      INSTANCE_NAME: ${COMMUNITY_INSTANCE_NAME:?Set COMMUNITY_INSTANCE_NAME in .env}
+      INSTANCE_SECRET: ${COMMUNITY_INSTANCE_SECRET:?Set COMMUNITY_INSTANCE_SECRET (64 hex chars) in .env}
+      CONVEX_CLOUD_ORIGIN: ${COMMUNITY_CONVEX_URL:?Set COMMUNITY_CONVEX_URL in .env}
+      CONVEX_SITE_ORIGIN: ${COMMUNITY_CONVEX_SITE_URL:?Set COMMUNITY_CONVEX_SITE_URL in .env}
+      REDACT_LOGS_TO_CLIENT: "true"
+      DISABLE_BEACON: "true"
+      DISABLE_METRICS_ENDPOINT: ${COMMUNITY_DISABLE_METRICS_ENDPOINT:-true}
+      DOCUMENT_RETENTION_DELAY: ${COMMUNITY_DOCUMENT_RETENTION_DELAY:-172800}
+      RUST_LOG: ${COMMUNITY_RUST_LOG:-info}
+      DO_NOT_REQUIRE_SSL: ${COMMUNITY_DO_NOT_REQUIRE_SSL:-}
+      POSTGRES_URL: ${COMMUNITY_CONVEX_POSTGRES_URL:-}
+      MYSQL_URL: ${COMMUNITY_CONVEX_MYSQL_URL:-}
+    ports:
+      - "127.0.0.1:${COMMUNITY_CONVEX_PORT:-3210}:3210"
+      - "127.0.0.1:${COMMUNITY_CONVEX_SITE_PORT:-3211}:3211"
+    volumes:
+      - convex-data:/convex/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:3210/version"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 30
+
+  web:
+    image: ${COMMUNITY_STATIC_IMAGE:-caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}
+    restart: unless-stopped
+    depends_on:
+      convex-backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${COMMUNITY_WEB_PORT:-5174}:8080"
+    volumes:
+      - ${COMMUNITY_DIST_DIR:-../../dist}:/srv/community:ro
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /config
+      - /data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      start_period: 5s
+      retries: 15
+
+  dashboard:
+    profiles: ["dashboard"]
+    image: ${COMMUNITY_DASHBOARD_IMAGE:-ghcr.io/convex/convex-dashboard:eff360563609bd6961ec7f9d1fa0dd9bbc991fa8@sha256:9e7a23c38dc502ec076fd57efbf033292e650a759b8c899e6a90e4ab34f74b51}
+    restart: unless-stopped
+    stop_grace_period: 10s
+    stop_signal: SIGINT
+    depends_on:
+      convex-backend:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_DEPLOYMENT_URL: ${COMMUNITY_CONVEX_URL:?Set COMMUNITY_CONVEX_URL in .env}
+    ports:
+      - "127.0.0.1:${COMMUNITY_DASHBOARD_PORT:-6791}:6791"
+
+volumes:
+  convex-data:

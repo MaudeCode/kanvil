@@ -1,0 +1,33 @@
+{
+	auto_https off
+	admin off
+}
+
+:8080 {
+	root * /srv/community
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+	}
+
+	@assets path /assets/*
+	handle @assets {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	handle {
+		route {
+			try_files {path} /index.html
+			@html path /index.html
+			header @html Cache-Control "no-cache"
+			file_server
+		}
+	}
+}

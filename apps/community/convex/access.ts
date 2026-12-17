@@ -372,6 +372,54 @@ export const bootstrapStatus = internalQuery({
   },
 });
 
+// Operator-only deployment check: reports non-secret auth, origin, callback, and bootstrap state.
+export const deploymentCheck = internalQuery({
+  args: {},
+  returns: v.object({
+    ok: v.boolean(),
+    issues: v.array(v.string()),
+    siteUrl: v.union(v.string(), v.null()),
+    convexSiteUrl: v.union(v.string(), v.null()),
+    trustedOrigins: v.array(v.string()),
+    methods: v.object({
+      providers: v.array(v.union(v.literal("github"), v.literal("google"))),
+      emailCode: v.boolean(),
+    }),
+    callbacks: v.object({
+      github: v.union(v.string(), v.null()),
+      google: v.union(v.string(), v.null()),
+    }),
+    hasOwner: v.boolean(),
+    bootstrapArmed: v.boolean(),
+    boardCount: v.number(),
+  }),
+  handler: async (ctx) => {
+    const config = readCommunityAuthConfig();
+    const [availability, boards] = await Promise.all([
+      getBootstrapAvailability(ctx),
+      ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards),
+    ]);
+    return {
+      ok: config.issues.length === 0,
+      issues: [...config.issues],
+      siteUrl: config.siteUrlConfigured ? config.siteUrl : null,
+      convexSiteUrl: config.convexSiteUrlConfigured ? config.convexSiteUrl : null,
+      trustedOrigins: [...config.trustedOrigins],
+      methods: {
+        providers: config.methods.providers.map((provider) => provider.id),
+        emailCode: config.methods.emailCode,
+      },
+      callbacks: {
+        github: config.callbacks.github,
+        google: config.callbacks.google,
+      },
+      hasOwner: availability.hasOwner,
+      bootstrapArmed: availability.bootstrapArmed,
+      boardCount: boards.length,
+    };
+  },
+});
+
 export const bootstrapState = query({
   args: {},
   returns: v.object({
