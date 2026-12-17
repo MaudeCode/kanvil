@@ -946,29 +946,106 @@ export const cleanupDeletedItemAttachments = internalMutation({
   },
 });
 
+function normalizeCleanupBatchSize(raw: number | undefined): number {
+  const fallback = COMMUNITY_ATTACHMENT_LIMITS.cleanupBatchSize;
+  const value = raw !== undefined && Number.isFinite(raw) ? Math.floor(raw) : fallback;
+  return Math.max(1, Math.min(fallback, value));
+}
+
+async function sweepUnreferencedStoragePage(
+  ctx: MutationCtx,
+  options: {
+    readonly cutoffMs: number;
+    readonly cursor: string | null;
+    readonly batchSize: number;
+    readonly scheduleNext: boolean;
+  },
+): Promise<{
+  readonly scanned: number;
+  readonly deleted: number;
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+}> {
+  const page = await ctx.db.system
+    .query("_storage")
+    .withIndex("by_creation_time", (q) => q.lt("_creationTime", options.cutoffMs))
+    .order("asc")
+    .paginate({
+      cursor: options.cursor,
+      numItems: options.batchSize,
+    });
+
+  let deleted = 0;
+  for (const entry of page.page) {
+    if (await reclaimStorageIfUnreferenced(ctx, convexId(entry))) {
+      deleted += 1;
+    }
+  }
+
+  const hasMore =
+    !page.isDone && Boolean(page.continueCursor) && page.continueCursor !== options.cursor;
+  const nextCursor = hasMore ? page.continueCursor : null;
+
+  if (options.scheduleNext && nextCursor !== null) {
+    await ctx.scheduler.runAfter(0, internal.attachments.sweepUnreferencedStorage, {
+      cutoffMs: options.cutoffMs,
+      cursor: nextCursor,
+      batchSize: options.batchSize,
+    });
+  }
+
+  return {
+    scanned: page.page.length,
+    deleted,
+    nextCursor,
+    hasMore,
+  };
+}
+
+export const sweepUnreferencedStorage = internalMutation({
+  args: {
+    cutoffMs: v.number(),
+    cursor: v.union(v.string(), v.null()),
+    batchSize: v.optional(v.number()),
+  },
+  returns: v.object({
+    scanned: v.number(),
+    deleted: v.number(),
+    nextCursor: v.union(v.string(), v.null()),
+    hasMore: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const batchSize = normalizeCleanupBatchSize(args.batchSize);
+    return await sweepUnreferencedStoragePage(ctx, {
+      cutoffMs: args.cutoffMs,
+      cursor: args.cursor,
+      batchSize,
+      scheduleNext: true,
+    });
+  },
+});
+
 // Periodic and operator-callable cleanup: reclaims expired staging rows, orphaned/soft-deleted
-// attachment records, and queued unreferenced files without ever deleting a storage object
-// that still has a live attachment or active staging reference.
+// attachment records, queued unreferenced files, and aged unreferenced `_storage` blobs without
+// ever deleting a storage object that still has a live attachment or active staging reference.
 export const reclaimExpiredAndOrphaned = internalMutation({
   args: {
     nowMs: v.optional(v.number()),
     batchSize: v.optional(v.number()),
+    storageCursor: v.optional(v.union(v.string(), v.null())),
   },
   returns: v.object({
     expiredStagingRemoved: v.number(),
     orphanedAttachmentsRemoved: v.number(),
     queuedReclaimsProcessed: v.number(),
+    unreferencedStorageScanned: v.number(),
     storageObjectsDeleted: v.number(),
+    nextStorageCursor: v.union(v.string(), v.null()),
+    hasMoreStorage: v.boolean(),
   }),
   handler: async (ctx, args) => {
     const now = args.nowMs ?? Date.now();
-    const batchSize = Math.max(
-      1,
-      Math.min(
-        COMMUNITY_ATTACHMENT_LIMITS.cleanupBatchSize,
-        Math.floor(args.batchSize ?? COMMUNITY_ATTACHMENT_LIMITS.cleanupBatchSize),
-      ),
-    );
+    const batchSize = normalizeCleanupBatchSize(args.batchSize);
 
     let expiredStagingRemoved = 0;
     let orphanedAttachmentsRemoved = 0;
@@ -1048,11 +1125,24 @@ export const reclaimExpiredAndOrphaned = internalMutation({
       }
     }
 
+    // 4. Sweep aged unreferenced `_storage` blobs (for example raw uploads where finalizeUpload was never called).
+    const storageCutoffMs = now - COMMUNITY_ATTACHMENT_LIMITS.stagingTtlMs;
+    const storageSweep = await sweepUnreferencedStoragePage(ctx, {
+      cutoffMs: storageCutoffMs,
+      cursor: args.storageCursor ?? null,
+      batchSize,
+      scheduleNext: args.storageCursor === undefined,
+    });
+    storageObjectsDeleted += storageSweep.deleted;
+
     return {
       expiredStagingRemoved,
       orphanedAttachmentsRemoved,
       queuedReclaimsProcessed,
+      unreferencedStorageScanned: storageSweep.scanned,
       storageObjectsDeleted,
+      nextStorageCursor: storageSweep.nextCursor,
+      hasMoreStorage: storageSweep.hasMore,
     };
   },
 });
