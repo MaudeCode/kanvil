@@ -93,12 +93,15 @@ function createHarness(extraEnv: Record<string, string> = {}) {
       body: { email, type: "sign-in" },
     });
     expect(sendRes.status).toBe(200);
+    const { challenge } = z
+      .object({ success: z.literal(true), challenge: z.string().min(1) })
+      .parse(await sendRes.json());
     const otp = sentCodes.at(-1);
     expect(otp).toMatch(/^\d{6}$/);
 
     const verifyRes = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email, otp },
+      body: { email, otp, challenge },
     });
     expect(verifyRes.status).toBe(200);
     const cookie = verifyRes.headers

@@ -182,6 +182,14 @@ export function extractAuthErrorCode(error: unknown): string {
   return extractCommunityError(error).code;
 }
 
+export function extractOtpChallenge(data: unknown): string | null {
+  if (typeof data !== "object" || data === null) return null;
+  const challenge: unknown = Reflect.get(data, "challenge");
+  if (typeof challenge !== "string") return null;
+  const trimmed = challenge.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export function formatCommunityError(error: unknown): string {
   const extracted = extractCommunityError(error);
   return mapCommunityAuthError(extracted.code, extracted.retryAfterMs);

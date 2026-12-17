@@ -22,6 +22,7 @@ import type { PublicParticipant } from "../../convex/participantsHelpers.ts";
 import {
   currentSafeReturnPath,
   extractAuthErrorCode,
+  extractOtpChallenge,
   mapCommunityAuthError,
   type CommunityAuthClient,
 } from "../lib/auth-client.ts";
@@ -164,6 +165,7 @@ export function AuthDialog({
 }) {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
+  const [challenge, setChallenge] = useState<string | null>(null);
   const [step, setStep] = useState<"email" | "code">("email");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -172,6 +174,7 @@ export function AuthDialog({
 
   function resetDialogState() {
     setCode("");
+    setChallenge(null);
     setStep("email");
     setPendingAction(null);
     setLocalError(null);
@@ -221,7 +224,13 @@ export function AuthDialog({
         setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
         return;
       }
+      const nextChallenge = extractOtpChallenge(result.data);
+      if (!nextChallenge) {
+        setLocalError(mapCommunityAuthError("provider_failed"));
+        return;
+      }
       setEmail(trimmed);
+      setChallenge(nextChallenge);
       setCode("");
       setStep("code");
     } catch (error) {
@@ -235,6 +244,10 @@ export function AuthDialog({
     event.preventDefault();
     const otp = code.trim();
     if (!otp) return;
+    if (!challenge) {
+      setLocalError(mapCommunityAuthError("otp_expired"));
+      return;
+    }
     setPendingAction("verify-code");
     setLocalError(null);
     onClearInitialError();
@@ -242,6 +255,7 @@ export function AuthDialog({
       const result = await authClient.signIn.emailOtp({
         email: email.trim(),
         otp,
+        challenge,
       });
       if (result.error) {
         setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
@@ -267,7 +281,15 @@ export function AuthDialog({
       });
       if (result.error) {
         setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
+        return;
       }
+      const nextChallenge = extractOtpChallenge(result.data);
+      if (!nextChallenge) {
+        setLocalError(mapCommunityAuthError("provider_failed"));
+        return;
+      }
+      setChallenge(nextChallenge);
+      setCode("");
     } catch (error) {
       setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
     } finally {
@@ -396,6 +418,7 @@ export function AuthDialog({
                 disabled={pendingAction !== null}
                 onClick={() => {
                   setStep("email");
+                  setChallenge(null);
                   setCode("");
                   setLocalError(null);
                 }}

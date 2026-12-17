@@ -262,12 +262,27 @@ test("supports community email-code registration, explicit OAuth linking with pr
     await expect(signInDialog.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
     await expect(signInDialog.getByRole("button", { name: "Continue with Google" })).toHaveCount(0);
 
-    // Email code flow: invalid code shows localized error, valid code creates participant and signs in.
+    // Email code flow: third-party guesses without the requester's challenge cannot lock out
+    // the member; invalid code shows localized error, valid code creates participant and signs in.
     await signInDialog.getByLabel("Email").fill("community-member@example.test");
     await signInDialog.getByRole("button", { name: "Send code" }).click();
     await expect(signInDialog.getByLabel("6-digit code")).toBeVisible();
     const sentCode = fixture.getEmailCodes().at(-1)?.code ?? "";
     expect(sentCode).toMatch(/^\d{6}$/);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const thirdPartyRes = await page.request.post(
+        `${fixture.convexUrl}/api/community-auth/sign-in/email-otp`,
+        {
+          data: {
+            email: "community-member@example.test",
+            otp: "000000",
+            ...(attempt % 2 === 1 ? { challenge: `forged-${attempt}-${"f".repeat(32)}` } : {}),
+          },
+        },
+      );
+      expect(thirdPartyRes.status()).toBe(400);
+    }
 
     await signInDialog.getByLabel("6-digit code").fill("000000");
     await signInDialog.getByRole("button", { name: "Verify code" }).click();

@@ -103,6 +103,19 @@ export default defineSchema({
   })
     .index("by_bucket_key", ["bucketKey"])
     .index("by_expires_at", ["expiresAt"]),
+  // Requester-scoped email-code sign-in challenges keyed by SHA-256 hashes (never raw emails, tokens, or codes).
+  authOtpChallenges: defineTable({
+    challengeHash: v.string(),
+    emailHash: v.string(),
+    purpose: v.literal("sign-in"),
+    otpHash: v.optional(v.string()),
+    attempts: v.number(),
+    maxAttempts: v.number(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_challenge_hash", ["challengeHash"])
+    .index("by_expires_at", ["expiresAt"]),
   // Sliding-window per-account and per-board write rate limits.
   writeRateLimits: defineTable({
     bucketKey: v.string(),

@@ -4,6 +4,7 @@ const sensitiveParamNames = new Set([
   "token",
   "ott",
   "otp",
+  "challenge",
   "access_token",
   "refresh_token",
   "id_token",
@@ -15,14 +16,14 @@ const sensitiveParamNames = new Set([
 ]);
 
 const sensitiveKeyPattern =
-  /(?:secret|token|password|cookie|authorization|api[-_]?key|otp|code|email|session)/i;
+  /(?:secret|token|password|cookie|authorization|api[-_]?key|otp|code|email|session|challenge)/i;
 
 const emailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const bearerPattern = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi;
 const resendKeyPattern = /\bre_[A-Za-z0-9_-]{8,}\b/g;
 const sixDigitOtpPattern = /\b\d{6}\b/g;
 const querySecretPattern =
-  /([?&](?:code|state|token|ott|otp|access_token|refresh_token|id_token|client_secret|email)=)[^&#\s]+/gi;
+  /([?&](?:code|state|token|ott|otp|challenge|access_token|refresh_token|id_token|client_secret|email)=)[^&#\s]+/gi;
 
 export function redactSensitiveText(input: string): string {
   return input

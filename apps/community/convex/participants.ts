@@ -127,6 +127,102 @@ const rateLimitBucketValidator = v.object({
 });
 
 const RATE_LIMIT_PRUNE_BATCH = 32;
+const OTP_CHALLENGE_PRUNE_BATCH = 32;
+
+function constantTimeEqual(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) {
+    diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export const createOtpChallenge = internalMutation({
+  args: {
+    challengeHash: v.string(),
+    emailHash: v.string(),
+    purpose: v.literal("sign-in"),
+    otpHash: v.optional(v.string()),
+    maxAttempts: v.number(),
+    nowMs: v.number(),
+    expiresAt: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const expiredRows = await ctx.db
+      .query("authOtpChallenges")
+      .withIndex("by_expires_at", (q) => q.lte("expiresAt", args.nowMs))
+      .take(OTP_CHALLENGE_PRUNE_BATCH);
+    for (const row of expiredRows) {
+      await ctx.db.delete(convexId(row));
+    }
+
+    await ctx.db.insert("authOtpChallenges", {
+      challengeHash: args.challengeHash,
+      emailHash: args.emailHash,
+      purpose: args.purpose,
+      ...(args.otpHash !== undefined ? { otpHash: args.otpHash } : {}),
+      attempts: 0,
+      maxAttempts: args.maxAttempts,
+      createdAt: args.nowMs,
+      expiresAt: args.expiresAt,
+    });
+    return null;
+  },
+});
+
+export const verifyOtpChallenge = internalMutation({
+  args: {
+    challengeHash: v.string(),
+    emailHash: v.string(),
+    purpose: v.literal("sign-in"),
+    otpHash: v.string(),
+    nowMs: v.number(),
+  },
+  returns: v.object({
+    status: v.union(
+      v.literal("verified"),
+      v.literal("invalid"),
+      v.literal("expired"),
+      v.literal("locked"),
+    ),
+  }),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("authOtpChallenges")
+      .withIndex("by_challenge_hash", (q) => q.eq("challengeHash", args.challengeHash))
+      .unique();
+
+    const expiredRows = await ctx.db
+      .query("authOtpChallenges")
+      .withIndex("by_expires_at", (q) => q.lte("expiresAt", args.nowMs))
+      .take(OTP_CHALLENGE_PRUNE_BATCH);
+    for (const row of expiredRows) {
+      if (!existing || convexId(row) !== convexId(existing)) {
+        await ctx.db.delete(convexId(row));
+      }
+    }
+
+    if (!existing || existing.purpose !== args.purpose || existing.emailHash !== args.emailHash) {
+      return { status: "invalid" as const };
+    }
+    if (existing.expiresAt <= args.nowMs) {
+      await ctx.db.delete(convexId(existing));
+      return { status: "expired" as const };
+    }
+    if (existing.attempts >= existing.maxAttempts) {
+      return { status: "locked" as const };
+    }
+    if (!existing.otpHash || !constantTimeEqual(existing.otpHash, args.otpHash)) {
+      await ctx.db.patch(convexId(existing), { attempts: existing.attempts + 1 });
+      return { status: "invalid" as const };
+    }
+
+    await ctx.db.delete(convexId(existing));
+    return { status: "verified" as const };
+  },
+});
 
 export const consumeRateLimit = internalMutation({
   args: {
