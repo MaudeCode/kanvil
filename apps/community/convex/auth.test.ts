@@ -7,6 +7,8 @@ import { api, internal } from "./_generated/api";
 import {
   COMMUNITY_COOKIE_PREFIX,
   COMMUNITY_OTP_EXPIRES_SECONDS,
+  COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS,
+  COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS,
   COMMUNITY_OTP_WINDOW_MS,
 } from "./auth";
 import { communityAuthBasePath } from "./auth.config";
@@ -603,26 +605,32 @@ describe("community authentication via Convex Better Auth adapter", () => {
     });
     const { t, authFetch, getSession, providers } = createHarness();
 
+    const sendResponseSchema = z.object({
+      success: z.literal(true),
+      challenge: z.string().min(1),
+    });
+
     // 1. Initial email-code sign-in creates a participant with safe display name (never raw email).
     const send1 = await authFetch("/email-otp/send-verification-otp", {
       method: "POST",
       body: { email: "carol@example.test", type: "sign-in" },
     });
     expect(send1.status).toBe(200);
+    const challenge1 = sendResponseSchema.parse(await send1.json()).challenge;
     expect(providers.sentMail).toHaveLength(1);
     const code1 = extractOtpCode(providers.sentMail[0]!);
 
-    // Address binding: Carol's code does NOT work for Dave.
+    // Address binding: Carol's code and challenge do NOT work for Dave.
     const wrongAddress = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email: "dave@example.test", otp: code1 },
+      body: { email: "dave@example.test", otp: code1, challenge: challenge1 },
     });
     expect(wrongAddress.status).toBe(400);
 
-    // Valid code creates Carol's account and session.
+    // Valid code + challenge creates Carol's account and session.
     const signIn1 = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email: "carol@example.test", otp: code1 },
+      body: { email: "carol@example.test", otp: code1, challenge: challenge1 },
     });
     expect(signIn1.status).toBe(200);
     const carolCookie = extractActiveCookies(signIn1);
@@ -638,7 +646,7 @@ describe("community authentication via Convex Better Auth adapter", () => {
     // Single-use: replaying code1 fails.
     const replay = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email: "carol@example.test", otp: code1 },
+      body: { email: "carol@example.test", otp: code1, challenge: challenge1 },
     });
     expect(replay.status).toBe(400);
 
@@ -648,10 +656,11 @@ describe("community authentication via Convex Better Auth adapter", () => {
       body: { email: "carol@example.test", type: "sign-in" },
     });
     expect(sendReturn.status).toBe(200);
+    const returnChallenge = sendResponseSchema.parse(await sendReturn.json()).challenge;
     const returnCode = extractOtpCode(providers.sentMail[1]!);
     const signInReturn = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email: "carol@example.test", otp: returnCode },
+      body: { email: "carol@example.test", otp: returnCode, challenge: returnChallenge },
     });
     expect(signInReturn.status).toBe(200);
     const returnSession = await getSession(extractActiveCookies(signInReturn));
@@ -665,11 +674,12 @@ describe("community authentication via Convex Better Auth adapter", () => {
       body: { email: "carol@example.test", type: "sign-in" },
     });
     expect(send2.status).toBe(200);
+    const challenge2 = sendResponseSchema.parse(await send2.json()).challenge;
     const code2 = extractOtpCode(providers.sentMail[2]!);
     vi.advanceTimersByTime(COMMUNITY_OTP_EXPIRES_SECONDS * 1000 + 1000);
     const expiredRes = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email: "carol@example.test", otp: code2 },
+      body: { email: "carol@example.test", otp: code2, challenge: challenge2 },
     });
     expect(expiredRes.status).toBe(400);
 
@@ -679,18 +689,19 @@ describe("community authentication via Convex Better Auth adapter", () => {
       body: { email: "eve@example.test", type: "sign-in" },
     });
     expect(send3.status).toBe(200);
+    const challenge3 = sendResponseSchema.parse(await send3.json()).challenge;
     const eveCode = extractOtpCode(providers.sentMail[3]!);
     const wrongCode = eveCode === "000000" ? "111111" : "000000";
     for (let i = 0; i < 3; i++) {
       const attempt = await authFetch("/sign-in/email-otp", {
         method: "POST",
-        body: { email: "eve@example.test", otp: wrongCode },
+        body: { email: "eve@example.test", otp: wrongCode, challenge: challenge3 },
       });
       expect(attempt.status).toBe(400);
     }
     const lockedRes = await authFetch("/sign-in/email-otp", {
       method: "POST",
-      body: { email: "eve@example.test", otp: eveCode },
+      body: { email: "eve@example.test", otp: eveCode, challenge: challenge3 },
     });
     expect(lockedRes.status).toBe(403);
 
@@ -774,7 +785,9 @@ describe("community authentication via Convex Better Auth adapter", () => {
     const rowsAfterBlocked = await t.run((ctx) => ctx.db.query("authRateLimits").collect());
     expect(rowsAfterBlocked).toHaveLength(rowsAtCap.length);
 
-    // Advancing past the window prunes expired authRateLimits buckets on subsequent requests.
+    // Advancing past the window prunes expired authRateLimits and authOtpChallenges rows on subsequent requests.
+    const challengesBeforePrune = await t.run((ctx) => ctx.db.query("authOtpChallenges").collect());
+    expect(challengesBeforePrune.length).toBeGreaterThan(1);
     vi.advanceTimersByTime(COMMUNITY_OTP_WINDOW_MS + 1000);
     const recoveredSend = await authFetch("/email-otp/send-verification-otp", {
       method: "POST",
@@ -783,6 +796,258 @@ describe("community authentication via Convex Better Auth adapter", () => {
     expect(recoveredSend.status).toBe(200);
     const rowsAfterPrune = await t.run((ctx) => ctx.db.query("authRateLimits").collect());
     expect(rowsAfterPrune.length).toBeLessThan(rowsAtCap.length);
+    const challengesAfterPrune = await t.run((ctx) => ctx.db.query("authOtpChallenges").collect());
+    expect(challengesAfterPrune.length).toBeLessThan(challengesBeforePrune.length);
+  });
+
+  it("binds sign-in email codes to requester-scoped challenges so third-party guesses cannot lock out a member", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T15:00:00.000Z"));
+    const { authFetch, completeOAuthFlow, getSession, providers } = createHarness();
+    const sendResponseSchema = z.object({
+      success: z.literal(true),
+      challenge: z.string().optional(),
+    });
+
+    // 1. Targeted third-party lockout attempts without the member's challenge must not exhaust
+    //    their verification budget (429) or burn their active code's attempt limit (403).
+    const victimSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.10" },
+      body: { email: "lockout-target@example.test", type: "sign-in" },
+    });
+    expect(victimSend.status).toBe(200);
+    const victimChallenge = sendResponseSchema.parse(await victimSend.json()).challenge;
+    const victimOtp = extractOtpCode(providers.sentMail.at(-1)!);
+    const bogusOtp = victimOtp === "000000" ? "111111" : "000000";
+
+    // Attacker obtains a legitimate challenge for their own address to test cross-email reuse.
+    const otherSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.5" },
+      body: { email: "other-requester@example.test", type: "sign-in" },
+    });
+    expect(otherSend.status).toBe(200);
+    const otherChallenge = sendResponseSchema.parse(await otherSend.json()).challenge;
+
+    const attackStatuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const challengePayload =
+        i < 2
+          ? {}
+          : i < 4
+            ? { challenge: `forged-challenge-${i}-${"a".repeat(32)}` }
+            : otherChallenge
+              ? { challenge: otherChallenge }
+              : {};
+      const attackRes = await authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": `203.0.113.${10 + i}` },
+        body: {
+          email: "lockout-target@example.test",
+          otp: bogusOtp,
+          ...challengePayload,
+        },
+      });
+      attackStatuses.push(attackRes.status);
+    }
+
+    // Legitimate member's valid code + challenge must still sign in cleanly.
+    const victimSignIn = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.10" },
+      body: {
+        email: "lockout-target@example.test",
+        otp: victimOtp,
+        ...(victimChallenge ? { challenge: victimChallenge } : {}),
+      },
+    });
+    expect(victimSignIn.status).toBe(200);
+    expect(victimChallenge).toMatch(/^[0-9a-f]{64}$/);
+    expect(attackStatuses).toEqual([400, 400, 400, 400, 400, 400]);
+    const victimSession = await getSession(extractActiveCookies(victimSignIn));
+    expect(victimSession?.user.email).toBe("lockout-target@example.test");
+
+    // 2. Even if an attacker requests their own challenge for the victim's email and exhausts it,
+    //    the victim's previously issued challenge and code still succeed.
+    const memberSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.20" },
+      body: { email: "isolated-challenge@example.test", type: "sign-in" },
+    });
+    expect(memberSend.status).toBe(200);
+    const memberChallenge = sendResponseSchema.parse(await memberSend.json()).challenge;
+    const memberOtp = extractOtpCode(providers.sentMail.at(-1)!);
+
+    const attackerSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.50" },
+      body: { email: "isolated-challenge@example.test", type: "sign-in" },
+    });
+    expect(attackerSend.status).toBe(200);
+    const attackerChallenge = sendResponseSchema.parse(await attackerSend.json()).challenge;
+    expect(attackerChallenge).toMatch(/^[0-9a-f]{64}$/);
+    expect(attackerChallenge).not.toBe(memberChallenge);
+
+    const wrongMemberOtp = memberOtp === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 3; i++) {
+      const burnRes = await authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "203.0.113.50" },
+        body: {
+          email: "isolated-challenge@example.test",
+          otp: wrongMemberOtp,
+          challenge: attackerChallenge,
+        },
+      });
+      expect(burnRes.status).toBe(400);
+    }
+    const attackerLocked = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.50" },
+      body: {
+        email: "isolated-challenge@example.test",
+        otp: wrongMemberOtp,
+        challenge: attackerChallenge,
+      },
+    });
+    expect(attackerLocked.status).toBe(403);
+
+    // Submitting the member's real code without their challenge fails and does not burn their challenge.
+    const missingChallenge = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.51" },
+      body: { email: "isolated-challenge@example.test", otp: memberOtp },
+    });
+    expect(missingChallenge.status).toBe(400);
+
+    // Member's original challenge + code still succeeds.
+    const memberSignIn = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.20" },
+      body: {
+        email: "isolated-challenge@example.test",
+        otp: memberOtp,
+        challenge: memberChallenge,
+      },
+    });
+    expect(memberSignIn.status).toBe(200);
+
+    // 3. Brute-force lockout against the real challenge stays enforced (3 wrong guesses lock out real code).
+    const bruteSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.30" },
+      body: { email: "brute-target@example.test", type: "sign-in" },
+    });
+    expect(bruteSend.status).toBe(200);
+    const bruteChallenge = sendResponseSchema.parse(await bruteSend.json()).challenge;
+    const bruteOtp = extractOtpCode(providers.sentMail.at(-1)!);
+    const wrongBruteOtp = bruteOtp === "000000" ? "111111" : "000000";
+
+    for (let i = 0; i < 3; i++) {
+      const attempt = await authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "198.51.100.30" },
+        body: { email: "brute-target@example.test", otp: wrongBruteOtp, challenge: bruteChallenge },
+      });
+      expect(attempt.status).toBe(400);
+    }
+    const bruteLocked = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.30" },
+      body: { email: "brute-target@example.test", otp: bruteOtp, challenge: bruteChallenge },
+    });
+    expect(bruteLocked.status).toBe(403);
+
+    // 4. OAuth-only account returns an indistinguishable decoy challenge without sending mail or leaking existence.
+    const oauthOnly = await completeOAuthFlow("github", {
+      id: "9001",
+      email: "oauth-only@example.test",
+      verified: true,
+      name: "OAuth Only",
+    });
+    expect(oauthOnly.cookie).not.toBe("");
+    const mailCountBeforeDecoy = providers.sentMail.length;
+    const decoySend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.40" },
+      body: { email: "oauth-only@example.test", type: "sign-in" },
+    });
+    expect(decoySend.status).toBe(200);
+    expect(providers.sentMail).toHaveLength(mailCountBeforeDecoy);
+    const decoyChallenge = sendResponseSchema.parse(await decoySend.json()).challenge;
+    expect(decoyChallenge).toMatch(/^[0-9a-f]{64}$/);
+    for (let i = 0; i < 3; i++) {
+      const decoyAttempt = await authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "198.51.100.40" },
+        body: { email: "oauth-only@example.test", otp: "123456", challenge: decoyChallenge },
+      });
+      expect(decoyAttempt.status).toBe(400);
+    }
+    const decoyLocked = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.40" },
+      body: { email: "oauth-only@example.test", otp: "123456", challenge: decoyChallenge },
+    });
+    expect(decoyLocked.status).toBe(403);
+
+    // 5. Cross-address per-source and instance-wide verification limits remain enforced.
+    vi.advanceTimersByTime(COMMUNITY_OTP_WINDOW_MS + 1000);
+    for (let i = 0; i < COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS; i++) {
+      const res = await authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "203.0.113.77" },
+        body: { email: `verify-source-${i}@example.test`, otp: "000000" },
+      });
+      expect(res.status).toBe(400);
+    }
+    const verifySourceThrottled = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.77" },
+      body: { email: "verify-source-blocked@example.test", otp: "000000" },
+    });
+    expect(verifySourceThrottled.status).toBe(429);
+
+    // A legitimate member from a different source IP still signs in cleanly.
+    const cleanSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.77" },
+      body: { email: "unaffected-member@example.test", type: "sign-in" },
+    });
+    expect(cleanSend.status).toBe(200);
+    const cleanChallenge = sendResponseSchema.parse(await cleanSend.json()).challenge;
+    const cleanOtp = extractOtpCode(providers.sentMail.at(-1)!);
+    const cleanSignIn = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.77" },
+      body: {
+        email: "unaffected-member@example.test",
+        otp: cleanOtp,
+        challenge: cleanChallenge,
+      },
+    });
+    expect(cleanSignIn.status).toBe(200);
+
+    // Rotating sources still hits the instance-wide verification cap.
+    for (
+      let i = COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS;
+      i < COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS;
+      i++
+    ) {
+      const res = await authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": `203.0.113.${80 + i}` },
+        body: { email: `verify-global-${i}@example.test`, otp: "000000" },
+      });
+      expect(res.status).toBe(400);
+    }
+    const verifyGlobalThrottled = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "203.0.113.250" },
+      body: { email: "verify-global-blocked@example.test", otp: "000000" },
+    });
+    expect(verifyGlobalThrottled.status).toBe(429);
   });
 
   it("refuses unsafe redirect origins and handles OAuth cancellation and provider errors cleanly", async () => {
@@ -882,8 +1147,15 @@ describe("community authentication via Convex Better Auth adapter", () => {
     expect(redactUrl("https://community.example.test/xenon?ott=secret123&status=planned")).toBe(
       "https://community.example.test/xenon?ott=%5Bredacted%5D&status=planned",
     );
-    expect(redactLogValue({ email: "a@b.test", nested: { otp: "123456", ok: true } })).toEqual({
+    expect(
+      redactLogValue({
+        email: "a@b.test",
+        challenge: "secret-handle",
+        nested: { otp: "123456", ok: true },
+      }),
+    ).toEqual({
       email: "[redacted]",
+      challenge: "[redacted]",
       nested: { otp: "[redacted]", ok: true },
     });
   });

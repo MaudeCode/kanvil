@@ -410,7 +410,11 @@ export async function startCommunityFixture(
   const authSessionsByToken = new Map<string, FixtureSession>();
   const pendingOAuth = new Map<string, PendingOAuthFlow>();
   const ottMap = new Map<string, string>();
-  const otpStore = new Map<string, { code: string; email: string; purpose: string }>();
+  const signInOtpChallenges = new Map<
+    string,
+    { code: string | null; email: string; attempts: number; maxAttempts: number }
+  >();
+  const linkOtpStore = new Map<string, { code: string; email: string }>();
   const emailCodes: { email: string; purpose: string; code: string }[] = [];
   let nextOAuthOutcome: ScriptedOAuthOutcome = {
     accountId: "gh-default-1",
@@ -1390,23 +1394,38 @@ export async function startCommunityFixture(
       }
       const normalized = body.data.email.trim().toLowerCase();
       if (body.data.type === "sign-in") {
+        const challenge = randomBytes(32).toString("hex");
         const existing = findUserByEmail(normalized);
         if (existing && !existing.emailCodeEnabled) {
-          sendJson(req, res, 200, { success: true });
+          signInOtpChallenges.set(challenge, {
+            code: null,
+            email: normalized,
+            attempts: 0,
+            maxAttempts: 3,
+          });
+          sendJson(req, res, 200, { success: true, challenge });
           return;
         }
-      } else {
-        const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
-        if (!resolved || resolved.user.email !== normalized) {
-          sendJson(req, res, 403, { code: "FORBIDDEN" });
-          return;
-        }
+        const code = String(100000 + (((emailCodes.length + 1) * 13579) % 899999));
+        signInOtpChallenges.set(challenge, {
+          code,
+          email: normalized,
+          attempts: 0,
+          maxAttempts: 3,
+        });
+        emailCodes.push({ email: normalized, purpose: body.data.type, code });
+        sendJson(req, res, 200, { success: true, challenge });
+        return;
+      }
+      const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
+      if (!resolved || resolved.user.email !== normalized) {
+        sendJson(req, res, 403, { code: "FORBIDDEN" });
+        return;
       }
       const code = String(100000 + (((emailCodes.length + 1) * 13579) % 899999));
-      otpStore.set(`${body.data.type}:${normalized}`, {
+      linkOtpStore.set(normalized, {
         code,
         email: normalized,
-        purpose: body.data.type,
       });
       emailCodes.push({ email: normalized, purpose: body.data.type, code });
       sendJson(req, res, 200, { success: true });
@@ -1415,20 +1434,29 @@ export async function startCommunityFixture(
 
     if (pathname === "/api/community-auth/sign-in/email-otp" && req.method === "POST") {
       const body = z
-        .object({ email: z.email(), otp: z.string() })
+        .object({ email: z.email(), otp: z.string(), challenge: z.string().min(1).optional() })
         .safeParse(await readJsonBody(req));
       if (!body.success) {
         sendJson(req, res, 400, { code: "INVALID_OTP" });
         return;
       }
       const normalized = body.data.email.trim().toLowerCase();
-      const key = `sign-in:${normalized}`;
-      const record = otpStore.get(key);
-      if (!record || record.code !== body.data.otp.trim()) {
+      const challenge = body.data.challenge?.trim();
+      const record = challenge ? signInOtpChallenges.get(challenge) : undefined;
+      if (!challenge || !record || record.email !== normalized) {
         sendJson(req, res, 400, { code: "INVALID_OTP" });
         return;
       }
-      otpStore.delete(key);
+      if (record.attempts >= record.maxAttempts) {
+        sendJson(req, res, 403, { code: "TOO_MANY_ATTEMPTS" });
+        return;
+      }
+      if (!record.code || record.code !== body.data.otp.trim()) {
+        record.attempts += 1;
+        sendJson(req, res, 400, { code: "INVALID_OTP" });
+        return;
+      }
+      signInOtpChallenges.delete(challenge);
       let user = findUserByEmail(normalized);
       if (!user) {
         userSeq += 1;
@@ -1481,13 +1509,12 @@ export async function startCommunityFixture(
         sendJson(req, res, 403, { code: "FORBIDDEN" });
         return;
       }
-      const key = `email-verification:${normalized}`;
-      const record = otpStore.get(key);
+      const record = linkOtpStore.get(normalized);
       if (!record || record.code !== body.data.otp.trim()) {
         sendJson(req, res, 400, { code: "INVALID_OTP" });
         return;
       }
-      otpStore.delete(key);
+      linkOtpStore.delete(normalized);
       resolved.user.emailCodeEnabled = true;
       pushAllSessions();
       sendJson(req, res, 200, { status: true });

@@ -4,6 +4,7 @@ import {
   clearPrivateCommunityAuthCache,
   COMMUNITY_AUTH_ERROR_STORAGE_KEY,
   COMMUNITY_AUTH_STORAGE_PREFIX,
+  extractOtpChallenge,
   formatCommunityError,
   mapCommunityAuthError,
   sanitizeReturnPath,
@@ -83,5 +84,10 @@ describe("community auth client helpers", () => {
     clearPrivateCommunityAuthCache(localMock, sessionMock);
     expect([...localStore.keys()]).toEqual(["kanvil-community-theme"]);
     expect(sessionStore.size).toBe(0);
+
+    expect(extractOtpChallenge({ success: true, challenge: "  abc123  " })).toBe("abc123");
+    expect(extractOtpChallenge({ success: true, challenge: "   " })).toBeNull();
+    expect(extractOtpChallenge({ success: true })).toBeNull();
+    expect(extractOtpChallenge(null)).toBeNull();
   });
 });

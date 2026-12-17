@@ -2,7 +2,12 @@ import type { GenericActionCtx } from "convex/server";
 import type { GenericCtx } from "@convex-dev/better-auth";
 import { convex, crossDomain } from "@convex-dev/better-auth/plugins";
 import { betterAuth } from "better-auth/minimal";
-import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import {
+  APIError,
+  createAuthMiddleware,
+  formCsrfMiddleware,
+  getSessionFromCtx,
+} from "better-auth/api";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import type { OAuth2Tokens } from "better-auth/oauth2";
 import { verifyGoogleIdToken } from "better-auth/social-providers";
@@ -80,6 +85,7 @@ const sendOtpBodySchema = z.object({
 const verifyOtpBodySchema = z.object({
   email: z.email(),
   otp: z.string().min(1),
+  challenge: z.string().min(1).max(256).optional(),
 });
 
 const verifyEmailSuccessSchema = z.object({
@@ -132,13 +138,60 @@ function extractClientSource(headers: Headers | undefined): string | null {
   return null;
 }
 
-async function hashBucketValue(prefix: string, raw: string): Promise<string> {
-  const bytes = new TextEncoder().encode(raw.trim().toLowerCase());
+async function sha256Hex(raw: string): Promise<string> {
+  const bytes = new TextEncoder().encode(raw);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
-  return `${prefix}:${hex}`;
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashBucketValue(prefix: string, raw: string): Promise<string> {
+  return `${prefix}:${await sha256Hex(raw.trim().toLowerCase())}`;
+}
+
+async function hashOpaqueToken(prefix: string, raw: string): Promise<string> {
+  return `${prefix}:${await sha256Hex(`${prefix}:${raw}`)}`;
+}
+
+async function hashBetterAuthOtp(otp: string): Promise<string> {
+  return await sha256Hex(`better-auth-otp:${otp}`);
+}
+
+function generateOpaqueChallenge(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function generateSixDigitOtp(): string {
+  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
+  const buf = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(buf);
+    const value = buf[0] ?? 0;
+    if (value < limit) {
+      return String(value % 1_000_000).padStart(6, "0");
+    }
+  }
+}
+
+async function sendCommunityOtpEmail(
+  mailAdapter: CommunityMailAdapter,
+  input: { email: string; otp: string; purpose: "sign-in" | "email-verification" },
+): Promise<void> {
+  const subject =
+    input.purpose === "email-verification"
+      ? "Confirm email sign-in for Kanvil Community"
+      : "Your Kanvil Community sign-in code";
+  const actionText =
+    input.purpose === "email-verification"
+      ? "Your code to enable email sign-in"
+      : "Your sign-in code";
+  const minutes = Math.round(COMMUNITY_OTP_EXPIRES_SECONDS / 60);
+  await mailAdapter.send({
+    to: input.email,
+    subject,
+    text: `${actionText} is ${input.otp}. It works once for this email address and expires in ${minutes} minutes.\n\nIf you did not request this code, you can ignore this email.`,
+  });
 }
 
 function otpIdentifier(type: "sign-in" | "email-verification", email: string): string {
@@ -362,11 +415,14 @@ export function createCommunityAuth(
                 message: "Sign in to link email codes for your account",
               });
             }
+          } else {
+            await formCsrfMiddleware(hookCtx);
           }
 
           // Bound code requests per email, per source, and instance-wide before checking account existence.
+          const timestampMs = now();
+          let sendSlot: { bucketKeys: string[]; timestampMs: number } | null = null;
           if (isActionCtx(ctx)) {
-            const timestampMs = now();
             const emailBucketKey = await hashBucketValue(
               `otp-send:${parsed.data.type}`,
               normalizedEmail,
@@ -401,23 +457,78 @@ export function createCommunityAuth(
                 message: "Too many code requests. Try again later.",
               });
             }
-            pendingSendSlot.set(`${parsed.data.type}:${normalizedEmail}`, {
+            sendSlot = {
               bucketKeys: buckets.map((bucket) => bucket.bucketKey),
               timestampMs,
-            });
+            };
+            if (parsed.data.type === "email-verification") {
+              pendingSendSlot.set(`${parsed.data.type}:${normalizedEmail}`, sendSlot);
+            }
           }
 
-          // Prevent email-only takeover of an existing OAuth-only account without leaking account existence.
+          // Bind sign-in codes to a requester-scoped challenge so third-party guesses without
+          // that challenge cannot exhaust a member's verification budget or burn their active code.
           if (parsed.data.type === "sign-in") {
+            if (!isActionCtx(ctx) || !config.mailAdapter) {
+              throw new APIError("INTERNAL_SERVER_ERROR", {
+                code: "INTERNAL_SERVER_ERROR",
+                message: "Sign-in could not be completed",
+              });
+            }
+            const challenge = generateOpaqueChallenge();
+            const challengeHash = await hashOpaqueToken("otp-challenge", challenge);
+            const emailHash = await hashBucketValue("otp-email", normalizedEmail);
+            const expiresAt = timestampMs + COMMUNITY_OTP_EXPIRES_SECONDS * 1000;
+
             const existing = await hookCtx.context.internalAdapter.findUserByEmail(normalizedEmail);
-            if (existing && isActionCtx(ctx)) {
+            if (existing) {
               const participant = await ctx.runQuery(internal.participants.getByAuthUserId, {
                 authUserId: existing.user.id,
               });
+              // Prevent email-only takeover of an existing OAuth-only account without leaking existence:
+              // store a decoy challenge with identical response shape and attempt-lockout behavior.
               if (!participant?.emailCodeEnabled) {
-                return hookCtx.json({ success: true });
+                await ctx.runMutation(internal.participants.createOtpChallenge, {
+                  challengeHash,
+                  emailHash,
+                  purpose: "sign-in",
+                  maxAttempts: COMMUNITY_OTP_MAX_ATTEMPTS,
+                  nowMs: timestampMs,
+                  expiresAt,
+                });
+                return hookCtx.json({ success: true, challenge });
               }
             }
+
+            const otp = generateSixDigitOtp();
+            try {
+              await sendCommunityOtpEmail(config.mailAdapter, {
+                email: existing?.user.email ?? normalizedEmail,
+                otp,
+                purpose: "sign-in",
+              });
+            } catch (error) {
+              if (sendSlot) {
+                await ctx.runMutation(internal.participants.releaseRateLimit, sendSlot);
+              }
+              log("error", "Community email code delivery failed", error);
+              throw new APIError("SERVICE_UNAVAILABLE", {
+                code: "EMAIL_DELIVERY_FAILED",
+                message: "Could not send verification code. Try again.",
+              });
+            }
+
+            const otpHash = await hashOpaqueToken(`otp-code:${challengeHash}`, otp);
+            await ctx.runMutation(internal.participants.createOtpChallenge, {
+              challengeHash,
+              emailHash,
+              purpose: "sign-in",
+              otpHash,
+              maxAttempts: COMMUNITY_OTP_MAX_ATTEMPTS,
+              nowMs: timestampMs,
+              expiresAt,
+            });
+            return hookCtx.json({ success: true, challenge });
           }
           return undefined;
         }
@@ -431,8 +542,11 @@ export function createCommunityAuth(
             });
           }
           const normalizedEmail = parsed.data.email.trim().toLowerCase();
+          const normalizedOtp = parsed.data.otp.trim();
           if (typeof hookCtx.body === "object" && hookCtx.body !== null) {
             Reflect.set(hookCtx.body, "email", normalizedEmail);
+            Reflect.set(hookCtx.body, "otp", normalizedOtp);
+            Reflect.deleteProperty(hookCtx.body, "challenge");
           }
 
           if (hookCtx.path === "/email-otp/verify-email") {
@@ -446,27 +560,28 @@ export function createCommunityAuth(
             pendingEmailLinkUserId = session.user.id;
           }
 
-          // Bound verification attempts across existing and unknown emails, sources, and globally.
+          const verifyPurpose =
+            hookCtx.path === "/sign-in/email-otp" ? "sign-in" : "email-verification";
+          const timestampMs = now();
+
+          // Enforce cross-address (per-source and instance-wide) verification limits on both paths.
+          // Only authenticated email-verification uses a per-email bucket; unauthenticated sign-in
+          // binds attempt budgets to the requester-scoped challenge to prevent targeted lockout.
           if (isActionCtx(ctx)) {
-            const verifyPurpose =
-              hookCtx.path === "/sign-in/email-otp" ? "sign-in" : "email-verification";
-            const timestampMs = now();
-            const emailBucketKey = await hashBucketValue(
-              `otp-verify:${verifyPurpose}`,
-              normalizedEmail,
-            );
             const buckets = [
-              {
-                bucketKey: emailBucketKey,
-                maxRequests: COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              },
               {
                 bucketKey: "otp-verify:global",
                 maxRequests: COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS,
                 windowMs: COMMUNITY_OTP_WINDOW_MS,
               },
             ];
+            if (verifyPurpose === "email-verification") {
+              buckets.unshift({
+                bucketKey: await hashBucketValue(`otp-verify:${verifyPurpose}`, normalizedEmail),
+                maxRequests: COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS,
+                windowMs: COMMUNITY_OTP_WINDOW_MS,
+              });
+            }
             const clientSource = extractClientSource(hookCtx.request?.headers ?? hookCtx.headers);
             if (clientSource) {
               buckets.push({
@@ -492,8 +607,50 @@ export function createCommunityAuth(
           }
 
           if (hookCtx.path === "/sign-in/email-otp") {
+            if (!isActionCtx(ctx)) {
+              throw new APIError("INTERNAL_SERVER_ERROR", {
+                code: "INTERNAL_SERVER_ERROR",
+                message: "Sign-in could not be completed",
+              });
+            }
+            const challenge = parsed.data.challenge?.trim();
+            if (!challenge) {
+              throw new APIError("BAD_REQUEST", {
+                code: "INVALID_OTP",
+                message: "Invalid or expired code",
+              });
+            }
+            const challengeHash = await hashOpaqueToken("otp-challenge", challenge);
+            const emailHash = await hashBucketValue("otp-email", normalizedEmail);
+            const otpHash = await hashOpaqueToken(`otp-code:${challengeHash}`, normalizedOtp);
+            const verification = await ctx.runMutation(internal.participants.verifyOtpChallenge, {
+              challengeHash,
+              emailHash,
+              purpose: "sign-in",
+              otpHash,
+              nowMs: timestampMs,
+            });
+            if (verification.status === "expired") {
+              throw new APIError("BAD_REQUEST", {
+                code: "OTP_EXPIRED",
+                message: "Invalid or expired code",
+              });
+            }
+            if (verification.status === "locked") {
+              throw new APIError("FORBIDDEN", {
+                code: "TOO_MANY_ATTEMPTS",
+                message: "Too many verification attempts. Request a new code later.",
+              });
+            }
+            if (verification.status !== "verified") {
+              throw new APIError("BAD_REQUEST", {
+                code: "INVALID_OTP",
+                message: "Invalid or expired code",
+              });
+            }
+
             const existing = await hookCtx.context.internalAdapter.findUserByEmail(normalizedEmail);
-            if (existing && isActionCtx(ctx)) {
+            if (existing) {
               const participant = await ctx.runQuery(internal.participants.getByAuthUserId, {
                 authUserId: existing.user.id,
               });
@@ -504,6 +661,16 @@ export function createCommunityAuth(
                 });
               }
             }
+
+            // Challenge + OTP are now atomically verified and consumed; stage a short-lived
+            // verification record so Better Auth's signInEmailOTP completes session creation.
+            const identifier = otpIdentifier("sign-in", normalizedEmail);
+            await hookCtx.context.internalAdapter.deleteVerificationByIdentifier(identifier);
+            await hookCtx.context.internalAdapter.createVerificationValue({
+              identifier,
+              value: `${await hashBetterAuthOtp(normalizedOtp)}:0`,
+              expiresAt: new Date(Math.max(timestampMs, Date.now()) + 60_000),
+            });
           }
         }
         return undefined;
@@ -558,7 +725,7 @@ export function createCommunityAuth(
         expiresIn: COMMUNITY_OTP_EXPIRES_SECONDS,
         otpLength: 6,
         allowedAttempts: COMMUNITY_OTP_MAX_ATTEMPTS,
-        storeOTP: "hashed",
+        storeOTP: { hash: hashBetterAuthOtp },
         resendStrategy: "rotate",
         sendVerificationOTP: async ({ email, otp, type }, requestCtx) => {
           if (!config.mailAdapter) {
@@ -568,21 +735,8 @@ export function createCommunityAuth(
             });
           }
           const purpose = type === "email-verification" ? "email-verification" : "sign-in";
-          const subject =
-            purpose === "email-verification"
-              ? "Confirm email sign-in for Kanvil Community"
-              : "Your Kanvil Community sign-in code";
-          const actionText =
-            purpose === "email-verification"
-              ? "Your code to enable email sign-in"
-              : "Your sign-in code";
-          const minutes = Math.round(COMMUNITY_OTP_EXPIRES_SECONDS / 60);
           try {
-            await config.mailAdapter.send({
-              to: email,
-              subject,
-              text: `${actionText} is ${otp}. It works once for this email address and expires in ${minutes} minutes.\n\nIf you did not request this code, you can ignore this email.`,
-            });
+            await sendCommunityOtpEmail(config.mailAdapter, { email, otp, purpose });
           } catch (error) {
             mailDeliveryFailed = true;
             const normalized = email.trim().toLowerCase();
