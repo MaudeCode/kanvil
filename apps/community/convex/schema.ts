@@ -9,6 +9,7 @@ export default defineSchema({
     summary: v.string(),
     brandMarkUrl: v.optional(v.string()),
     accentColor: v.optional(v.string()),
+    categories: v.optional(v.array(v.string())),
     published: v.optional(v.boolean()),
     archived: v.optional(v.boolean()),
     submissionsEnabled: v.optional(v.boolean()),

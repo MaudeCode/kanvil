@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { exampleBoards, exampleFeedbackItems } from "../../convex/exampleContent.ts";
 import {
   boardPath,
+  collectBoardCategories,
   filterBoards,
   filterFeedbackItems,
   itemPath,
@@ -25,15 +26,29 @@ describe("community multi-board routing and filters", () => {
       category: "Sync",
     });
 
-    expect(parsePortalLocation("/xenon/roadmap", "")).toEqual({
+    expect(
+      parsePortalLocation("/xenon/roadmap", "?q=split&status=planned&category=Navigation"),
+    ).toEqual({
       kind: "board",
       boardSlug: "xenon",
       view: "roadmap",
       sort: "top",
-      q: "",
-      status: null,
-      category: null,
+      q: "split",
+      status: "planned",
+      category: "Navigation",
     });
+
+    expect(
+      serializePortalLocation({
+        kind: "board",
+        boardSlug: "xenon",
+        view: "roadmap",
+        sort: "top",
+        q: " split ",
+        status: "planned",
+        category: "Navigation",
+      }),
+    ).toBe("/xenon/roadmap?q=split&status=planned&category=Navigation");
 
     expect(parsePortalLocation("/xenon/p/vertical-tab-groups-sync", "")).toEqual({
       kind: "item",
@@ -124,5 +139,24 @@ describe("community multi-board routing and filters", () => {
       sort: "top",
     });
     expect(byQuery.map((item) => item.slug)).toEqual(["per-site-reader-typography"]);
+
+    // Case-insensitive category matching stays aligned with collectBoardCategories deduplication.
+    const byLowercaseCategory = filterFeedbackItems(xenonItems, {
+      q: "",
+      status: null,
+      category: "sync",
+      sort: "top",
+    });
+    expect(byLowercaseCategory.map((item) => item.slug)).toEqual(["vertical-tab-groups-sync"]);
+
+    expect(collectBoardCategories(["Performance", "Sync", "Accessibility"], xenonItems)).toEqual([
+      "Performance",
+      "Sync",
+      "Accessibility",
+      "Navigation",
+      "Reading",
+      "Profiles",
+      "Security",
+    ]);
   });
 });

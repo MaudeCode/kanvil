@@ -37,6 +37,7 @@ function toPortalBoard(board: Doc<"boards">) {
     summary: board.summary,
     ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
     ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
+    ...(board.categories !== undefined ? { categories: [...board.categories] } : {}),
     ...(board.publishedItemCount !== undefined
       ? { publishedItemCount: board.publishedItemCount }
       : {}),
@@ -154,6 +155,7 @@ export const getBoard = query({
       submissionsEnabled: v.boolean(),
       discussionsEnabled: v.boolean(),
       votingEnabled: v.boolean(),
+      version: v.number(),
       items: v.array(feedbackItemValidator),
       hasMore: v.boolean(),
       nextBeforeCreatedAt: v.optional(v.number()),
@@ -219,6 +221,7 @@ export const getBoard = query({
       submissionsEnabled: board.submissionsEnabled !== false,
       discussionsEnabled: board.discussionsEnabled !== false,
       votingEnabled: board.votingEnabled !== false,
+      version: board.version ?? 1,
       items: page.map(toFeedbackItem),
       hasMore,
       ...(hasMore && last

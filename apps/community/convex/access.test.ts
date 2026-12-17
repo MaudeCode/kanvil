@@ -407,9 +407,11 @@ describe("community authorization and participation limits", () => {
     // Maintainer can manage Alpha, see Alpha in overview & audit logs, and NOT manage or read Beta.
     const updatedAlpha = await maintainer.client.mutation(api.access.updateBoardPolicy, {
       boardId: alpha.boardId,
+      expectedVersion: 1,
       submissionsEnabled: false,
     });
     expect(updatedAlpha.submissionsEnabled).toBe(false);
+    expect(updatedAlpha.version).toBe(2);
 
     const maintainerOverview = await maintainer.client.query(api.access.managementOverview, {});
     expect(maintainerOverview.viewerRole).toBe("maintainer");
@@ -457,6 +459,7 @@ describe("community authorization and participation limits", () => {
         await captureCommunityError(() =>
           maintainer.client.mutation(api.access.updateBoardPolicy, {
             boardId: beta.boardId,
+            expectedVersion: 1,
             published: true,
           }),
         )
@@ -467,6 +470,7 @@ describe("community authorization and participation limits", () => {
         await captureCommunityError(() =>
           maintainer.client.mutation(api.access.updateBoardPolicy, {
             boardId: alpha.boardId,
+            expectedVersion: 2,
             archived: true,
           }),
         )
@@ -507,6 +511,7 @@ describe("community authorization and participation limits", () => {
 
     await maintainer.client.mutation(api.access.updateBoardPolicy, {
       boardId: alpha.boardId,
+      expectedVersion: 2,
       submissionsEnabled: true,
     });
     const createdPost = await participant.client.mutation(api.portal.submitFeedback, {
@@ -542,6 +547,7 @@ describe("community authorization and participation limits", () => {
         await captureCommunityError(() =>
           maintainer.client.mutation(api.access.updateBoardPolicy, {
             boardId: alpha.boardId,
+            expectedVersion: 3,
             votingEnabled: false,
           }),
         )
@@ -593,6 +599,7 @@ describe("community authorization and participation limits", () => {
         await captureCommunityError(() =>
           owner.client.mutation(api.access.updateBoardPolicy, {
             boardId: "forged-board-id-123",
+            expectedVersion: 1,
             published: false,
           }),
         )
@@ -603,6 +610,7 @@ describe("community authorization and participation limits", () => {
         await captureCommunityError(() =>
           owner.client.mutation(api.access.updateBoardPolicy, {
             boardId: participantDocId,
+            expectedVersion: 1,
             published: false,
           }),
         )
@@ -1016,5 +1024,219 @@ describe("community authorization and participation limits", () => {
       }),
     );
     expect(maxBoardsErr.code).toBe("board_capacity_reached");
+  });
+
+  it("configures branded product boards with version checks, slug collision, separate-maintainer isolation, cross-board accounts, and archive visibility", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T12:00:00.000Z"));
+    const { t, registerVerifiedMember } = createHarness();
+
+    const owner = await registerVerifiedMember("brand-owner@example.test", "Brand Owner");
+    const maintainerA = await registerVerifiedMember("maint-a@example.test", "Maintainer Alpha");
+    const maintainerB = await registerVerifiedMember("maint-b@example.test", "Maintainer Beta");
+    const member = await registerVerifiedMember("shared-member@example.test", "Shared Member");
+
+    const { token } = await t.mutation(internal.access.issueBootstrapToken, {});
+    await owner.client.mutation(api.access.claimOwnerBootstrap, { token });
+
+    // Owner creates two boards with immutable IDs and unique slugs.
+    const boardA = await owner.client.mutation(api.access.createBoard, {
+      slug: "alpha-brand",
+      name: "Alpha",
+      summary: "Initial alpha summary",
+      published: true,
+    });
+    const boardB = await owner.client.mutation(api.access.createBoard, {
+      slug: "beta-brand",
+      name: "Beta",
+      summary: "Initial beta summary",
+      published: true,
+    });
+    expect(boardA.boardId).not.toBe(boardB.boardId);
+
+    // Duplicate slug (including case-folded) is rejected with conflict.
+    const dupSlugErr = await captureCommunityError(() =>
+      owner.client.mutation(api.access.createBoard, {
+        slug: "ALPHA-BRAND",
+        name: "Alpha Duplicate",
+        summary: "Should fail slug collision",
+      }),
+    );
+    expect(dupSlugErr.code).toBe("conflict");
+    expect(dupSlugErr.field).toBe("slug");
+
+    // Owner assigns separate maintainers to Board A and Board B.
+    await owner.client.mutation(api.access.grantBoardMaintainer, {
+      boardId: boardA.boardId,
+      participantHandle: maintainerA.handle,
+    });
+    await owner.client.mutation(api.access.grantBoardMaintainer, {
+      boardId: boardB.boardId,
+      participantHandle: maintainerB.handle,
+    });
+
+    // Advance clock past setup writes.
+    vi.advanceTimersByTime(65_000);
+
+    // Maintainer A edits Board A title, description, safe logo, theme accent, categories, and participation settings with expectedVersion.
+    const editedA = await maintainerA.client.mutation(api.access.updateBoardPolicy, {
+      boardId: boardA.boardId,
+      expectedVersion: 1,
+      name: "Alpha Studio",
+      summary: "Refined public roadmap and feedback for Alpha Studio.",
+      brandMarkUrl: "https://cdn.example.test/alpha-mark.svg",
+      accentColor: "#0EA5E9",
+      categories: ["Navigation", "Sync", "sync", "Performance"],
+      submissionsEnabled: true,
+      discussionsEnabled: false,
+      votingEnabled: true,
+    });
+    expect(editedA.boardId).toBe(boardA.boardId);
+    expect(editedA.slug).toBe("alpha-brand");
+    expect(editedA.name).toBe("Alpha Studio");
+    expect(editedA.summary).toBe("Refined public roadmap and feedback for Alpha Studio.");
+    expect(editedA.brandMarkUrl).toBe("https://cdn.example.test/alpha-mark.svg");
+    expect(editedA.accentColor).toBe("#0ea5e9");
+    expect(editedA.categories).toEqual(["Navigation", "Sync", "Performance"]);
+    expect(editedA.discussionsEnabled).toBe(false);
+    expect(editedA.version).toBe(2);
+
+    // Stale expectedVersion is rejected with version_conflict and does not overwrite newer state.
+    const staleErr = await captureCommunityError(() =>
+      owner.client.mutation(api.access.updateBoardPolicy, {
+        boardId: boardA.boardId,
+        expectedVersion: 1,
+        name: "Stale Overwrite",
+      }),
+    );
+    expect(staleErr.code).toBe("version_conflict");
+
+    // Unsafe logo URLs and invalid accent colors are rejected.
+    for (const unsafeLogo of [
+      "javascript:alert(1)",
+      "data:image/svg+xml,<svg/>",
+      "http://insecure.example.test/mark.svg",
+      "//evil.example.test/mark.svg",
+    ]) {
+      const logoErr = await captureCommunityError(() =>
+        maintainerA.client.mutation(api.access.updateBoardPolicy, {
+          boardId: boardA.boardId,
+          expectedVersion: 2,
+          brandMarkUrl: unsafeLogo,
+        }),
+      );
+      expect(logoErr.code).toBe("invalid_input");
+      expect(logoErr.field).toBe("brandMarkUrl");
+    }
+    const accentErr = await captureCommunityError(() =>
+      maintainerA.client.mutation(api.access.updateBoardPolicy, {
+        boardId: boardA.boardId,
+        expectedVersion: 2,
+        accentColor: "red; background:url(x)",
+      }),
+    );
+    expect(accentErr.code).toBe("invalid_input");
+    expect(accentErr.field).toBe("accentColor");
+
+    // Separate-maintainer isolation: Maintainer B cannot edit Board A; Maintainer A cannot edit Board B or archive Board A.
+    expect(
+      (
+        await captureCommunityError(() =>
+          maintainerB.client.mutation(api.access.updateBoardPolicy, {
+            boardId: boardA.boardId,
+            expectedVersion: 2,
+            name: "Cross-Board Tamper",
+          }),
+        )
+      ).code,
+    ).toBe("forbidden");
+    expect(
+      (
+        await captureCommunityError(() =>
+          maintainerA.client.mutation(api.access.updateBoardPolicy, {
+            boardId: boardB.boardId,
+            expectedVersion: 1,
+            name: "Cross-Board Tamper",
+          }),
+        )
+      ).code,
+    ).toBe("forbidden");
+    expect(
+      (
+        await captureCommunityError(() =>
+          maintainerA.client.mutation(api.access.updateBoardPolicy, {
+            boardId: boardA.boardId,
+            expectedVersion: 2,
+            archived: true,
+          }),
+        )
+      ).code,
+    ).toBe("forbidden");
+
+    // Guest direct read sees renamed board at its unchanged stable slug with configured categories and branding.
+    const guestBoardA = await t.query(api.portal.getBoard, { slug: "alpha-brand" });
+    expect(guestBoardA?.id).toBe(boardA.boardId);
+    expect(guestBoardA?.board.name).toBe("Alpha Studio");
+    expect(guestBoardA?.board.brandMarkUrl).toBe("https://cdn.example.test/alpha-mark.svg");
+    expect(guestBoardA?.board.accentColor).toBe("#0ea5e9");
+    expect(guestBoardA?.board.categories).toEqual(["Navigation", "Sync", "Performance"]);
+    expect(guestBoardA?.version).toBe(2);
+
+    // One participant account works across both boards.
+    const postA = await member.client.mutation(api.portal.submitFeedback, {
+      boardId: boardA.boardId,
+      title: "Alpha cross-board post",
+      summary: "Submitted on Alpha by shared account.",
+      category: "Navigation",
+    });
+    const postB = await member.client.mutation(api.portal.submitFeedback, {
+      boardId: boardB.boardId,
+      title: "Beta cross-board post",
+      summary: "Submitted on Beta by the same account.",
+      category: "General",
+    });
+    expect(postA.projectSlug).toBe("alpha-brand");
+    expect(postB.projectSlug).toBe("beta-brand");
+
+    // Owner archives Board A with expectedVersion: 2 -> disappears from discovery and public direct reads.
+    const archivedA = await owner.client.mutation(api.access.updateBoardPolicy, {
+      boardId: boardA.boardId,
+      expectedVersion: 2,
+      archived: true,
+    });
+    expect(archivedA.archived).toBe(true);
+    expect(archivedA.version).toBe(3);
+
+    const guestDiscovery = await t.query(api.portal.status, {});
+    expect(guestDiscovery.boards.map((board) => board.slug)).toEqual(["beta-brand"]);
+    expect(guestDiscovery.items.every((item) => item.projectSlug === "beta-brand")).toBe(true);
+
+    // Direct reads of archived board and its item return null for guests, regular members, and Maintainer B.
+    expect(await t.query(api.portal.getBoard, { slug: "alpha-brand" })).toBeNull();
+    expect(
+      await t.query(api.portal.getItem, { boardSlug: "alpha-brand", itemSlug: postA.slug }),
+    ).toBeNull();
+    expect(await member.client.query(api.portal.getBoard, { slug: "alpha-brand" })).toBeNull();
+    expect(await maintainerB.client.query(api.portal.getBoard, { slug: "alpha-brand" })).toBeNull();
+    expect(
+      await maintainerB.client.query(api.portal.getItem, {
+        boardSlug: "alpha-brand",
+        itemSlug: postA.slug,
+      }),
+    ).toBeNull();
+
+    // Owner and Board A's maintainer still see Board A (with archived=true and version=3) in managementOverview.
+    const maintAOverview = await maintainerA.client.query(api.access.managementOverview, {});
+    expect(maintAOverview.boards).toHaveLength(1);
+    expect(maintAOverview.boards[0]).toMatchObject({
+      id: boardA.boardId,
+      slug: "alpha-brand",
+      name: "Alpha Studio",
+      brandMarkUrl: "https://cdn.example.test/alpha-mark.svg",
+      accentColor: "#0ea5e9",
+      categories: ["Navigation", "Sync", "Performance"],
+      archived: true,
+      version: 3,
+    });
   });
 });

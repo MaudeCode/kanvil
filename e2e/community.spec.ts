@@ -668,3 +668,219 @@ test("isolates synthetic preview and production builds without secret leaks and 
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test("configures branded product boards with separate maintainers, slug collision, stale-edit conflict recovery, archive deep-link isolation, cross-board accounts, and shared roadmap URL filters", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const maintAlpha = fixture.seedParticipant({
+    email: "alpha-maint@example.test",
+    displayName: "Alpha Maintainer",
+  });
+  const maintBeta = fixture.seedParticipant({
+    email: "beta-maint@example.test",
+    displayName: "Beta Maintainer",
+  });
+
+  async function signInWithEmail(email: string) {
+    const alertSignIn = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Sign in", exact: true });
+    if ((await alertSignIn.count()) > 0) {
+      await alertSignIn.click();
+    } else {
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    }
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  async function signOut() {
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Sign in", exact: true }).first()).toBeVisible();
+  }
+
+  try {
+    // 1. Owner bootstraps and creates two branded boards; duplicate slug is rejected.
+    await page.goto(`${fixture.url}manage`);
+    await signInWithEmail("boards-owner@example.test");
+    const bootstrapToken = fixture.issueBootstrapToken();
+    await page.getByLabel("Bootstrap token").fill(bootstrapToken);
+    await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(page.getByText("Boards & grants", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "New board", exact: true }).click();
+    const createDialog = page.getByRole("dialog");
+    await createDialog.getByLabel("Slug").fill("product-alpha");
+    await createDialog.getByLabel("Name").fill("Product Alpha");
+    await createDialog.getByLabel("Summary").fill("Alpha feedback portal.");
+    await createDialog.getByRole("button", { name: "Create board", exact: true }).click();
+    await expect(createDialog).toHaveCount(0);
+
+    // Duplicate slug collision shows localized conflict error.
+    await page.getByRole("button", { name: "New board", exact: true }).click();
+    const dupDialog = page.getByRole("dialog");
+    await dupDialog.getByLabel("Slug").fill("product-alpha");
+    await dupDialog.getByLabel("Name").fill("Duplicate Alpha");
+    await dupDialog.getByLabel("Summary").fill("Should collide.");
+    await dupDialog.getByRole("button", { name: "Create board", exact: true }).click();
+    await expect(dupDialog.getByRole("alert")).toContainText(
+      "A board with that slug already exists.",
+    );
+
+    // Create second distinct board Product Beta.
+    await dupDialog.getByLabel("Slug").fill("product-beta");
+    await dupDialog.getByLabel("Name").fill("Product Beta");
+    await dupDialog.getByLabel("Summary").fill("Beta feedback portal.");
+    await dupDialog.getByRole("button", { name: "Create board", exact: true }).click();
+    await expect(dupDialog).toHaveCount(0);
+
+    // Assign separate maintainers to Product Alpha and Product Beta.
+    await page
+      .getByRole("button", { name: "Grant maintainer · Product Alpha", exact: true })
+      .click();
+    await page.getByRole("dialog").getByLabel("Existing account").selectOption(maintAlpha.handle);
+    await page.getByRole("dialog").getByRole("button", { name: "Grant", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    await page
+      .getByRole("button", { name: "Grant maintainer · Product Beta", exact: true })
+      .click();
+    await page.getByRole("dialog").getByLabel("Existing account").selectOption(maintBeta.handle);
+    await page.getByRole("dialog").getByRole("button", { name: "Grant", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    await signOut();
+
+    // 2. Alpha Maintainer signs in: sees ONLY Product Alpha (isolated from Beta), edits branding/categories, and recovers from stale version_conflict.
+    await signInWithEmail("alpha-maint@example.test");
+    await expect(page.getByText("/product-alpha", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("/product-beta", { exact: true })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Edit board · Product Alpha", exact: true }).click();
+    const editDialog = page.getByRole("dialog");
+    await expect(editDialog).toContainText("/product-alpha");
+    await expect(editDialog.getByRole("button", { name: "Archived", exact: true })).toHaveCount(0);
+
+    // Verify Edit Board dialog fits narrow phone and foldable landscape viewports cleanly.
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 382, height: 580 },
+      { width: 594, height: 368 },
+      { width: 738, height: 884 },
+      { width: 385, height: 571 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(() => noHorizontalScroll(page)).toBe(true);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Trigger concurrent external edit while dialog stays open on v1 -> stale edit hits version_conflict.
+    fixture.setBoardName("product-alpha", "Product Alpha Concurrent");
+    await editDialog.getByLabel("Name").fill("Alpha Studio");
+    await editDialog.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(editDialog.getByRole("alert")).toContainText(
+      "This board was updated elsewhere. Reload the latest version and try again.",
+    );
+
+    // Reload latest version inside dialog, apply full branding + categories + participation edit, and save.
+    await editDialog.getByRole("button", { name: "Reload latest", exact: true }).click();
+    await expect(editDialog.getByLabel("Name")).toHaveValue("Product Alpha Concurrent");
+    await editDialog.getByLabel("Name").fill("Alpha Studio");
+    await editDialog.getByLabel("Summary").fill("Branded workspace for Alpha Studio.");
+    await editDialog.getByLabel("Logo URL").fill("/favicon.svg");
+    await editDialog.getByLabel("Theme accent").fill("#fef08a");
+    await editDialog.getByLabel("Categories").fill("Navigation");
+    await editDialog.getByRole("button", { name: "Add category", exact: true }).click();
+    await editDialog.getByLabel("Categories").fill("Sync");
+    await editDialog.getByRole("button", { name: "Add category", exact: true }).click();
+    await editDialog.getByRole("button", { name: "Discussions", exact: true }).click();
+    await editDialog.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(editDialog).toHaveCount(0);
+
+    // Verify stable link preserved and one account works seamlessly across Product Alpha and Product Beta.
+    await page.getByRole("link", { name: "Alpha Studio", exact: true }).click();
+    await expect(page).toHaveURL(/\/product-alpha$/);
+    await expect(page.getByRole("banner")).toContainText("Alpha Studio");
+    await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
+
+    // Switch to Product Beta using the product switcher -> same account stays signed in.
+    await page.getByRole("button", { name: "Switch project", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Product Beta", exact: true }).click();
+    await expect(page).toHaveURL(/\/product-beta$/);
+    await expect(page.getByRole("banner")).toContainText("Product Beta");
+    await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
+
+    await signOut();
+
+    // 3. Signed-out guest deep link loads renamed board at stable slug with configured categories and shared Roadmap URL filters.
+    await page.goto(`${fixture.url}product-alpha`);
+    await expect(page.getByRole("banner")).toContainText("Alpha Studio");
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Navigation", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sync", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Shared URL filter state on Roadmap view persists across reload and fits light/dark + foldable viewports.
+    await page.goto(`${fixture.url}xenon/roadmap`);
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: "Navigation", exact: true }).click();
+    await expect(page).toHaveURL(/\/xenon\/roadmap\?category=Navigation$/);
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("Resize split-view panes from the keyboard")).toBeVisible();
+    await expect(page.getByText("Sync vertical tab groups across devices")).toHaveCount(0);
+    await page.reload();
+    await expect(page).toHaveURL(/\/xenon\/roadmap\?category=Navigation$/);
+    await expect(page.getByText("Resize split-view panes from the keyboard")).toBeVisible();
+
+    for (const mode of ["light", "dark"] as const) {
+      await page.getByRole("button", { name: "Appearance", exact: true }).click();
+      await page
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(page)).toBe(true);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 4. Owner archives Product Alpha -> disappears from public directory and guest browser deep link returns Project not found.
+    await page.goto(`${fixture.url}manage`);
+    await signInWithEmail("boards-owner@example.test");
+    const alphaRow = page.locator("li", { hasText: "/product-alpha" });
+    await alphaRow.getByRole("button", { name: "Archived", exact: true }).click();
+    await expect(alphaRow.getByText("Archived", { exact: true }).first()).toBeVisible();
+    await signOut();
+
+    await page.goto(fixture.url);
+    await expect(page.getByRole("link", { name: /Product Beta/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /Alpha Studio/ })).toHaveCount(0);
+
+    await page.goto(`${fixture.url}product-alpha`);
+    await expect(page.getByText("Project not found", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner")).not.toContainText("Alpha Studio");
+
+    await page.goto(`${fixture.url}product-alpha/roadmap`);
+    await expect(page.getByText("Project not found", { exact: true })).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});

@@ -29,14 +29,18 @@ import {
   COMMUNITY_QUERY_LIMITS,
   COMMUNITY_RATE_LIMIT_BOUNDS,
   COMMUNITY_RATE_LIMIT_DEFAULTS,
+  assertBoardVersion,
   canManageBoard,
   communityAuditActionValidator,
   communityAuditActions,
   communityError,
   mergeDescendingByCreatedAt,
+  validateBoardAccentColor,
+  validateBoardCategories,
   validateBoardSlug,
   validateBoundedText,
   validateRateLimitNumber,
+  validateSafeBrandMarkUrl,
   type CommunityAuditAction,
 } from "./policy";
 import { convexId } from "./participantsHelpers";
@@ -69,6 +73,9 @@ const managedBoardValidator = v.object({
   slug: v.string(),
   name: v.string(),
   summary: v.string(),
+  brandMarkUrl: v.optional(v.string()),
+  accentColor: v.optional(v.string()),
+  categories: v.array(v.string()),
   published: v.boolean(),
   archived: v.boolean(),
   submissionsEnabled: v.boolean(),
@@ -76,6 +83,7 @@ const managedBoardValidator = v.object({
   votingEnabled: v.boolean(),
   writeLimitMax: v.optional(v.number()),
   writeLimitWindowMs: v.optional(v.number()),
+  version: v.number(),
   maintainers: v.array(managedMaintainerValidator),
 });
 
@@ -738,6 +746,9 @@ export const managementOverview = query({
           slug: board.slug,
           name: board.name,
           summary: board.summary,
+          ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
+          ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
+          categories: board.categories ? [...board.categories] : [],
           published: board.published !== false,
           archived: board.archived === true,
           submissionsEnabled: board.submissionsEnabled !== false,
@@ -747,6 +758,7 @@ export const managementOverview = query({
           ...(board.writeLimitWindowMs !== undefined
             ? { writeLimitWindowMs: board.writeLimitWindowMs }
             : {}),
+          version: board.version ?? 1,
           maintainers,
         };
       });
@@ -926,6 +938,9 @@ export const createBoard = mutation({
     slug: v.string(),
     name: v.string(),
     summary: v.string(),
+    brandMarkUrl: v.optional(v.string()),
+    accentColor: v.optional(v.string()),
+    categories: v.optional(v.array(v.string())),
     published: v.optional(v.boolean()),
     submissionsEnabled: v.optional(v.boolean()),
     discussionsEnabled: v.optional(v.boolean()),
@@ -935,7 +950,12 @@ export const createBoard = mutation({
     boardId: v.string(),
     slug: v.string(),
     name: v.string(),
+    summary: v.string(),
+    brandMarkUrl: v.optional(v.string()),
+    accentColor: v.optional(v.string()),
+    categories: v.array(v.string()),
     published: v.boolean(),
+    version: v.number(),
   }),
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -955,6 +975,16 @@ export const createBoard = mutation({
       max: COMMUNITY_INPUT_LIMITS.boardSummaryMax,
       collapseSpaces: true,
     });
+    const brandMarkUrl =
+      args.brandMarkUrl !== undefined && args.brandMarkUrl.trim().length > 0
+        ? validateSafeBrandMarkUrl(args.brandMarkUrl)
+        : undefined;
+    const accentColor =
+      args.accentColor !== undefined && args.accentColor.trim().length > 0
+        ? validateBoardAccentColor(args.accentColor)
+        : undefined;
+    const categories =
+      args.categories !== undefined ? validateBoardCategories(args.categories) : [];
 
     const existingBoards = await ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards);
     if (existingBoards.length >= COMMUNITY_QUERY_LIMITS.maxBoards) {
@@ -978,6 +1008,9 @@ export const createBoard = mutation({
       slug,
       name,
       summary,
+      ...(brandMarkUrl !== undefined ? { brandMarkUrl } : {}),
+      ...(accentColor !== undefined ? { accentColor } : {}),
+      ...(categories.length > 0 ? { categories } : {}),
       published,
       archived: false,
       submissionsEnabled: args.submissionsEnabled ?? true,
@@ -996,17 +1029,33 @@ export const createBoard = mutation({
       boardSlug: slug,
       boardName: name,
       summary: `Created board ${name} (${slug})`,
-      metadata: { published },
+      metadata: { published, categoriesCount: categories.length },
       nowMs: now,
     });
 
-    return { boardId, slug, name, published };
+    return {
+      boardId,
+      slug,
+      name,
+      summary,
+      ...(brandMarkUrl !== undefined ? { brandMarkUrl } : {}),
+      ...(accentColor !== undefined ? { accentColor } : {}),
+      categories,
+      published,
+      version: 1,
+    };
   },
 });
 
 export const updateBoardPolicy = mutation({
   args: {
     boardId: v.string(),
+    expectedVersion: v.number(),
+    name: v.optional(v.string()),
+    summary: v.optional(v.string()),
+    brandMarkUrl: v.optional(v.union(v.null(), v.string())),
+    accentColor: v.optional(v.union(v.null(), v.string())),
+    categories: v.optional(v.array(v.string())),
     published: v.optional(v.boolean()),
     archived: v.optional(v.boolean()),
     submissionsEnabled: v.optional(v.boolean()),
@@ -1018,6 +1067,11 @@ export const updateBoardPolicy = mutation({
   returns: v.object({
     boardId: v.string(),
     slug: v.string(),
+    name: v.string(),
+    summary: v.string(),
+    brandMarkUrl: v.optional(v.string()),
+    accentColor: v.optional(v.string()),
+    categories: v.array(v.string()),
     published: v.boolean(),
     archived: v.boolean(),
     submissionsEnabled: v.boolean(),
@@ -1025,6 +1079,7 @@ export const updateBoardPolicy = mutation({
     votingEnabled: v.boolean(),
     writeLimitMax: v.optional(v.number()),
     writeLimitWindowMs: v.optional(v.number()),
+    version: v.number(),
   }),
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -1041,7 +1096,54 @@ export const updateBoardPolicy = mutation({
       );
     }
 
+    const currentVersion = assertBoardVersion(board, args.expectedVersion);
+
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+
+    const nextName =
+      args.name !== undefined
+        ? validateBoundedText(args.name, {
+            field: "name",
+            min: COMMUNITY_INPUT_LIMITS.boardNameMin,
+            max: COMMUNITY_INPUT_LIMITS.boardNameMax,
+            collapseSpaces: true,
+          })
+        : board.name;
+
+    const nextSummary =
+      args.summary !== undefined
+        ? validateBoundedText(args.summary, {
+            field: "summary",
+            min: COMMUNITY_INPUT_LIMITS.boardSummaryMin,
+            max: COMMUNITY_INPUT_LIMITS.boardSummaryMax,
+            collapseSpaces: true,
+          })
+        : board.summary;
+
+    let nextBrandMarkUrl = board.brandMarkUrl;
+    if (args.brandMarkUrl === null) {
+      nextBrandMarkUrl = undefined;
+    } else if (args.brandMarkUrl !== undefined) {
+      nextBrandMarkUrl =
+        args.brandMarkUrl.trim().length > 0
+          ? validateSafeBrandMarkUrl(args.brandMarkUrl)
+          : undefined;
+    }
+
+    let nextAccentColor = board.accentColor;
+    if (args.accentColor === null) {
+      nextAccentColor = undefined;
+    } else if (args.accentColor !== undefined) {
+      nextAccentColor =
+        args.accentColor.trim().length > 0 ? validateBoardAccentColor(args.accentColor) : undefined;
+    }
+
+    const nextCategories =
+      args.categories !== undefined
+        ? validateBoardCategories(args.categories)
+        : board.categories
+          ? [...board.categories]
+          : [];
 
     const nextPublished = args.published ?? board.published !== false;
     const nextArchived = args.archived ?? board.archived === true;
@@ -1071,8 +1173,14 @@ export const updateBoardPolicy = mutation({
       });
     }
 
+    const nextVersion = currentVersion + 1;
     const boardId = convexId(board);
     await ctx.db.patch(boardId, {
+      name: nextName,
+      summary: nextSummary,
+      brandMarkUrl: nextBrandMarkUrl,
+      accentColor: nextAccentColor,
+      categories: nextCategories,
       published: nextPublished,
       archived: nextArchived,
       submissionsEnabled: nextSubmissions,
@@ -1080,7 +1188,7 @@ export const updateBoardPolicy = mutation({
       votingEnabled: nextVoting,
       writeLimitMax: nextWriteLimitMax,
       writeLimitWindowMs: nextWriteLimitWindowMs,
-      version: (board.version ?? 1) + 1,
+      version: nextVersion,
       updatedAt: now,
     });
 
@@ -1089,14 +1197,18 @@ export const updateBoardPolicy = mutation({
       actor,
       boardId,
       boardSlug: board.slug,
-      boardName: board.name,
-      summary: `Updated policy for board ${board.name}`,
+      boardName: nextName,
+      summary: `Updated policy for board ${nextName}`,
       metadata: {
+        version: nextVersion,
         published: nextPublished,
         archived: nextArchived,
         submissionsEnabled: nextSubmissions,
         discussionsEnabled: nextDiscussions,
         votingEnabled: nextVoting,
+        hasBrandMark: nextBrandMarkUrl !== undefined,
+        accentColor: nextAccentColor ?? null,
+        categoriesCount: nextCategories.length,
         writeLimitMax: nextWriteLimitMax ?? null,
         writeLimitWindowMs: nextWriteLimitWindowMs ?? null,
       },
@@ -1106,6 +1218,11 @@ export const updateBoardPolicy = mutation({
     return {
       boardId,
       slug: board.slug,
+      name: nextName,
+      summary: nextSummary,
+      ...(nextBrandMarkUrl !== undefined ? { brandMarkUrl: nextBrandMarkUrl } : {}),
+      ...(nextAccentColor !== undefined ? { accentColor: nextAccentColor } : {}),
+      categories: nextCategories,
       published: nextPublished,
       archived: nextArchived,
       submissionsEnabled: nextSubmissions,
@@ -1115,6 +1232,7 @@ export const updateBoardPolicy = mutation({
       ...(nextWriteLimitWindowMs !== undefined
         ? { writeLimitWindowMs: nextWriteLimitWindowMs }
         : {}),
+      version: nextVersion,
     };
   },
 });

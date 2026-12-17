@@ -271,8 +271,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "community.spec.ts",
-    5,
-    "The standalone Community static build, synthetic preview vs production build isolation and secret-leak scanning, loading, ready, outage, and recovery states, Community-only Better Auth sign-in/linking/sign-out flows, owner bootstrap, board-scoped grants/refusals, URL-filtered audit trail, live revocation, SPA deep links, restart persistence, and snapshot restore against an isolated Convex sync fixture, keyboard navigation, localization, and responsive/foldable viewports.",
+    6,
+    "The standalone Community static build, synthetic preview vs production build isolation and secret-leak scanning, loading, ready, outage, and recovery states, Community-only Better Auth sign-in/linking/sign-out flows, owner bootstrap, board creation/branding/categories/version-conflict recovery, separate-maintainer isolation, archive deep-link visibility, shared roadmap URL filters, cross-board accounts, URL-filtered audit trail, live revocation, SPA deep links, restart persistence, and snapshot restore against an isolated Convex sync fixture, keyboard navigation, localization, and responsive/foldable viewports.",
   ),
   spec(
     "compact-list.spec.ts",

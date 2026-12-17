@@ -9,6 +9,7 @@ export type CommunityErrorCode =
   | "invalid_input"
   | "invalid_display_name"
   | "conflict"
+  | "version_conflict"
   | "participation_disabled"
   | "board_capacity_reached"
   | "rate_limited"
@@ -57,6 +58,8 @@ export const COMMUNITY_INPUT_LIMITS = {
   boardNameMax: 80,
   boardSummaryMin: 1,
   boardSummaryMax: 280,
+  boardLogoUrlMax: 1024,
+  boardCategoriesMax: 20,
   reasonMax: 240,
   bootstrapTokenMin: 16,
   bootstrapTokenMax: 256,
@@ -176,6 +179,10 @@ export function isBoardPublished(board: VisibilityBoardLike): boolean {
   return board.published !== false && board.archived !== true;
 }
 
+export function isBoardDiscoverable(board: VisibilityBoardLike): boolean {
+  return isBoardPublished(board);
+}
+
 export function isFeedbackItemPublished(
   board: VisibilityBoardLike,
   item: VisibilityItemLike,
@@ -221,6 +228,14 @@ export function isParticipationEnabled(
   if (kind === "submission") return board.submissionsEnabled !== false;
   if (kind === "discussion") return board.discussionsEnabled !== false;
   return board.votingEnabled !== false;
+}
+
+export function canParticipateOnBoard(
+  actor: PolicyActorLike,
+  board: VisibilityBoardLike,
+  kind: ParticipationKind,
+): boolean {
+  return actor.authenticated && !actor.suspended && isParticipationEnabled(board, kind);
 }
 
 function hasControlChars(value: string, allowNewlines: boolean): boolean {
@@ -293,6 +308,125 @@ export function validateRateLimitNumber(
     );
   }
   return value;
+}
+
+const boardAccentPattern = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+export function validateSafeBrandMarkUrl(raw: string): string {
+  if (hasControlChars(raw, false)) {
+    throw communityError("invalid_input", "Logo URL contains invalid characters.", {
+      field: "brandMarkUrl",
+    });
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > COMMUNITY_INPUT_LIMITS.boardLogoUrlMax ||
+    trimmed.includes("\\")
+  ) {
+    throw communityError(
+      "invalid_input",
+      "Logo URL must be a safe HTTPS URL or root-relative path.",
+      {
+        field: "brandMarkUrl",
+      },
+    );
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || /\s/.test(trimmed)) {
+      throw communityError(
+        "invalid_input",
+        "Logo URL must be a safe HTTPS URL or root-relative path.",
+        {
+          field: "brandMarkUrl",
+        },
+      );
+    }
+    const segments = trimmed.split("?")[0]?.split("#")[0]?.split("/") ?? [];
+    if (segments.some((segment) => segment === "..")) {
+      throw communityError("invalid_input", "Logo URL must not contain parent path traversal.", {
+        field: "brandMarkUrl",
+      });
+    }
+    return trimmed;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw communityError(
+      "invalid_input",
+      "Logo URL must be a safe HTTPS URL or root-relative path.",
+      {
+        field: "brandMarkUrl",
+      },
+    );
+  }
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+    throw communityError("invalid_input", "Logo URL must use HTTPS without embedded credentials.", {
+      field: "brandMarkUrl",
+    });
+  }
+  return parsed.href;
+}
+
+export function validateBoardAccentColor(raw: string): string {
+  const trimmed = raw.trim();
+  if (!boardAccentPattern.test(trimmed)) {
+    throw communityError("invalid_input", "Theme accent must be a hex color such as #6366f1.", {
+      field: "accentColor",
+    });
+  }
+  const hex = trimmed.slice(1).toLowerCase();
+  if (hex.length === 3) {
+    return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`;
+  }
+  return `#${hex}`;
+}
+
+export function validateBoardCategories(raw: readonly string[]): string[] {
+  if (raw.length > COMMUNITY_INPUT_LIMITS.boardCategoriesMax) {
+    throw communityError(
+      "invalid_input",
+      `Boards may define at most ${COMMUNITY_INPUT_LIMITS.boardCategoriesMax} categories.`,
+      { field: "categories" },
+    );
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const normalized = validateBoundedText(entry, {
+      field: "categories",
+      min: COMMUNITY_INPUT_LIMITS.feedbackCategoryMin,
+      max: COMMUNITY_INPUT_LIMITS.feedbackCategoryMax,
+      collapseSpaces: true,
+    });
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(normalized);
+  }
+  return result;
+}
+
+export function assertBoardVersion(
+  board: { readonly version?: number | undefined },
+  expectedVersion: number,
+): number {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw communityError("invalid_input", "expectedVersion must be a positive integer.", {
+      field: "expectedVersion",
+    });
+  }
+  const currentVersion = board.version ?? 1;
+  if (currentVersion !== expectedVersion) {
+    throw communityError(
+      "version_conflict",
+      "This board was updated by someone else. Reload and try again.",
+      { field: "expectedVersion" },
+    );
+  }
+  return currentVersion;
 }
 
 export function slugifyFeedbackTitle(title: string, suffix: string): string {

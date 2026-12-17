@@ -16,6 +16,15 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { exampleBoards, exampleFeedbackItems } from "../apps/community/convex/exampleContent.ts";
+import {
+  assertBoardVersion,
+  validateBoardAccentColor,
+  validateBoardCategories,
+  validateBoardSlug,
+  validateBoundedText,
+  validateSafeBrandMarkUrl,
+  COMMUNITY_INPUT_LIMITS,
+} from "../apps/community/convex/policy.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const wsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -57,6 +66,23 @@ function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
 function sendWsText(socket: Duplex, message: unknown) {
   if (socket.destroyed) return;
   socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(message), "utf8")));
+}
+
+const fixtureErrorDataSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+
+function parseFixtureError(
+  error: unknown,
+  fallbackMessage: string,
+): { code: string; message: string } {
+  if (error && typeof error === "object") {
+    const raw: unknown = Reflect.get(error, "data");
+    const parsed = fixtureErrorDataSchema.safeParse(raw);
+    if (parsed.success) return parsed.data;
+  }
+  return { code: "invalid_input", message: fallbackMessage };
 }
 
 function mutationFailure(
@@ -185,11 +211,13 @@ interface FixtureBoard {
   summary: string;
   brandMarkUrl?: string;
   accentColor?: string;
+  categories: string[];
   published: boolean;
   archived: boolean;
   submissionsEnabled: boolean;
   discussionsEnabled: boolean;
   votingEnabled: boolean;
+  version: number;
 }
 
 interface FixtureAuditLog {
@@ -382,11 +410,13 @@ export async function startCommunityFixture(
   let boards: FixtureBoard[] = exampleBoards.map((board) => ({
     ...board,
     id: `board_${board.slug}`,
+    categories: board.categories ? [...board.categories] : [],
     published: true,
     archived: false,
     submissionsEnabled: true,
     discussionsEnabled: true,
     votingEnabled: true,
+    version: 1,
   }));
   const ownerIds = new Set<string>();
   const ownerGrantedAt = new Map<string, number>();
@@ -432,11 +462,13 @@ export async function startCommunityFixture(
         summary: z.string(),
         brandMarkUrl: z.string().optional(),
         accentColor: z.string().optional(),
+        categories: z.array(z.string()).optional(),
         published: z.boolean(),
         archived: z.boolean(),
         submissionsEnabled: z.boolean(),
         discussionsEnabled: z.boolean(),
         votingEnabled: z.boolean(),
+        version: z.number().optional(),
       }),
     ),
     ownerIds: z.array(z.string()),
@@ -522,11 +554,13 @@ export async function startCommunityFixture(
       slug: board.slug,
       name: board.name,
       summary: board.summary,
+      categories: board.categories ? [...board.categories] : [],
       published: board.published,
       archived: board.archived,
       submissionsEnabled: board.submissionsEnabled,
       discussionsEnabled: board.discussionsEnabled,
       votingEnabled: board.votingEnabled,
+      version: board.version ?? 1,
       ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
       ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
     }));
@@ -687,12 +721,13 @@ export async function startCommunityFixture(
       }
       const publishedBoards = boards
         .filter((board) => board.published && !board.archived)
-        .map(({ slug, name, summary, brandMarkUrl, accentColor }) => ({
+        .map(({ slug, name, summary, brandMarkUrl, accentColor, categories }) => ({
           slug,
           name,
           summary,
           ...(brandMarkUrl ? { brandMarkUrl } : {}),
           ...(accentColor ? { accentColor } : {}),
+          ...(categories.length > 0 ? { categories: [...categories] } : {}),
         }));
       const publishedSlugs = new Set(publishedBoards.map((board) => board.slug));
       return {
@@ -758,12 +793,14 @@ export async function startCommunityFixture(
             summary: target.summary,
             ...(target.brandMarkUrl ? { brandMarkUrl: target.brandMarkUrl } : {}),
             ...(target.accentColor ? { accentColor: target.accentColor } : {}),
+            ...(target.categories.length > 0 ? { categories: [...target.categories] } : {}),
           },
           published: target.published,
           archived: target.archived,
           submissionsEnabled: target.submissionsEnabled,
           discussionsEnabled: target.discussionsEnabled,
           votingEnabled: target.votingEnabled,
+          version: target.version,
           items: page,
           hasMore,
           ...(hasMore && last
@@ -919,11 +956,15 @@ export async function startCommunityFixture(
             slug: board.slug,
             name: board.name,
             summary: board.summary,
+            ...(board.brandMarkUrl ? { brandMarkUrl: board.brandMarkUrl } : {}),
+            ...(board.accentColor ? { accentColor: board.accentColor } : {}),
+            categories: [...board.categories],
             published: board.published,
             archived: board.archived,
             submissionsEnabled: board.submissionsEnabled,
             discussionsEnabled: board.discussionsEnabled,
             votingEnabled: board.votingEnabled,
+            version: board.version,
             maintainers,
           };
         });
@@ -1648,6 +1689,13 @@ export async function startCommunityFixture(
                 slug: z.string(),
                 name: z.string(),
                 summary: z.string(),
+                brandMarkUrl: z.string().optional(),
+                accentColor: z.string().optional(),
+                categories: z.array(z.string()).optional(),
+                published: z.boolean().optional(),
+                submissionsEnabled: z.boolean().optional(),
+                discussionsEnabled: z.boolean().optional(),
+                votingEnabled: z.boolean().optional(),
               })
               .safeParse(message.args?.[0]);
             if (!resolved || !isUserOwner(resolved.user)) {
@@ -1658,37 +1706,78 @@ export async function startCommunityFixture(
               mutationFailure(socket, message.requestId, "invalid_input", "Invalid board input.");
               return;
             }
-            const slug = arg.data.slug.trim().toLowerCase();
-            if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(slug)) {
-              mutationFailure(socket, message.requestId, "invalid_input", "Invalid board slug.");
-              return;
+            try {
+              const slug = validateBoardSlug(arg.data.slug);
+              const name = validateBoundedText(arg.data.name, {
+                field: "name",
+                min: COMMUNITY_INPUT_LIMITS.boardNameMin,
+                max: COMMUNITY_INPUT_LIMITS.boardNameMax,
+                collapseSpaces: true,
+              });
+              const summary = validateBoundedText(arg.data.summary, {
+                field: "summary",
+                min: COMMUNITY_INPUT_LIMITS.boardSummaryMin,
+                max: COMMUNITY_INPUT_LIMITS.boardSummaryMax,
+                collapseSpaces: true,
+              });
+              const brandMarkUrl =
+                arg.data.brandMarkUrl && arg.data.brandMarkUrl.trim().length > 0
+                  ? validateSafeBrandMarkUrl(arg.data.brandMarkUrl)
+                  : undefined;
+              const accentColor =
+                arg.data.accentColor && arg.data.accentColor.trim().length > 0
+                  ? validateBoardAccentColor(arg.data.accentColor)
+                  : undefined;
+              const categories =
+                arg.data.categories !== undefined
+                  ? validateBoardCategories(arg.data.categories)
+                  : [];
+              if (boards.some((candidate) => candidate.slug === slug)) {
+                mutationFailure(socket, message.requestId, "conflict", "Board already exists.", {
+                  field: "slug",
+                });
+                return;
+              }
+              const created: FixtureBoard = {
+                id: `board_${slug}`,
+                slug,
+                name,
+                summary,
+                ...(brandMarkUrl ? { brandMarkUrl } : {}),
+                ...(accentColor ? { accentColor } : {}),
+                categories,
+                published: arg.data.published ?? true,
+                archived: false,
+                submissionsEnabled: arg.data.submissionsEnabled ?? true,
+                discussionsEnabled: arg.data.discussionsEnabled ?? true,
+                votingEnabled: arg.data.votingEnabled ?? true,
+                version: 1,
+              };
+              boards = [...boards, created];
+              recordAudit({
+                action: "board.create",
+                actorHandle: resolved.user.handle,
+                actorDisplayName: resolved.user.displayName,
+                boardId: created.id,
+                boardSlug: created.slug,
+                boardName: created.name,
+                summary: `Created board ${created.name}`,
+              });
+              finishMutation({
+                boardId: created.id,
+                slug: created.slug,
+                name: created.name,
+                summary: created.summary,
+                ...(created.brandMarkUrl ? { brandMarkUrl: created.brandMarkUrl } : {}),
+                ...(created.accentColor ? { accentColor: created.accentColor } : {}),
+                categories: created.categories,
+                published: created.published,
+                version: created.version,
+              });
+            } catch (error) {
+              const failure = parseFixtureError(error, "Invalid board input.");
+              mutationFailure(socket, message.requestId, failure.code, failure.message);
             }
-            if (boards.some((candidate) => candidate.slug === slug)) {
-              mutationFailure(socket, message.requestId, "conflict", "Board already exists.");
-              return;
-            }
-            const created: FixtureBoard = {
-              id: `board_${slug}`,
-              slug,
-              name: arg.data.name.trim(),
-              summary: arg.data.summary.trim(),
-              published: true,
-              archived: false,
-              submissionsEnabled: true,
-              discussionsEnabled: true,
-              votingEnabled: true,
-            };
-            boards = [...boards, created];
-            recordAudit({
-              action: "board.create",
-              actorHandle: resolved.user.handle,
-              actorDisplayName: resolved.user.displayName,
-              boardId: created.id,
-              boardSlug: created.slug,
-              boardName: created.name,
-              summary: `Created board ${created.name}`,
-            });
-            finishMutation({ id: created.id, slug: created.slug });
             return;
           }
 
@@ -1807,6 +1896,12 @@ export async function startCommunityFixture(
             const arg = z
               .object({
                 boardId: z.string(),
+                expectedVersion: z.number(),
+                name: z.string().optional(),
+                summary: z.string().optional(),
+                brandMarkUrl: z.union([z.null(), z.string()]).optional(),
+                accentColor: z.union([z.null(), z.string()]).optional(),
+                categories: z.array(z.string()).optional(),
                 published: z.boolean().optional(),
                 archived: z.boolean().optional(),
                 submissionsEnabled: z.boolean().optional(),
@@ -1833,33 +1928,95 @@ export async function startCommunityFixture(
               mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
               return;
             }
-            if (arg.data.published !== undefined) board.published = arg.data.published;
-            if (arg.data.archived !== undefined) board.archived = arg.data.archived;
-            if (arg.data.submissionsEnabled !== undefined) {
-              board.submissionsEnabled = arg.data.submissionsEnabled;
+            try {
+              const currentVersion = assertBoardVersion(board, arg.data.expectedVersion);
+              const nextName =
+                arg.data.name !== undefined
+                  ? validateBoundedText(arg.data.name, {
+                      field: "name",
+                      min: COMMUNITY_INPUT_LIMITS.boardNameMin,
+                      max: COMMUNITY_INPUT_LIMITS.boardNameMax,
+                      collapseSpaces: true,
+                    })
+                  : board.name;
+              const nextSummary =
+                arg.data.summary !== undefined
+                  ? validateBoundedText(arg.data.summary, {
+                      field: "summary",
+                      min: COMMUNITY_INPUT_LIMITS.boardSummaryMin,
+                      max: COMMUNITY_INPUT_LIMITS.boardSummaryMax,
+                      collapseSpaces: true,
+                    })
+                  : board.summary;
+              let nextBrandMarkUrl = board.brandMarkUrl;
+              if (arg.data.brandMarkUrl === null) {
+                nextBrandMarkUrl = undefined;
+              } else if (arg.data.brandMarkUrl !== undefined) {
+                nextBrandMarkUrl =
+                  arg.data.brandMarkUrl.trim().length > 0
+                    ? validateSafeBrandMarkUrl(arg.data.brandMarkUrl)
+                    : undefined;
+              }
+              let nextAccentColor = board.accentColor;
+              if (arg.data.accentColor === null) {
+                nextAccentColor = undefined;
+              } else if (arg.data.accentColor !== undefined) {
+                nextAccentColor =
+                  arg.data.accentColor.trim().length > 0
+                    ? validateBoardAccentColor(arg.data.accentColor)
+                    : undefined;
+              }
+              const nextCategories =
+                arg.data.categories !== undefined
+                  ? validateBoardCategories(arg.data.categories)
+                  : board.categories;
+
+              board.name = nextName;
+              board.summary = nextSummary;
+              if (nextBrandMarkUrl !== undefined) board.brandMarkUrl = nextBrandMarkUrl;
+              else delete board.brandMarkUrl;
+              if (nextAccentColor !== undefined) board.accentColor = nextAccentColor;
+              else delete board.accentColor;
+              board.categories = nextCategories;
+              if (arg.data.published !== undefined) board.published = arg.data.published;
+              if (arg.data.archived !== undefined) board.archived = arg.data.archived;
+              if (arg.data.submissionsEnabled !== undefined) {
+                board.submissionsEnabled = arg.data.submissionsEnabled;
+              }
+              if (arg.data.discussionsEnabled !== undefined) {
+                board.discussionsEnabled = arg.data.discussionsEnabled;
+              }
+              if (arg.data.votingEnabled !== undefined)
+                board.votingEnabled = arg.data.votingEnabled;
+              board.version = currentVersion + 1;
+              recordAudit({
+                action: "board.update_policy",
+                actorHandle: resolved.user.handle,
+                actorDisplayName: resolved.user.displayName,
+                boardId: board.id,
+                boardSlug: board.slug,
+                boardName: board.name,
+                summary: `Updated policy for board ${board.name}`,
+              });
+              finishMutation({
+                boardId: board.id,
+                slug: board.slug,
+                name: board.name,
+                summary: board.summary,
+                ...(board.brandMarkUrl ? { brandMarkUrl: board.brandMarkUrl } : {}),
+                ...(board.accentColor ? { accentColor: board.accentColor } : {}),
+                categories: [...board.categories],
+                published: board.published,
+                archived: board.archived,
+                submissionsEnabled: board.submissionsEnabled,
+                discussionsEnabled: board.discussionsEnabled,
+                votingEnabled: board.votingEnabled,
+                version: board.version,
+              });
+            } catch (error) {
+              const failure = parseFixtureError(error, "Invalid input.");
+              mutationFailure(socket, message.requestId, failure.code, failure.message);
             }
-            if (arg.data.discussionsEnabled !== undefined) {
-              board.discussionsEnabled = arg.data.discussionsEnabled;
-            }
-            if (arg.data.votingEnabled !== undefined) board.votingEnabled = arg.data.votingEnabled;
-            recordAudit({
-              action: "board.update_policy",
-              actorHandle: resolved.user.handle,
-              actorDisplayName: resolved.user.displayName,
-              boardId: board.id,
-              boardSlug: board.slug,
-              boardName: board.name,
-              summary: `Updated policy for board ${board.name}`,
-            });
-            finishMutation({
-              boardId: board.id,
-              slug: board.slug,
-              published: board.published,
-              archived: board.archived,
-              submissionsEnabled: board.submissionsEnabled,
-              discussionsEnabled: board.discussionsEnabled,
-              votingEnabled: board.votingEnabled,
-            });
             return;
           }
 
@@ -2119,7 +2276,9 @@ export async function startCommunityFixture(
       }
     },
     setBoardName(slug: string, name: string) {
-      boards = boards.map((board) => (board.slug === slug ? { ...board, name } : board));
+      boards = boards.map((board) =>
+        board.slug === slug ? { ...board, name, version: board.version + 1 } : board,
+      );
       persistState();
       if (!outage && !held) pushAllSessions();
     },

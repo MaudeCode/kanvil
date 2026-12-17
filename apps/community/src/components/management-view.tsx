@@ -6,7 +6,9 @@ import {
   Check,
   Inbox,
   LogIn,
+  Pencil,
   Plus,
+  RefreshCw,
   Shield,
   ShieldMinus,
   ShieldPlus,
@@ -30,10 +32,12 @@ import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
 import { api } from "../../convex/_generated/api";
 import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
-import { formatCommunityError } from "../lib/auth-client.ts";
-import type { ManageFilterState } from "../lib/filters.ts";
+import { extractCommunityError, formatCommunityError } from "../lib/auth-client.ts";
+import { COMMUNITY_ACCENT_PRESETS, parseAccentColor } from "../lib/config.ts";
+import { boardPath, type ManageFilterState } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
+import { BrandAvatar } from "./portal-shell.tsx";
 
 function labelAuditAction(action: string): string {
   switch (action) {
@@ -557,6 +561,330 @@ function ManagementFilterPopover({
   );
 }
 
+interface ManagedBoardDraft {
+  name: string;
+  summary: string;
+  brandMarkUrl: string;
+  accentColor: string;
+  categories: string[];
+  published: boolean;
+  submissionsEnabled: boolean;
+  discussionsEnabled: boolean;
+  votingEnabled: boolean;
+  archived: boolean;
+}
+
+interface ManagedBoardItem {
+  id: string;
+  slug: string;
+  name: string;
+  summary: string;
+  brandMarkUrl?: string;
+  accentColor?: string;
+  categories: readonly string[];
+  published: boolean;
+  archived: boolean;
+  submissionsEnabled: boolean;
+  discussionsEnabled: boolean;
+  votingEnabled: boolean;
+  version: number;
+}
+
+function BoardSettingsFields({
+  idPrefix,
+  draft,
+  onChange,
+  busy,
+  showArchivedToggle,
+}: {
+  idPrefix: string;
+  draft: ManagedBoardDraft;
+  onChange: (updater: (current: ManagedBoardDraft) => ManagedBoardDraft) => void;
+  busy: boolean;
+  showArchivedToggle: boolean;
+}) {
+  const [categoryInput, setCategoryInput] = useState("");
+  const safeAccent = parseAccentColor(draft.accentColor);
+
+  const addCategory = () => {
+    const trimmed = categoryInput.trim().replace(/\s+/g, " ");
+    if (!trimmed) return;
+    onChange((current) => {
+      if (current.categories.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())) {
+        return current;
+      }
+      return { ...current, categories: [...current.categories, trimmed] };
+    });
+    setCategoryInput("");
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-3 border-b border-border/60 pb-3">
+        <BrandAvatar
+          name={draft.name || "C"}
+          brandMarkUrl={draft.brandMarkUrl || null}
+          accentColor={safeAccent}
+          size="lg"
+        />
+        <div className="min-w-0 flex-1">
+          <div dir="auto" className="truncate text-sm font-semibold text-foreground">
+            {draft.name.trim() || t("community.manage.boardNamePlaceholder")}
+          </div>
+          <div dir="auto" className="truncate text-xs text-muted-foreground">
+            {draft.summary.trim() || t("community.manage.boardSummaryPlaceholder")}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${idPrefix}-name`} className="text-xs font-medium text-foreground">
+          {t("community.manage.boardNameLabel")}
+        </label>
+        <Input
+          id={`${idPrefix}-name`}
+          required
+          placeholder={t("community.manage.boardNamePlaceholder")}
+          value={draft.name}
+          onChange={(event) => onChange((current) => ({ ...current, name: event.target.value }))}
+          disabled={busy}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${idPrefix}-summary`} className="text-xs font-medium text-foreground">
+          {t("community.manage.boardSummaryLabel")}
+        </label>
+        <Input
+          id={`${idPrefix}-summary`}
+          required
+          placeholder={t("community.manage.boardSummaryPlaceholder")}
+          value={draft.summary}
+          onChange={(event) => onChange((current) => ({ ...current, summary: event.target.value }))}
+          disabled={busy}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${idPrefix}-logo`} className="text-xs font-medium text-foreground">
+          {t("community.manage.boardLogoLabel")}
+        </label>
+        <Input
+          id={`${idPrefix}-logo`}
+          type="text"
+          placeholder={t("community.manage.boardLogoPlaceholder")}
+          value={draft.brandMarkUrl}
+          onChange={(event) =>
+            onChange((current) => ({ ...current, brandMarkUrl: event.target.value }))
+          }
+          disabled={busy}
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${idPrefix}-accent`} className="text-xs font-medium text-foreground">
+          {t("community.manage.boardAccentLabel")}
+        </label>
+        <div className="flex flex-wrap items-center gap-2.5 py-0.5">
+          {COMMUNITY_ACCENT_PRESETS.map((preset) => {
+            const active = safeAccent?.toLowerCase() === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                aria-label={preset}
+                aria-pressed={active}
+                disabled={busy}
+                onClick={() =>
+                  onChange((current) => ({
+                    ...current,
+                    accentColor: active ? "" : preset,
+                  }))
+                }
+                style={{ backgroundColor: preset }}
+                className={`size-6 rounded-full transition-transform outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
+                  active
+                    ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background"
+                    : "opacity-85 hover:opacity-100"
+                }`}
+              />
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            id={`${idPrefix}-accent`}
+            type="text"
+            placeholder={t("community.manage.boardAccentPlaceholder")}
+            value={draft.accentColor}
+            onChange={(event) =>
+              onChange((current) => ({ ...current, accentColor: event.target.value }))
+            }
+            disabled={busy}
+          />
+          {draft.accentColor && (
+            <IconButton
+              size="icon-xs"
+              label={t("community.manage.clearAccent")}
+              disabled={busy}
+              onClick={() => onChange((current) => ({ ...current, accentColor: "" }))}
+            >
+              <X />
+            </IconButton>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${idPrefix}-category`} className="text-xs font-medium text-foreground">
+          {t("community.manage.boardCategoriesLabel")}
+        </label>
+        <div className="flex items-center gap-1.5">
+          <Input
+            id={`${idPrefix}-category`}
+            type="text"
+            placeholder={t("community.manage.boardCategoriesPlaceholder")}
+            value={categoryInput}
+            onChange={(event) => setCategoryInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                addCategory();
+              }
+            }}
+            disabled={busy}
+          />
+          <IconButton
+            label={t("community.manage.addCategory")}
+            disabled={busy || categoryInput.trim().length === 0}
+            onClick={addCategory}
+          >
+            <Plus />
+          </IconButton>
+        </div>
+        {draft.categories.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {draft.categories.map((category) => (
+              <Badge key={category} variant="secondary" className="gap-1 pr-1">
+                <span dir="auto">{category}</span>
+                <button
+                  type="button"
+                  aria-label={t("community.manage.removeCategory", { category })}
+                  disabled={busy}
+                  onClick={() =>
+                    onChange((current) => ({
+                      ...current,
+                      categories: current.categories.filter((entry) => entry !== category),
+                    }))
+                  }
+                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </Badge>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+        <Button
+          type="button"
+          size="xs"
+          variant={draft.published ? "secondary" : "ghost"}
+          aria-pressed={draft.published}
+          onClick={() => onChange((current) => ({ ...current, published: !current.published }))}
+          disabled={busy}
+        >
+          {t("community.manage.togglePublished")}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={draft.submissionsEnabled ? "secondary" : "ghost"}
+          aria-pressed={draft.submissionsEnabled}
+          onClick={() =>
+            onChange((current) => ({
+              ...current,
+              submissionsEnabled: !current.submissionsEnabled,
+            }))
+          }
+          disabled={busy}
+        >
+          {t("community.manage.toggleSubmissions")}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={draft.discussionsEnabled ? "secondary" : "ghost"}
+          aria-pressed={draft.discussionsEnabled}
+          onClick={() =>
+            onChange((current) => ({
+              ...current,
+              discussionsEnabled: !current.discussionsEnabled,
+            }))
+          }
+          disabled={busy}
+        >
+          {t("community.manage.toggleDiscussions")}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant={draft.votingEnabled ? "secondary" : "ghost"}
+          aria-pressed={draft.votingEnabled}
+          onClick={() =>
+            onChange((current) => ({ ...current, votingEnabled: !current.votingEnabled }))
+          }
+          disabled={busy}
+        >
+          {t("community.manage.toggleVoting")}
+        </Button>
+        {showArchivedToggle && (
+          <Button
+            type="button"
+            size="xs"
+            variant={draft.archived ? "destructive" : "ghost"}
+            aria-pressed={draft.archived}
+            onClick={() => onChange((current) => ({ ...current, archived: !current.archived }))}
+            disabled={busy}
+          >
+            {t("community.manage.toggleArchived")}
+          </Button>
+        )}
+      </div>
+    </>
+  );
+}
+
+const emptyBoardDraft = (): ManagedBoardDraft => ({
+  name: "",
+  summary: "",
+  brandMarkUrl: "",
+  accentColor: "",
+  categories: [],
+  published: true,
+  submissionsEnabled: true,
+  discussionsEnabled: true,
+  votingEnabled: true,
+  archived: false,
+});
+
+function draftFromBoard(board: ManagedBoardItem): ManagedBoardDraft {
+  return {
+    name: board.name,
+    summary: board.summary,
+    brandMarkUrl: board.brandMarkUrl ?? "",
+    accentColor: board.accentColor ?? "",
+    categories: [...board.categories],
+    published: board.published,
+    submissionsEnabled: board.submissionsEnabled,
+    discussionsEnabled: board.discussionsEnabled,
+    votingEnabled: board.votingEnabled,
+    archived: board.archived,
+  };
+}
+
 function CreateBoardDialog({
   open,
   onOpenChange,
@@ -568,9 +896,7 @@ function CreateBoardDialog({
 }) {
   const createBoard = useMutation(api.access.createBoard);
   const [slug, setSlug] = useState("");
-  const [name, setName] = useState("");
-  const [summary, setSummary] = useState("");
-  const [published, setPublished] = useState(true);
+  const [draft, setDraft] = useState<ManagedBoardDraft>(emptyBoardDraft);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -579,11 +905,20 @@ function CreateBoardDialog({
     setBusy(true);
     setErrorMessage(null);
     try {
-      await createBoard({ slug, name, summary, published });
+      await createBoard({
+        slug,
+        name: draft.name,
+        summary: draft.summary,
+        ...(draft.brandMarkUrl.trim() ? { brandMarkUrl: draft.brandMarkUrl.trim() } : {}),
+        ...(draft.accentColor.trim() ? { accentColor: draft.accentColor.trim() } : {}),
+        ...(draft.categories.length > 0 ? { categories: draft.categories } : {}),
+        published: draft.published,
+        submissionsEnabled: draft.submissionsEnabled,
+        discussionsEnabled: draft.discussionsEnabled,
+        votingEnabled: draft.votingEnabled,
+      });
       setSlug("");
-      setName("");
-      setSummary("");
-      setPublished(true);
+      setDraft(emptyBoardDraft());
       onCreated();
       onOpenChange(false);
     } catch (error) {
@@ -601,74 +936,43 @@ function CreateBoardDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-hidden sm:max-w-md">
+        <DialogHeader className="shrink-0 pr-7">
           <DialogTitle>{t("community.manage.newBoard")}</DialogTitle>
         </DialogHeader>
-        {errorMessage && (
-          <Alert variant="destructive">
-            <AlertCircle aria-hidden="true" />
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        )}
-        <form onSubmit={(event) => void handleSubmit(event)} className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="community-board-slug" className="text-xs font-medium text-foreground">
-              {t("community.manage.boardSlugLabel")}
-            </label>
-            <Input
-              id="community-board-slug"
-              required
-              placeholder={t("community.manage.boardSlugPlaceholder")}
-              value={slug}
-              onChange={(event) => setSlug(event.target.value)}
-              disabled={busy}
+        <form
+          onSubmit={(event) => void handleSubmit(event)}
+          className="flex min-h-0 flex-1 flex-col gap-3"
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 py-0.5">
+            {errorMessage && (
+              <Alert variant="destructive">
+                <AlertCircle aria-hidden="true" />
+                <AlertDescription>{errorMessage}</AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="community-board-slug" className="text-xs font-medium text-foreground">
+                {t("community.manage.boardSlugLabel")}
+              </label>
+              <Input
+                id="community-board-slug"
+                required
+                placeholder={t("community.manage.boardSlugPlaceholder")}
+                value={slug}
+                onChange={(event) => setSlug(event.target.value)}
+                disabled={busy}
+              />
+            </div>
+            <BoardSettingsFields
+              idPrefix="community-board"
+              draft={draft}
+              onChange={setDraft}
+              busy={busy}
+              showArchivedToggle={false}
             />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="community-board-name" className="text-xs font-medium text-foreground">
-              {t("community.manage.boardNameLabel")}
-            </label>
-            <Input
-              id="community-board-name"
-              required
-              placeholder={t("community.manage.boardNamePlaceholder")}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              disabled={busy}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="community-board-summary"
-              className="text-xs font-medium text-foreground"
-            >
-              {t("community.manage.boardSummaryLabel")}
-            </label>
-            <Input
-              id="community-board-summary"
-              required
-              placeholder={t("community.manage.boardSummaryPlaceholder")}
-              value={summary}
-              onChange={(event) => setSummary(event.target.value)}
-              disabled={busy}
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="xs"
-              variant={published ? "secondary" : "ghost"}
-              aria-pressed={published}
-              onClick={() => setPublished((current) => !current)}
-              disabled={busy}
-            >
-              {published
-                ? t("community.manage.statusPublished")
-                : t("community.manage.statusHidden")}
-            </Button>
-          </div>
-          <DialogFooter className="py-3">
+          <DialogFooter className="shrink-0 py-3">
             <Button type="submit" disabled={busy}>
               {busy && <Spinner />}
               <span>
@@ -679,6 +983,151 @@ function CreateBoardDialog({
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditBoardDialog({
+  board,
+  isOwner,
+  onOpenChange,
+  onSaved,
+}: {
+  board: ManagedBoardItem | null;
+  isOwner: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSaved: () => void;
+}) {
+  const updateBoardPolicy = useMutation(api.access.updateBoardPolicy);
+  const [editorState, setEditorState] = useState<{
+    expectedVersion: number;
+    draft: ManagedBoardDraft;
+  } | null>(() =>
+    board ? { expectedVersion: board.version, draft: draftFromBoard(board) } : null,
+  );
+  const [busy, setBusy] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [versionConflict, setVersionConflict] = useState(false);
+
+  const activeEditor =
+    board !== null
+      ? (editorState ?? { expectedVersion: board.version, draft: draftFromBoard(board) })
+      : null;
+
+  const updateDraft = (updater: (current: ManagedBoardDraft) => ManagedBoardDraft) => {
+    if (!activeEditor) return;
+    setEditorState({
+      expectedVersion: activeEditor.expectedVersion,
+      draft: updater(activeEditor.draft),
+    });
+  };
+
+  const reloadLatest = () => {
+    if (!board) return;
+    setEditorState({
+      expectedVersion: board.version,
+      draft: draftFromBoard(board),
+    });
+    setErrorMessage(null);
+    setVersionConflict(false);
+  };
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!board || !activeEditor) return;
+    setBusy(true);
+    setErrorMessage(null);
+    setVersionConflict(false);
+    try {
+      const { draft, expectedVersion } = activeEditor;
+      await updateBoardPolicy({
+        boardId: board.id,
+        expectedVersion,
+        name: draft.name,
+        summary: draft.summary,
+        brandMarkUrl: draft.brandMarkUrl.trim() ? draft.brandMarkUrl.trim() : null,
+        accentColor: draft.accentColor.trim() ? draft.accentColor.trim() : null,
+        categories: draft.categories,
+        published: draft.published,
+        submissionsEnabled: draft.submissionsEnabled,
+        discussionsEnabled: draft.discussionsEnabled,
+        votingEnabled: draft.votingEnabled,
+        ...(isOwner ? { archived: draft.archived } : {}),
+      });
+      setEditorState(null);
+      onSaved();
+      onOpenChange(false);
+    } catch (error) {
+      const extracted = extractCommunityError(error);
+      setVersionConflict(extracted.code === "version_conflict");
+      setErrorMessage(formatCommunityError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open={board !== null}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          setEditorState(null);
+          setErrorMessage(null);
+          setVersionConflict(false);
+        }
+        onOpenChange(nextOpen);
+      }}
+    >
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 overflow-hidden sm:max-w-md">
+        <DialogHeader className="shrink-0 pr-7">
+          <DialogTitle>
+            {board
+              ? `${t("community.manage.editBoard")} · ${board.name}`
+              : t("community.manage.editBoard")}
+          </DialogTitle>
+        </DialogHeader>
+        {board && activeEditor && (
+          <form
+            onSubmit={(event) => void handleSubmit(event)}
+            className="flex min-h-0 flex-1 flex-col gap-3"
+          >
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 py-0.5">
+              {errorMessage && (
+                <Alert variant="destructive">
+                  <AlertCircle aria-hidden="true" />
+                  <AlertDescription>{errorMessage}</AlertDescription>
+                  {versionConflict && (
+                    <AlertAction className="top-1/2 -translate-y-1/2">
+                      <IconButton label={t("community.manage.reloadBoard")} onClick={reloadLatest}>
+                        <RefreshCw />
+                      </IconButton>
+                    </AlertAction>
+                  )}
+                </Alert>
+              )}
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="font-mono">/{board.slug}</span>
+                <span className="tabular-nums">v{activeEditor.expectedVersion}</span>
+              </div>
+              <BoardSettingsFields
+                idPrefix="community-edit-board"
+                draft={activeEditor.draft}
+                onChange={updateDraft}
+                busy={busy}
+                showArchivedToggle={isOwner}
+              />
+            </div>
+            <DialogFooter className="shrink-0 py-3">
+              <Button type="submit" disabled={busy}>
+                {busy && <Spinner />}
+                <span>
+                  {busy ? t("community.auth.saving") : t("community.manage.saveBoardSubmit")}
+                </span>
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -815,6 +1264,7 @@ function AuthorizedManagementContent({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
+  const [editBoardId, setEditBoardId] = useState<string | null>(null);
   const [grantBoardId, setGrantBoardId] = useState<string | null>(null);
   const [participantPages, setParticipantPages] = useState<{
     extra: {
@@ -942,6 +1392,7 @@ function AuthorizedManagementContent({
   const activeFilterBoard = filter.board
     ? overview.boards.find((candidate) => candidate.slug === filter.board)
     : undefined;
+  const editBoardTarget = overview.boards.find((candidate) => candidate.id === editBoardId) ?? null;
   const grantBoardTarget =
     overview.boards.find((candidate) => candidate.id === grantBoardId) ?? null;
 
@@ -1092,163 +1543,214 @@ function AuthorizedManagementContent({
         </div>
         {filteredBoards.length > 0 ? (
           <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
-            {filteredBoards.map((board) => (
-              <li key={board.id} className="flex flex-col gap-3 py-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span dir="auto" className="text-[15px] font-semibold text-foreground">
-                        {board.name}
-                      </span>
-                      <span className="font-mono text-xs text-muted-foreground">/{board.slug}</span>
-                      <Badge variant={board.published && !board.archived ? "secondary" : "outline"}>
-                        {board.archived
-                          ? t("community.manage.statusArchived")
-                          : board.published
-                            ? t("community.manage.statusPublished")
-                            : t("community.manage.statusHidden")}
-                      </Badge>
+            {filteredBoards.map((board) => {
+              const href = boardPath(board.slug);
+              return (
+                <li key={board.id} className="flex flex-col gap-3 py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <BrandAvatar
+                          name={board.name}
+                          brandMarkUrl={board.brandMarkUrl}
+                          accentColor={board.accentColor}
+                          size="sm"
+                        />
+                        <a
+                          href={href}
+                          onClick={(event) => {
+                            if (isPlainLeftClick(event)) {
+                              event.preventDefault();
+                              onNavigate(href);
+                            }
+                          }}
+                          dir="auto"
+                          className="rounded-sm text-[15px] font-semibold text-foreground transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {board.name}
+                        </a>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          /{board.slug}
+                        </span>
+                        <Badge
+                          variant={board.published && !board.archived ? "secondary" : "outline"}
+                        >
+                          {board.archived
+                            ? t("community.manage.statusArchived")
+                            : board.published
+                              ? t("community.manage.statusPublished")
+                              : t("community.manage.statusHidden")}
+                        </Badge>
+                      </div>
+                      <p dir="auto" className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        {board.summary}
+                      </p>
+                      {board.categories.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1">
+                          {board.categories.map((category) => (
+                            <Badge key={category} variant="outline" className="text-[11px]">
+                              {category}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <p dir="auto" className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                      {board.summary}
-                    </p>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <IconButton
+                        label={`${t("community.manage.editBoard")} · ${board.name}`}
+                        onClick={() => setEditBoardId(board.id)}
+                      >
+                        <Pencil />
+                      </IconButton>
+                      {isOwner && (
+                        <IconButton
+                          label={`${t("community.manage.grantMaintainer")} · ${board.name}`}
+                          onClick={() => setGrantBoardId(board.id)}
+                        >
+                          <UserPlus />
+                        </IconButton>
+                      )}
+                    </div>
                   </div>
-                  {isOwner && (
-                    <IconButton
-                      label={`${t("community.manage.grantMaintainer")} · ${board.name}`}
-                      onClick={() => setGrantBoardId(board.id)}
-                    >
-                      <UserPlus />
-                    </IconButton>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={board.published ? "secondary" : "ghost"}
-                    aria-pressed={board.published}
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      void runAction(`pub-${board.id}`, () =>
-                        updateBoardPolicy({ boardId: board.id, published: !board.published }),
-                      )
-                    }
-                  >
-                    {t("community.manage.togglePublished")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={board.submissionsEnabled ? "secondary" : "ghost"}
-                    aria-pressed={board.submissionsEnabled}
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      void runAction(`sub-${board.id}`, () =>
-                        updateBoardPolicy({
-                          boardId: board.id,
-                          submissionsEnabled: !board.submissionsEnabled,
-                        }),
-                      )
-                    }
-                  >
-                    {t("community.manage.toggleSubmissions")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={board.discussionsEnabled ? "secondary" : "ghost"}
-                    aria-pressed={board.discussionsEnabled}
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      void runAction(`disc-${board.id}`, () =>
-                        updateBoardPolicy({
-                          boardId: board.id,
-                          discussionsEnabled: !board.discussionsEnabled,
-                        }),
-                      )
-                    }
-                  >
-                    {t("community.manage.toggleDiscussions")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={board.votingEnabled ? "secondary" : "ghost"}
-                    aria-pressed={board.votingEnabled}
-                    disabled={busyKey !== null}
-                    onClick={() =>
-                      void runAction(`vote-${board.id}`, () =>
-                        updateBoardPolicy({
-                          boardId: board.id,
-                          votingEnabled: !board.votingEnabled,
-                        }),
-                      )
-                    }
-                  >
-                    {t("community.manage.toggleVoting")}
-                  </Button>
-                  {isOwner && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"
                       size="xs"
-                      variant={board.archived ? "destructive" : "ghost"}
-                      aria-pressed={board.archived}
+                      variant={board.published ? "secondary" : "ghost"}
+                      aria-pressed={board.published}
                       disabled={busyKey !== null}
                       onClick={() =>
-                        void runAction(`arch-${board.id}`, () =>
-                          updateBoardPolicy({ boardId: board.id, archived: !board.archived }),
+                        void runAction(`pub-${board.id}`, () =>
+                          updateBoardPolicy({
+                            boardId: board.id,
+                            expectedVersion: board.version,
+                            published: !board.published,
+                          }),
                         )
                       }
                     >
-                      {t("community.manage.toggleArchived")}
+                      {t("community.manage.togglePublished")}
                     </Button>
-                  )}
-                </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={board.submissionsEnabled ? "secondary" : "ghost"}
+                      aria-pressed={board.submissionsEnabled}
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void runAction(`sub-${board.id}`, () =>
+                          updateBoardPolicy({
+                            boardId: board.id,
+                            expectedVersion: board.version,
+                            submissionsEnabled: !board.submissionsEnabled,
+                          }),
+                        )
+                      }
+                    >
+                      {t("community.manage.toggleSubmissions")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={board.discussionsEnabled ? "secondary" : "ghost"}
+                      aria-pressed={board.discussionsEnabled}
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void runAction(`disc-${board.id}`, () =>
+                          updateBoardPolicy({
+                            boardId: board.id,
+                            expectedVersion: board.version,
+                            discussionsEnabled: !board.discussionsEnabled,
+                          }),
+                        )
+                      }
+                    >
+                      {t("community.manage.toggleDiscussions")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={board.votingEnabled ? "secondary" : "ghost"}
+                      aria-pressed={board.votingEnabled}
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void runAction(`vote-${board.id}`, () =>
+                          updateBoardPolicy({
+                            boardId: board.id,
+                            expectedVersion: board.version,
+                            votingEnabled: !board.votingEnabled,
+                          }),
+                        )
+                      }
+                    >
+                      {t("community.manage.toggleVoting")}
+                    </Button>
+                    {isOwner && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={board.archived ? "destructive" : "ghost"}
+                        aria-pressed={board.archived}
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          void runAction(`arch-${board.id}`, () =>
+                            updateBoardPolicy({
+                              boardId: board.id,
+                              expectedVersion: board.version,
+                              archived: !board.archived,
+                            }),
+                          )
+                        }
+                      >
+                        {t("community.manage.toggleArchived")}
+                      </Button>
+                    )}
+                  </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-muted-foreground">
-                    {t("community.manage.maintainersLabel")}:
-                  </span>
-                  {board.maintainers.length === 0 ? (
-                    <span className="text-muted-foreground/80">
-                      {t("community.manage.noMaintainers")}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {t("community.manage.maintainersLabel")}:
                     </span>
-                  ) : (
-                    board.maintainers.map((maintainer) => (
-                      <Badge key={maintainer.handle} variant="outline" className="gap-1.5 pr-1">
-                        <span dir="auto">{maintainer.displayName}</span>
-                        {maintainer.suspended && (
-                          <span className="text-destructive">
-                            ({t("community.manage.suspendedBadge")})
-                          </span>
-                        )}
-                        {isOwner && (
-                          <IconButton
-                            size="icon-xs"
-                            label={t("community.manage.revokeMaintainer", {
-                              name: maintainer.displayName,
-                            })}
-                            disabled={busyKey !== null}
-                            onClick={() =>
-                              void runAction(`rev-${board.id}-${maintainer.handle}`, () =>
-                                revokeBoardMaintainer({
-                                  boardId: board.id,
-                                  participantHandle: maintainer.handle,
-                                }),
-                              )
-                            }
-                          >
-                            <UserMinus />
-                          </IconButton>
-                        )}
-                      </Badge>
-                    ))
-                  )}
-                </div>
-              </li>
-            ))}
+                    {board.maintainers.length === 0 ? (
+                      <span className="text-muted-foreground/80">
+                        {t("community.manage.noMaintainers")}
+                      </span>
+                    ) : (
+                      board.maintainers.map((maintainer) => (
+                        <Badge key={maintainer.handle} variant="outline" className="gap-1.5 pr-1">
+                          <span dir="auto">{maintainer.displayName}</span>
+                          {maintainer.suspended && (
+                            <span className="text-destructive">
+                              ({t("community.manage.suspendedBadge")})
+                            </span>
+                          )}
+                          {isOwner && (
+                            <IconButton
+                              size="icon-xs"
+                              label={t("community.manage.revokeMaintainer", {
+                                name: maintainer.displayName,
+                              })}
+                              disabled={busyKey !== null}
+                              onClick={() =>
+                                void runAction(`rev-${board.id}-${maintainer.handle}`, () =>
+                                  revokeBoardMaintainer({
+                                    boardId: board.id,
+                                    participantHandle: maintainer.handle,
+                                  }),
+                                )
+                              }
+                            >
+                              <UserMinus />
+                            </IconButton>
+                          )}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <Empty className="border-t border-border/60 py-10">
@@ -1497,6 +1999,16 @@ function AuthorizedManagementContent({
         action={filter.action ?? undefined}
         needle={needle}
         fallbackEntries={overview.auditLogs}
+      />
+
+      <EditBoardDialog
+        key={editBoardId ?? "closed"}
+        board={editBoardTarget}
+        isOwner={isOwner}
+        onOpenChange={(open) => {
+          if (!open) setEditBoardId(null);
+        }}
+        onSaved={() => setActionError(null)}
       />
 
       {isOwner && (

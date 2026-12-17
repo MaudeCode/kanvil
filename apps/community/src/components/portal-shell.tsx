@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronsUpDown, Languages, LayoutGrid, Monitor, Moon, Sun } from "lucide-react";
 import {
   localeDetails,
@@ -20,7 +20,7 @@ import {
 import { IconButton } from "@kanvil/ui/icon-button";
 import { modeNames, useTheme } from "@kanvil/ui/theme-provider";
 import type { PortalBoard } from "../../convex/exampleContent.ts";
-import { parseAccentColor, parseBrandMarkUrl } from "../lib/config.ts";
+import { parseAccentColor, parseBrandMarkUrl, resolveReadableAccentTokens } from "../lib/config.ts";
 import { boardPath, portalViews, type PortalView } from "../lib/filters.ts";
 import { setLocalePreference, useLocalePreference } from "../lib/locale.tsx";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -46,9 +46,11 @@ export function BrandAvatar({
   accentColor?: string | null | undefined;
   size?: "sm" | "md" | "lg";
 }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const monogram = Array.from(name.trim())[0]?.toUpperCase() ?? "C";
   const safeBrandMarkUrl = parseBrandMarkUrl(brandMarkUrl);
   const safeAccentColor = parseAccentColor(accentColor);
+  const accentTokens = resolveReadableAccentTokens(safeAccentColor, "light");
   const box =
     size === "sm"
       ? "size-5 rounded-md text-[10px]"
@@ -56,12 +58,14 @@ export function BrandAvatar({
         ? "size-9 rounded-xl text-sm"
         : "size-7 rounded-lg text-[13px]";
 
-  if (safeBrandMarkUrl) {
+  if (safeBrandMarkUrl && failedUrl !== safeBrandMarkUrl) {
     return (
       <img
         src={safeBrandMarkUrl}
         alt=""
         aria-hidden="true"
+        referrerPolicy="no-referrer"
+        onError={() => setFailedUrl(safeBrandMarkUrl)}
         className={`${box} shrink-0 object-contain`}
       />
     );
@@ -72,7 +76,8 @@ export function BrandAvatar({
       style={
         safeAccentColor
           ? {
-              background: `linear-gradient(135deg, ${safeAccentColor}, color-mix(in oklab, ${safeAccentColor} 72%, black))`,
+              background: `linear-gradient(135deg, ${safeAccentColor}, color-mix(in oklab, ${safeAccentColor} 78%, black))`,
+              color: accentTokens?.monogramForeground ?? "#ffffff",
             }
           : undefined
       }
@@ -94,7 +99,8 @@ function HeaderBrand({
   boards?: readonly PortalBoard[] | undefined;
   onNavigate?: ((path: string) => void) | undefined;
 }) {
-  if (activeBoard && boards && boards.length > 0 && onNavigate) {
+  if (activeBoard && onNavigate) {
+    const switcherBoards = boards ?? [];
     return (
       <DropdownMenu>
         <DropdownMenuTrigger
@@ -115,7 +121,7 @@ function HeaderBrand({
           <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-56">
-          {boards.map((board) => {
+          {switcherBoards.map((board) => {
             const current = board.slug === activeBoard.slug;
             return (
               <DropdownMenuItem
@@ -136,7 +142,7 @@ function HeaderBrand({
               </DropdownMenuItem>
             );
           })}
-          <DropdownMenuSeparator />
+          {switcherBoards.length > 0 && <DropdownMenuSeparator />}
           <DropdownMenuItem onClick={() => onNavigate("/")} className="gap-2.5">
             <LayoutGrid className="size-4 text-muted-foreground" aria-hidden="true" />
             <span>{t("community.directory.allProjects")}</span>
@@ -248,25 +254,34 @@ export function PortalShell({
   authControls?: ReactNode;
   children: ReactNode;
 }) {
+  const { resolved } = useTheme();
+
   useEffect(() => {
     document.title = pageTitle ? `${pageTitle} · ${branding.name}` : branding.name;
   }, [branding.name, pageTitle]);
 
   useEffect(() => {
-    const safeAccent = parseAccentColor(branding.accentColor);
+    const tokens = resolveReadableAccentTokens(branding.accentColor, resolved);
     const root = document.documentElement;
-    if (!safeAccent) return undefined;
+    if (!tokens) return undefined;
     const prevPrimary = root.style.getPropertyValue("--primary");
+    const prevPrimaryForeground = root.style.getPropertyValue("--primary-foreground");
     const prevRing = root.style.getPropertyValue("--ring");
-    root.style.setProperty("--primary", safeAccent);
-    root.style.setProperty("--ring", safeAccent);
+    root.style.setProperty("--primary", tokens.primary);
+    root.style.setProperty("--primary-foreground", tokens.primaryForeground);
+    root.style.setProperty("--ring", tokens.ring);
     return () => {
       if (prevPrimary) root.style.setProperty("--primary", prevPrimary);
       else root.style.removeProperty("--primary");
+      if (prevPrimaryForeground) {
+        root.style.setProperty("--primary-foreground", prevPrimaryForeground);
+      } else {
+        root.style.removeProperty("--primary-foreground");
+      }
       if (prevRing) root.style.setProperty("--ring", prevRing);
       else root.style.removeProperty("--ring");
     };
-  }, [branding.accentColor]);
+  }, [branding.accentColor, resolved]);
 
   const showBoardTabs = Boolean(activeBoard && onNavigate);
 
