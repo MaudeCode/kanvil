@@ -768,6 +768,7 @@ export async function startCommunityFixture(
           boards: visibleBoards,
           owners,
           participants,
+          hasMoreParticipants: false,
           installationSettings: isOwner
             ? {
                 ...installationSettings,
@@ -779,6 +780,45 @@ export async function startCommunityFixture(
           ...(filteredAudit.length > 50 && filteredAudit[49]
             ? { nextAuditBeforeCreatedAt: filteredAudit[49].createdAt }
             : {}),
+        },
+      };
+    }
+
+    if (udfPath === "access:listParticipants") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Sign in to manage boards and access.",
+          errorData: { code: "unauthenticated", message: "Sign in to manage boards and access." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "This account is suspended.",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      if (!isUserOwner(resolved.user)) {
+        return {
+          ok: false as const,
+          errorMessage: "Forbidden",
+          errorData: { code: "forbidden", message: "Forbidden" },
+        };
+      }
+      return {
+        ok: true as const,
+        value: {
+          participants: [...usersById.values()].map((member) => ({
+            handle: member.handle,
+            displayName: member.displayName,
+            suspended: member.suspended,
+            ...(member.suspendedReason ? { suspendedReason: member.suspendedReason } : {}),
+            isOwner: ownerIds.has(member.id),
+            maintainerBoardIds: maintainerBoardIdsFor(member),
+          })),
+          hasMore: false,
         },
       };
     }

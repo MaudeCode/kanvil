@@ -120,8 +120,8 @@ function toAuditLogEntry(entry: Doc<"auditLogs">) {
   };
 }
 
-function isAuditBeforeCursor(
-  row: Doc<"auditLogs">,
+function isRowBeforeCursor(
+  row: { readonly _id: string; readonly createdAt: number },
   beforeCreatedAt: number | undefined,
   beforeId: string | undefined,
 ): boolean {
@@ -129,6 +129,42 @@ function isAuditBeforeCursor(
   if (row.createdAt < beforeCreatedAt) return true;
   if (row.createdAt > beforeCreatedAt) return false;
   return beforeId !== undefined && convexId(row) < beforeId;
+}
+
+async function queryParticipantsPage(
+  ctx: QueryCtx,
+  options: {
+    readonly limit: number;
+    readonly beforeCreatedAt?: number | undefined;
+    readonly beforeId?: string | undefined;
+  },
+) {
+  const { limit, beforeCreatedAt, beforeId } = options;
+  const fetchSize = limit + (beforeId !== undefined ? 32 : 1);
+  const rows = await ctx.db
+    .query("participants")
+    .withIndex("by_created_at", (q) => {
+      if (beforeCreatedAt === undefined) return q;
+      return beforeId !== undefined
+        ? q.lte("createdAt", beforeCreatedAt)
+        : q.lt("createdAt", beforeCreatedAt);
+    })
+    .order("desc")
+    .take(fetchSize);
+
+  const ordered = mergeDescendingByCreatedAt([rows], rows.length).filter((row) =>
+    isRowBeforeCursor(row, beforeCreatedAt, beforeId),
+  );
+  const hasMore = ordered.length > limit;
+  const page = ordered.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    page,
+    hasMore,
+    ...(hasMore && last
+      ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: convexId(last) }
+      : {}),
+  };
 }
 
 async function queryAuditLogsForBoard(
@@ -229,7 +265,7 @@ async function queryScopedAuditLogs(
   }
 
   const ordered = mergeDescendingByCreatedAt([rows], rows.length).filter((row) =>
-    isAuditBeforeCursor(row, beforeCreatedAt, beforeId),
+    isRowBeforeCursor(row, beforeCreatedAt, beforeId),
   );
   const hasMore = ordered.length > limit;
   const page = ordered.slice(0, limit);
@@ -488,12 +524,16 @@ export const managementOverview = query({
     auditAction: v.optional(v.string()),
     auditLimit: v.optional(v.number()),
     auditBeforeCreatedAt: v.optional(v.number()),
+    participantLimit: v.optional(v.number()),
   },
   returns: v.object({
     viewerRole: v.union(v.literal("owner"), v.literal("maintainer")),
     boards: v.array(managedBoardValidator),
     owners: v.array(managedMaintainerValidator),
     participants: v.array(managedParticipantValidator),
+    hasMoreParticipants: v.boolean(),
+    nextParticipantsBeforeCreatedAt: v.optional(v.number()),
+    nextParticipantsBeforeId: v.optional(v.string()),
     installationSettings: v.union(
       v.null(),
       v.object({
@@ -518,22 +558,19 @@ export const managementOverview = query({
             max: COMMUNITY_QUERY_LIMITS.maxAuditLimit,
           })
         : COMMUNITY_QUERY_LIMITS.defaultAuditLimit;
+    const participantLimit =
+      args.participantLimit !== undefined
+        ? validateRateLimitNumber(args.participantLimit, {
+            field: "participantLimit",
+            min: 1,
+            max: COMMUNITY_QUERY_LIMITS.maxParticipantsLimit,
+          })
+        : COMMUNITY_QUERY_LIMITS.defaultParticipantsLimit;
 
-    const [allBoards, allParticipants, allOwners, allGrants, limits] = await Promise.all([
+    const [allBoards, limits] = await Promise.all([
       ctx.db.query("boards").take(COMMUNITY_QUERY_LIMITS.maxBoards),
-      ctx.db.query("participants").collect(),
-      ctx.db
-        .query("installationRoles")
-        .withIndex("by_role", (q) => q.eq("role", "owner"))
-        .collect(),
-      ctx.db.query("boardGrants").collect(),
       getEffectiveWriteLimits(ctx),
     ]);
-
-    const participantByAuthUserId = new Map<string, Doc<"participants">>();
-    for (const participant of allParticipants) {
-      participantByAuthUserId.set(participant.authUserId, participant);
-    }
 
     const visibleBoards = actor.isOwner
       ? allBoards
@@ -556,9 +593,75 @@ export const managementOverview = query({
       }
     }
 
+    // Owners read a bounded page of participants and grants; maintainers never scan the full participants table.
+    let allOwners: Doc<"installationRoles">[] = [];
+    let visibleGrants: Doc<"boardGrants">[] = [];
+    let participantsPage: {
+      page: Doc<"participants">[];
+      hasMore: boolean;
+      nextBeforeCreatedAt?: number;
+      nextBeforeId?: string;
+    } = { page: [], hasMore: false };
+
+    if (actor.isOwner) {
+      const [ownersRows, grantsRows, pageResult] = await Promise.all([
+        ctx.db
+          .query("installationRoles")
+          .withIndex("by_role", (q) => q.eq("role", "owner"))
+          .collect(),
+        ctx.db.query("boardGrants").collect(),
+        queryParticipantsPage(ctx, { limit: participantLimit }),
+      ]);
+      allOwners = ownersRows;
+      visibleGrants = grantsRows;
+      participantsPage = pageResult;
+    } else {
+      const perBoardGrants = await Promise.all(
+        visibleBoards.map((board) =>
+          ctx.db
+            .query("boardGrants")
+            .withIndex("by_board", (q) => q.eq("boardId", convexId(board)))
+            .collect(),
+        ),
+      );
+      visibleGrants = perBoardGrants.flat();
+    }
+
+    const participantByAuthUserId = new Map<string, Doc<"participants">>();
+    for (const participant of participantsPage.page) {
+      participantByAuthUserId.set(participant.authUserId, participant);
+    }
+
+    const missingAuthUserIds = new Set<string>();
+    for (const owner of allOwners) {
+      if (!participantByAuthUserId.has(owner.authUserId)) {
+        missingAuthUserIds.add(owner.authUserId);
+      }
+    }
+    for (const grant of visibleGrants) {
+      if (!participantByAuthUserId.has(grant.authUserId)) {
+        missingAuthUserIds.add(grant.authUserId);
+      }
+    }
+    if (missingAuthUserIds.size > 0) {
+      const resolvedMissing = await Promise.all(
+        [...missingAuthUserIds].map((authUserId) =>
+          ctx.db
+            .query("participants")
+            .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
+            .unique(),
+        ),
+      );
+      for (const participant of resolvedMissing) {
+        if (participant) {
+          participantByAuthUserId.set(participant.authUserId, participant);
+        }
+      }
+    }
+
     const grantsByBoardId = new Map<string, Doc<"boardGrants">[]>();
     const boardIdsByUserId = new Map<string, string[]>();
-    for (const grant of allGrants) {
+    for (const grant of visibleGrants) {
       const boardList = grantsByBoardId.get(grant.boardId) ?? [];
       boardList.push(grant);
       grantsByBoardId.set(grant.boardId, boardList);
@@ -614,7 +717,7 @@ export const managementOverview = query({
       : [];
 
     const participants = actor.isOwner
-      ? allParticipants.map((participant) => ({
+      ? participantsPage.page.map((participant) => ({
           handle: participant.handle,
           displayName: participant.displayName,
           suspended: participant.suspendedAt !== undefined,
@@ -640,12 +743,84 @@ export const managementOverview = query({
       boards,
       owners,
       participants,
+      hasMoreParticipants: participantsPage.hasMore,
+      ...(participantsPage.nextBeforeCreatedAt !== undefined
+        ? { nextParticipantsBeforeCreatedAt: participantsPage.nextBeforeCreatedAt }
+        : {}),
+      ...(participantsPage.nextBeforeId !== undefined
+        ? { nextParticipantsBeforeId: participantsPage.nextBeforeId }
+        : {}),
       installationSettings: actor.isOwner ? limits : null,
       auditLogs: auditPage.entries,
       hasMoreAuditLogs: auditPage.hasMore,
       ...(auditPage.nextBeforeCreatedAt !== undefined
         ? { nextAuditBeforeCreatedAt: auditPage.nextBeforeCreatedAt }
         : {}),
+    };
+  },
+});
+
+export const listParticipants = query({
+  args: {
+    limit: v.optional(v.number()),
+    beforeCreatedAt: v.optional(v.number()),
+    beforeId: v.optional(v.string()),
+  },
+  returns: v.object({
+    participants: v.array(managedParticipantValidator),
+    hasMore: v.boolean(),
+    nextBeforeCreatedAt: v.optional(v.number()),
+    nextBeforeId: v.optional(v.string()),
+  }),
+  handler: async (ctx, args) => {
+    await requireOwner(ctx);
+    const limit =
+      args.limit !== undefined
+        ? validateRateLimitNumber(args.limit, {
+            field: "limit",
+            min: 1,
+            max: COMMUNITY_QUERY_LIMITS.maxParticipantsLimit,
+          })
+        : COMMUNITY_QUERY_LIMITS.defaultParticipantsLimit;
+
+    const [pageResult, allOwners] = await Promise.all([
+      queryParticipantsPage(ctx, {
+        limit,
+        beforeCreatedAt: args.beforeCreatedAt,
+        beforeId: args.beforeId,
+      }),
+      ctx.db
+        .query("installationRoles")
+        .withIndex("by_role", (q) => q.eq("role", "owner"))
+        .collect(),
+    ]);
+
+    const ownerUserIds = new Set(allOwners.map((entry) => entry.authUserId));
+    const perParticipantGrants = await Promise.all(
+      pageResult.page.map((participant) =>
+        ctx.db
+          .query("boardGrants")
+          .withIndex("by_auth_user_id", (q) => q.eq("authUserId", participant.authUserId))
+          .collect(),
+      ),
+    );
+
+    const participants = pageResult.page.map((participant, index) => ({
+      handle: participant.handle,
+      displayName: participant.displayName,
+      suspended: participant.suspendedAt !== undefined,
+      ...(participant.suspendedReason ? { suspendedReason: participant.suspendedReason } : {}),
+      isOwner: ownerUserIds.has(participant.authUserId),
+      maintainerBoardIds: (perParticipantGrants[index] ?? []).map((grant) => grant.boardId),
+    }));
+
+    return {
+      participants,
+      hasMore: pageResult.hasMore,
+      ...(pageResult.nextBeforeCreatedAt !== undefined
+        ? { nextBeforeCreatedAt: pageResult.nextBeforeCreatedAt }
+        : {}),
+      ...(pageResult.nextBeforeId !== undefined ? { nextBeforeId: pageResult.nextBeforeId } : {}),
     };
   },
 });
@@ -760,6 +935,7 @@ export const createBoard = mutation({
       submissionsEnabled: args.submissionsEnabled ?? true,
       discussionsEnabled: args.discussionsEnabled ?? true,
       votingEnabled: args.votingEnabled ?? true,
+      publishedItemCount: 0,
       version: 1,
       createdAt: now,
       updatedAt: now,

@@ -80,6 +80,8 @@ export const COMMUNITY_QUERY_LIMITS = {
   maxBoardItemsLimit: 200,
   defaultAuditLimit: 50,
   maxAuditLimit: 100,
+  defaultParticipantsLimit: 50,
+  maxParticipantsLimit: 100,
 } as const;
 
 export const COMMUNITY_RATE_LIMIT_DEFAULTS = {

@@ -862,6 +862,11 @@ describe("community authorization and participation limits", () => {
           comments: [],
         });
       }
+      if (boardDocId) {
+        await ctx.db.patch(boardDocId, {
+          publishedItemCount: COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerAccountPerBoard,
+        });
+      }
       // Insert 90 newer unpublished items (> limit + 32) to verify guest pagination does not stall.
       for (let i = 0; i < 90; i += 1) {
         await ctx.db.insert("feedbackItems", {
@@ -923,12 +928,21 @@ describe("community authorization and participation limits", () => {
     });
     expect(otherMemberPost.title).toBe("Member A still allowed");
 
-    // Deleting one of Member B's items restores their ability to submit.
+    // portal.status reports exact publishedItemCount (51) even when discovery items per board are capped at 50.
+    const statusWithCounts = await t.query(api.portal.status, {});
+    const quotaBoardSummary = statusWithCounts.boards.find((b) => b.slug === "quota-board");
+    expect(quotaBoardSummary?.publishedItemCount).toBe(51);
+
+    // Deleting one of Member B's items decrements publishedItemCount and restores their ability to submit.
     vi.advanceTimersByTime(25_000);
     await owner.client.mutation(api.portal.deleteFeedbackItem, {
       boardId: quotaBoard.boardId,
       itemSlug: "memberb-item-0",
     });
+    const statusAfterDelete = await t.query(api.portal.status, {});
+    expect(statusAfterDelete.boards.find((b) => b.slug === "quota-board")?.publishedItemCount).toBe(
+      50,
+    );
     const memberBAfterDelete = await memberB.client.mutation(api.portal.submitFeedback, {
       boardId: quotaBoard.boardId,
       title: "Member B after cleanup",
@@ -936,6 +950,41 @@ describe("community authorization and participation limits", () => {
       category: "General",
     });
     expect(memberBAfterDelete.title).toBe("Member B after cleanup");
+
+    // Owner managementOverview paginates participants and listParticipants walks remaining pages.
+    const overviewPage1 = await owner.client.query(api.access.managementOverview, {
+      participantLimit: 2,
+    });
+    expect(overviewPage1.participants).toHaveLength(2);
+    expect(overviewPage1.hasMoreParticipants).toBe(true);
+    expect(overviewPage1.nextParticipantsBeforeCreatedAt).toBeDefined();
+    const participantsPage2 = await owner.client.query(api.access.listParticipants, {
+      limit: 10,
+      ...(overviewPage1.nextParticipantsBeforeCreatedAt !== undefined
+        ? { beforeCreatedAt: overviewPage1.nextParticipantsBeforeCreatedAt }
+        : {}),
+      ...(overviewPage1.nextParticipantsBeforeId
+        ? { beforeId: overviewPage1.nextParticipantsBeforeId }
+        : {}),
+    });
+    expect(participantsPage2.participants).toHaveLength(1);
+    expect(participantsPage2.hasMore).toBe(false);
+
+    // Maintainers never receive installation participant lists and cannot call listParticipants.
+    const memberAViewer = await memberA.client.query(api.auth.viewer, {});
+    const memberAHandle = memberAViewer.authenticated ? memberAViewer.participant.handle : "";
+    vi.advanceTimersByTime(25_000);
+    await owner.client.mutation(api.access.grantBoardMaintainer, {
+      boardId: quotaBoard.boardId,
+      participantHandle: memberAHandle,
+    });
+    const maintainerOverview = await memberA.client.query(api.access.managementOverview, {});
+    expect(maintainerOverview.participants).toEqual([]);
+    expect(maintainerOverview.hasMoreParticipants).toBe(false);
+    const maintainerListErr = await captureCommunityError(() =>
+      memberA.client.query(api.access.listParticipants, {}),
+    );
+    expect(maintainerListErr.code).toBe("forbidden");
 
     // Installation board capacity limit rejects creating board #101.
     await t.run(async (ctx) => {

@@ -92,7 +92,7 @@ export function BoardDirectoryView({
         <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
           {visibleBoards.map((board) => {
             const href = boardPath(board.slug);
-            const postCount = counts.get(board.slug) ?? 0;
+            const postCount = board.publishedItemCount ?? counts.get(board.slug) ?? 0;
             return (
               <li key={board.slug}>
                 <a

@@ -37,6 +37,9 @@ function toPortalBoard(board: Doc<"boards">) {
     summary: board.summary,
     ...(board.brandMarkUrl !== undefined ? { brandMarkUrl: board.brandMarkUrl } : {}),
     ...(board.accentColor !== undefined ? { accentColor: board.accentColor } : {}),
+    ...(board.publishedItemCount !== undefined
+      ? { publishedItemCount: board.publishedItemCount }
+      : {}),
   };
 }
 
@@ -340,6 +343,15 @@ export const submitFeedback = mutation({
       comments: [],
     });
 
+    const nextPublishedCount =
+      board.publishedItemCount !== undefined
+        ? board.publishedItemCount + 1
+        : existing.filter((item) => item.published !== false).length + 1;
+    await ctx.db.patch(convexId(board), {
+      publishedItemCount: nextPublishedCount,
+      updatedAt: now,
+    });
+
     return {
       projectSlug: board.slug,
       slug,
@@ -385,6 +397,24 @@ export const deleteFeedbackItem = mutation({
     }
 
     await ctx.db.delete(convexId(item));
+
+    if (item.published !== false) {
+      let nextPublishedCount: number;
+      if (board.publishedItemCount !== undefined) {
+        nextPublishedCount = Math.max(0, board.publishedItemCount - 1);
+      } else {
+        const remainingPublished = await ctx.db
+          .query("feedbackItems")
+          .withIndex("by_project", (q) => q.eq("projectSlug", board.slug))
+          .filter((q) => q.neq(q.field("published"), false))
+          .take(COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerBoard);
+        nextPublishedCount = remainingPublished.length;
+      }
+      await ctx.db.patch(convexId(board), {
+        publishedItemCount: nextPublishedCount,
+        updatedAt: now,
+      });
+    }
 
     await recordAuditLog(ctx, {
       action: "feedback.delete",

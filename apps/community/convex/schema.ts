@@ -16,6 +16,7 @@ export default defineSchema({
     votingEnabled: v.optional(v.boolean()),
     writeLimitMax: v.optional(v.number()),
     writeLimitWindowMs: v.optional(v.number()),
+    publishedItemCount: v.optional(v.number()),
     version: v.optional(v.number()),
     createdAt: v.optional(v.number()),
     updatedAt: v.optional(v.number()),
@@ -55,7 +56,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_auth_user_id", ["authUserId"])
-    .index("by_handle", ["handle"]),
+    .index("by_handle", ["handle"])
+    .index("by_created_at", ["createdAt"]),
   // Singleton installation configuration: one-use owner bootstrap state and configurable write limits.
   installationConfig: defineTable({
     key: v.literal("singleton"),

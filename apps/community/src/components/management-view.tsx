@@ -1,5 +1,5 @@
 import { Component, useState, type ErrorInfo, type FormEvent, type ReactNode } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -257,6 +257,9 @@ function AuditTrailSection({
     });
   };
 
+  const hasFirstPageMore =
+    extraCursors.length === 0 &&
+    Boolean(firstPage?.hasMore && firstPage.nextBeforeCreatedAt !== undefined);
   const hasAnyRows = visibleFirst.length > 0 || extraCursors.length > 0;
 
   return (
@@ -291,27 +294,6 @@ function AuditTrailSection({
               </div>
             </li>
           ))}
-          {extraCursors.length === 0 &&
-            firstPage?.hasMore &&
-            firstPage.nextBeforeCreatedAt !== undefined && (
-              <li className="py-3">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    if (firstPage.nextBeforeCreatedAt !== undefined) {
-                      appendCursor({
-                        beforeCreatedAt: firstPage.nextBeforeCreatedAt,
-                        ...(firstPage.nextBeforeId ? { beforeId: firstPage.nextBeforeId } : {}),
-                      });
-                    }
-                  }}
-                >
-                  {t("community.manage.loadOlderAudit")}
-                </Button>
-              </li>
-            )}
           {extraCursors.map((cursor, index) => (
             <AuditTrailPage
               key={`${filterKey}:${cursor.beforeCreatedAt}:${cursor.beforeId ?? ""}`}
@@ -332,6 +314,25 @@ function AuditTrailSection({
             <EmptyTitle>{t("community.manage.noAuditEntries")}</EmptyTitle>
           </EmptyHeader>
         </Empty>
+      )}
+      {hasFirstPageMore && firstPage?.nextBeforeCreatedAt !== undefined && (
+        <div className="py-1">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              if (firstPage.nextBeforeCreatedAt !== undefined) {
+                appendCursor({
+                  beforeCreatedAt: firstPage.nextBeforeCreatedAt,
+                  ...(firstPage.nextBeforeId ? { beforeId: firstPage.nextBeforeId } : {}),
+                });
+              }
+            }}
+          >
+            {t("community.manage.loadOlderAudit")}
+          </Button>
+        </div>
       )}
     </section>
   );
@@ -802,6 +803,7 @@ function AuthorizedManagementContent({
   onChangeFilter: (next: ManageFilterState) => void;
   onNavigate: (path: string) => void;
 }) {
+  const convex = useConvex();
   const overview = useQuery(api.access.managementOverview, {});
   const updateBoardPolicy = useMutation(api.access.updateBoardPolicy);
   const revokeBoardMaintainer = useMutation(api.access.revokeBoardMaintainer);
@@ -814,6 +816,20 @@ function AuthorizedManagementContent({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
   const [grantBoardId, setGrantBoardId] = useState<string | null>(null);
+  const [participantPages, setParticipantPages] = useState<{
+    extra: {
+      handle: string;
+      displayName: string;
+      suspended: boolean;
+      suspendedReason?: string;
+      isOwner: boolean;
+      maintainerBoardIds: string[];
+    }[];
+    hasMore: boolean;
+    nextBeforeCreatedAt?: number;
+    nextBeforeId?: string;
+  } | null>(null);
+  const [loadingMoreParticipants, setLoadingMoreParticipants] = useState(false);
 
   const [limitDraft, setLimitDraft] = useState<{
     accountMax?: string;
@@ -864,7 +880,61 @@ function AuthorizedManagementContent({
     return haystack.includes(needle);
   });
 
-  const filteredParticipants = overview.participants.filter((participant) => {
+  const seenHandles = new Set(overview.participants.map((participant) => participant.handle));
+  const allParticipants = [
+    ...overview.participants,
+    ...(participantPages?.extra ?? []).filter(
+      (participant) => !seenHandles.has(participant.handle),
+    ),
+  ];
+  const hasMoreParticipants = participantPages
+    ? participantPages.hasMore
+    : overview.hasMoreParticipants;
+  const nextParticipantsBeforeCreatedAt = participantPages
+    ? participantPages.nextBeforeCreatedAt
+    : overview.nextParticipantsBeforeCreatedAt;
+  const nextParticipantsBeforeId = participantPages
+    ? participantPages.nextBeforeId
+    : overview.nextParticipantsBeforeId;
+
+  async function handleLoadMoreParticipants() {
+    if (
+      !hasMoreParticipants ||
+      loadingMoreParticipants ||
+      nextParticipantsBeforeCreatedAt === undefined
+    ) {
+      return;
+    }
+    setLoadingMoreParticipants(true);
+    try {
+      const nextPage = await convex.query(api.access.listParticipants, {
+        beforeCreatedAt: nextParticipantsBeforeCreatedAt,
+        ...(nextParticipantsBeforeId ? { beforeId: nextParticipantsBeforeId } : {}),
+        limit: 50,
+      });
+      setParticipantPages((current) => {
+        const existing = current?.extra ?? [];
+        const existingSet = new Set(existing.map((entry) => entry.handle));
+        return {
+          extra: [
+            ...existing,
+            ...nextPage.participants.filter((entry) => !existingSet.has(entry.handle)),
+          ],
+          hasMore: nextPage.hasMore,
+          ...(nextPage.nextBeforeCreatedAt !== undefined
+            ? { nextBeforeCreatedAt: nextPage.nextBeforeCreatedAt }
+            : {}),
+          ...(nextPage.nextBeforeId ? { nextBeforeId: nextPage.nextBeforeId } : {}),
+        };
+      });
+    } catch (error) {
+      setActionError(formatCommunityError(error));
+    } finally {
+      setLoadingMoreParticipants(false);
+    }
+  }
+
+  const filteredParticipants = allParticipants.filter((participant) => {
     if (!needle) return true;
     return `${participant.displayName} ${participant.handle}`.toLowerCase().includes(needle);
   });
@@ -1279,6 +1349,21 @@ function AuthorizedManagementContent({
                 </li>
               ))}
             </ul>
+            {hasMoreParticipants && (
+              <div className="py-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={loadingMoreParticipants}
+                  onClick={() => void handleLoadMoreParticipants()}
+                >
+                  {loadingMoreParticipants
+                    ? t("community.state.loading")
+                    : t("community.feedback.loadMore")}
+                </Button>
+              </div>
+            )}
           </section>
 
           <Separator />
@@ -1423,7 +1508,7 @@ function AuthorizedManagementContent({
           />
           <GrantMaintainerDialog
             board={grantBoardTarget}
-            participants={overview.participants}
+            participants={allParticipants}
             onOpenChange={(open) => {
               if (!open) setGrantBoardId(null);
             }}
