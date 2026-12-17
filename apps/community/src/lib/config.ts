@@ -47,7 +47,14 @@ export function parseBrandMarkUrl(value: unknown): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
-  return parseConvexUrl(trimmed);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  return parsed.href;
 }
 
 export function parseAccentColor(value: unknown): string | null {

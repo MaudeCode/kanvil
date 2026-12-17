@@ -90,6 +90,31 @@ describe("community portal query", () => {
     });
   });
 
+  it("returns an empty item list for configured boards without stored feedback", async () => {
+    const t = convexTest(schema, modules);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("boards", {
+        slug: "xenon",
+        name: "Xenon",
+        summary: "Empty configured board.",
+      });
+    });
+
+    const result = await t.query(api.portal.status, {});
+    expect(result).toEqual({
+      state: "ready",
+      configured: true,
+      boards: [
+        {
+          slug: "xenon",
+          name: "Xenon",
+          summary: "Empty configured board.",
+        },
+      ],
+      items: [],
+    });
+  });
+
   it("rejects unexpected query arguments", async () => {
     const t = convexTest(schema, modules);
     // @ts-expect-error runtime validator rejects undeclared fields

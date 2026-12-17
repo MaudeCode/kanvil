@@ -28,8 +28,8 @@ describe("community public runtime config", () => {
     expect(parsePortalName("  Xenon Browser  ")).toBe("Xenon Browser");
     expect(parsePortalName("   ")).toBeNull();
     expect(parseBrandMarkUrl("/brand/xenon.svg")).toBe("/brand/xenon.svg");
-    expect(parseBrandMarkUrl("https://cdn.example.test/mark.svg")).toBe(
-      "https://cdn.example.test/mark.svg",
+    expect(parseBrandMarkUrl("https://cdn.example.test/mark.svg?token=abc&v=2#logo")).toBe(
+      "https://cdn.example.test/mark.svg?token=abc&v=2#logo",
     );
     expect(parseBrandMarkUrl("//evil.example/x.svg")).toBeNull();
     expect(parseBrandMarkUrl("javascript:alert(1)")).toBeNull();
