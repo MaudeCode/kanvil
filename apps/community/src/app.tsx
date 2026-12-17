@@ -34,6 +34,7 @@ import { modeNames, ThemeProvider, useTheme } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
+import { createManagedClient } from "./lib/convex-client.ts";
 import { setLocalePreference, useLocalePreference } from "./lib/locale.tsx";
 
 const themeModes: readonly ThemeMode[] = ["system", "light", "dark"];
@@ -226,17 +227,16 @@ function ConnectedPortalSession({
   convexUrl: string;
   onRetry: () => void;
 }) {
-  const client = useMemo(() => new ConvexReactClient(convexUrl, { logger: false }), [convexUrl]);
+  const managed = useMemo(
+    () => createManagedClient(() => new ConvexReactClient(convexUrl, { logger: false })),
+    [convexUrl],
+  );
 
-  useEffect(() => {
-    return () => {
-      void client.close();
-    };
-  }, [client]);
+  useEffect(() => managed.attach(), [managed]);
 
   return (
     <PortalErrorBoundary onRetry={onRetry}>
-      <ConvexProvider client={client}>
+      <ConvexProvider client={managed.client}>
         <PortalStatusView onRetry={onRetry} />
       </ConvexProvider>
     </PortalErrorBoundary>
