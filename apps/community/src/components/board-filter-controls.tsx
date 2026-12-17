@@ -5,11 +5,16 @@ import { Button } from "@kanvil/ui/button";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
-import { feedbackStatuses, normalizeCategoryKey, type BoardFilterState } from "../lib/filters.ts";
-import { statusStyles } from "./status-badge.tsx";
+import {
+  feedbackKinds,
+  feedbackStatuses,
+  normalizeCategoryKey,
+  type BoardFilterState,
+} from "../lib/filters.ts";
+import { kindStyles, statusStyles } from "./status-badge.tsx";
 
 export function hasActiveBoardFilters(filter: BoardFilterState): boolean {
-  return Boolean(filter.q || filter.status || filter.category);
+  return Boolean(filter.q || filter.status || filter.itemKind || filter.category);
 }
 
 export function BoardFilterPopover({
@@ -49,6 +54,36 @@ export function BoardFilterPopover({
           value={filter.q}
           onChange={(event) => onChange({ ...filter, q: event.target.value })}
         />
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+            {t("community.feedback.kindLabel")}
+          </span>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              size="xs"
+              variant={filter.itemKind === null ? "secondary" : "ghost"}
+              onClick={() => onChange({ ...filter, itemKind: null })}
+            >
+              {t("community.feedback.allKinds")}
+            </Button>
+            {feedbackKinds.map((kind) => {
+              const { icon: Icon, tone } = kindStyles[kind];
+              return (
+                <Button
+                  key={kind}
+                  size="xs"
+                  variant={filter.itemKind === kind ? "secondary" : "ghost"}
+                  onClick={() =>
+                    onChange({ ...filter, itemKind: filter.itemKind === kind ? null : kind })
+                  }
+                >
+                  <Icon className={`size-3 ${tone}`} aria-hidden="true" />
+                  {t(`community.feedback.kind.${kind}`)}
+                </Button>
+              );
+            })}
+          </div>
+        </div>
         <div className="flex flex-col gap-1.5">
           <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
             {t("community.feedback.statusLabel")}
@@ -130,6 +165,21 @@ export function BoardActiveFilterChips({
   if (!hasActiveBoardFilters(filter)) return null;
   return (
     <div className="mb-4 flex flex-wrap items-center gap-1.5">
+      {filter.itemKind && (
+        <Badge variant="secondary" className="gap-1 pr-1">
+          <span>{t(`community.feedback.kind.${filter.itemKind}`)}</span>
+          <button
+            type="button"
+            aria-label={t("community.feedback.removeFilter", {
+              label: t("community.feedback.kindLabel"),
+            })}
+            onClick={() => onChange({ ...filter, itemKind: null })}
+            className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+          >
+            <X className="size-3" aria-hidden="true" />
+          </button>
+        </Badge>
+      )}
       {filter.status && (
         <Badge variant="secondary" className="gap-1 pr-1">
           <span>{t(`community.feedback.status.${filter.status}`)}</span>
@@ -178,7 +228,7 @@ export function BoardActiveFilterChips({
       <IconButton
         size="icon-xs"
         label={t("community.feedback.clearFilters")}
-        onClick={() => onChange({ ...filter, q: "", status: null, category: null })}
+        onClick={() => onChange({ ...filter, q: "", status: null, itemKind: null, category: null })}
       >
         <X />
       </IconButton>

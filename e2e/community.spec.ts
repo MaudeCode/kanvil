@@ -884,3 +884,217 @@ test("configures branded product boards with separate maintainers, slug collisio
     await fixture.close();
   }
 });
+
+test("supports guest search and pagination, sign-in return to composer, live same-board suggestions, single submission with markup guard, disabled posting, and foldable composer viewports", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const privateRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/v1/") || pathname.startsWith("/api/auth/")) {
+      privateRequests.push(pathname);
+    }
+  });
+
+  // Seed enough items to verify cursor pagination plus unavailable hidden/removed items and a same-title item on another board.
+  const baseTs = Date.UTC(2026, 11, 1, 12, 0, 0);
+  for (let i = 1; i <= 24; i += 1) {
+    fixture.seedFeedbackItem({
+      boardSlug: "xenon",
+      slug: `paged-sync-item-${i}`,
+      title: `Paged request ${i}`,
+      summary: `Synthetic paginated request ${i}.`,
+      kind: i % 2 === 0 ? "bug" : "suggestion",
+      status: "under_review",
+      category: "Sync",
+      createdAt: baseTs - i * 60_000,
+    });
+  }
+  fixture.seedFeedbackItem({
+    boardSlug: "xenon",
+    slug: "hidden-vertical-tabs",
+    title: "Hidden vertical tab groups draft",
+    summary: "Unavailable hidden draft.",
+    kind: "bug",
+    status: "under_review",
+    category: "Sync",
+    visibility: "hidden",
+    createdAt: baseTs + 10_000,
+  });
+  fixture.seedFeedbackItem({
+    boardSlug: "xenon",
+    slug: "removed-vertical-tabs",
+    title: "Removed vertical tab groups post",
+    summary: "Unavailable removed post.",
+    kind: "bug",
+    status: "under_review",
+    category: "Sync",
+    visibility: "removed",
+    createdAt: baseTs + 20_000,
+  });
+  fixture.seedFeedbackItem({
+    boardSlug: "talaria",
+    slug: "talaria-vertical-tabs",
+    title: "Sync vertical tab groups across devices",
+    summary: "Cross-board identical title must not appear in Xenon suggestions.",
+    kind: "feature",
+    status: "under_review",
+    category: "Layout",
+    createdAt: baseTs + 30_000,
+  });
+
+  try {
+    // 1. Guest browses paginated newest-first results, confirms unavailable items stay out, and loads page 2.
+    await page.goto(`${fixture.url}xenon`);
+    await expect(
+      page.getByRole("heading", { name: "Feedback", level: 1, exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Hidden vertical tab groups draft")).toHaveCount(0);
+    await expect(page.getByText("Removed vertical tab groups post")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Load more", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await expect(page.getByText("Paged request 24", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Load more", exact: true })).toHaveCount(0);
+
+    // 2. Guest filters by text, kind, category, and status via the unified Filters popup, then reloads the URL.
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByPlaceholder("Search feedback…").fill("scroll");
+    await page.getByRole("button", { name: "Bug report", exact: true }).click();
+    await page.getByRole("button", { name: "Shipped", exact: true }).click();
+    await page.getByRole("button", { name: "Performance", exact: true }).click();
+    await page.keyboard.press("Escape");
+
+    await expect(page).toHaveURL(/\/xenon\?q=scroll&status=shipped&kind=bug&category=Performance$/);
+    await expect(page.getByText("Reduce scroll latency on high-refresh displays")).toBeVisible();
+    await expect(page.getByText("Sync vertical tab groups across devices")).toHaveCount(0);
+
+    // Reloading the filtered URL preserves all filters, chips, and matching results.
+    await page.reload();
+    await expect(page).toHaveURL(/\/xenon\?q=scroll&status=shipped&kind=bug&category=Performance$/);
+    await expect(page.getByText("Reduce scroll latency on high-refresh displays")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Remove Kind filter", exact: true }),
+    ).toBeVisible();
+
+    // Removing the search filter updates the URL cleanly.
+    await page.getByRole("button", { name: "Remove Search filter", exact: true }).click();
+    await expect(page).toHaveURL(/\/xenon\?status=shipped&kind=bug&category=Performance$/);
+
+    // 3. Guest clicks Submit request on the filtered board -> signs in via email code -> returns to filtered URL with composer open.
+    await page.getByRole("button", { name: "Submit request", exact: true }).click();
+    const signInDialog = page.getByRole("dialog");
+    await expect(signInDialog.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+    await signInDialog.getByLabel("Email").fill("reporter@example.test");
+    await signInDialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await signInDialog.getByLabel("6-digit code").fill(otp);
+    await signInDialog.getByRole("button", { name: "Verify code" }).click();
+
+    await expect(page).toHaveURL(/\/xenon\?status=shipped&kind=bug&category=Performance$/);
+    const submitDialog = page.getByRole("dialog");
+    await expect(
+      submitDialog.getByRole("heading", { name: "Submit request", exact: true }),
+    ).toBeVisible();
+
+    // 4. Typing a title shows same-board visible matches with links to originals (and excludes hidden/removed/cross-board items).
+    await submitDialog.getByLabel("Title").fill("vertical tab groups");
+    const similarRegion = submitDialog.getByRole("region", { name: "Similar requests" });
+    await expect(similarRegion).toBeVisible();
+    const matchLink = similarRegion.getByRole("link", {
+      name: /Sync vertical tab groups across devices/,
+    });
+    await expect(matchLink).toBeVisible();
+    await expect(matchLink).toHaveAttribute("href", "/xenon/p/vertical-tab-groups-sync");
+    await expect(similarRegion).not.toContainText("Hidden vertical tab groups draft");
+    await expect(similarRegion).not.toContainText("Removed vertical tab groups post");
+    await expect(similarRegion.getByRole("link")).toHaveCount(1);
+
+    // Verify composer fits desktop, 390px phone, and foldable viewports cleanly in light & dark mode.
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+      { width: 382, height: 580 },
+      { width: 594, height: 368 },
+      { width: 738, height: 884 },
+      { width: 385, height: 571 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(() => noHorizontalScroll(page)).toBe(true);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Dismiss suggestions to proceed with submitting a new request, then verify unsupported markup is rejected server-side.
+    await similarRegion
+      .getByRole("button", { name: "Dismiss similar requests", exact: true })
+      .click();
+    await expect(similarRegion).toHaveCount(0);
+
+    await submitDialog.getByLabel("Title").fill("Crash on split view <script>alert(1)</script>");
+    await submitDialog.getByLabel("Description").fill("Steps to reproduce.");
+    await submitDialog.getByRole("button", { name: "Submit request", exact: true }).click();
+    await expect(submitDialog.getByRole("alert")).toContainText(
+      "HTML and unsupported markup are not allowed. Use plain text.",
+    );
+
+    // Fix title/description to plain text, pick kind + valid board category, and submit once.
+    const itemCountBefore = fixture.getBoardItems("xenon").length;
+    await submitDialog.getByLabel("Title").fill("Split view flickers when fps < 60");
+    await submitDialog.getByRole("button", { name: "Bug report", exact: true }).click();
+    await submitDialog.getByLabel("Category").selectOption("Performance");
+    await submitDialog
+      .getByLabel("Description")
+      .fill("Line one: resize pane.\nLine two: observe flicker when fps < 60.");
+    await submitDialog.getByRole("button", { name: "Submit request", exact: true }).click();
+
+    // Lands on the permanent detail URL with Under consideration status, Bug report kind, and plain text rendering.
+    await expect(submitDialog).toHaveCount(0);
+    await expect(page).toHaveURL(/\/xenon\/p\/split-view-flickers-when-fps-60-[a-f0-9]+$/);
+    await expect(
+      page.getByRole("heading", {
+        name: "Split view flickers when fps < 60",
+        level: 1,
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(page.getByText("Under consideration", { exact: true })).toBeVisible();
+    await expect(page.getByText("Bug report", { exact: true })).toBeVisible();
+    await expect(page.getByText("Performance", { exact: true }).first()).toBeVisible();
+    expect(fixture.getBoardItems("xenon").length).toBe(itemCountBefore + 1);
+
+    // 5. Navigating back and disabling submissions hides the composer trigger and displays Submissions closed.
+    await page.getByRole("link", { name: "Feedback", exact: true }).first().click();
+    await expect(page).toHaveURL(/\/xenon$/);
+    await expect(page.getByText("Split view flickers when fps < 60")).toBeVisible();
+    fixture.setBoardSubmissionsEnabled("xenon", false);
+    await expect(page.getByText("Submissions closed", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Submit request", exact: true })).toHaveCount(0);
+
+    // Verify light and dark mode on the updated board list across desktop, 390px, and foldable matrix.
+    for (const mode of ["light", "dark"] as const) {
+      await page.getByRole("button", { name: "Appearance", exact: true }).click();
+      await page
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(page)).toBe(true);
+      }
+    }
+
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});

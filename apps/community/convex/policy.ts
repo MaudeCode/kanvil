@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import type { FeedbackVisibility } from "./exampleContent";
 
 export type CommunityErrorCode =
   | "unauthenticated"
@@ -7,6 +8,7 @@ export type CommunityErrorCode =
   | "forbidden"
   | "not_found"
   | "invalid_input"
+  | "unsupported_markup"
   | "invalid_display_name"
   | "conflict"
   | "version_conflict"
@@ -69,18 +71,28 @@ export const COMMUNITY_INPUT_LIMITS = {
   feedbackSummaryMax: 4000,
   feedbackCategoryMin: 1,
   feedbackCategoryMax: 40,
+  searchQueryMax: 140,
+  requestIdMin: 8,
+  requestIdMax: 128,
+  submissionReceiptTtlMs: 86_400_000,
   commentBodyMin: 1,
   commentBodyMax: 2000,
   maxFeedbackItemsPerBoard: 500,
   maxFeedbackItemsPerAccountPerBoard: 50,
 } as const;
 
+export const DEFAULT_BOARD_CATEGORY = "General";
+
 export const COMMUNITY_QUERY_LIMITS = {
   maxBoards: 100,
   maxPortalStatusItemsPerBoard: 50,
   maxPortalStatusItemsTotal: 200,
-  defaultBoardItemsLimit: 50,
+  defaultBoardItemsLimit: 25,
   maxBoardItemsLimit: 200,
+  defaultSimilarLimit: 5,
+  maxSimilarLimit: 10,
+  maxSimilarScan: 40,
+  maxSearchScan: 200,
   defaultAuditLimit: 50,
   maxAuditLimit: 100,
   defaultParticipantsLimit: 50,
@@ -166,6 +178,7 @@ export interface VisibilityBoardLike {
 
 export interface VisibilityItemLike {
   readonly published?: boolean | undefined;
+  readonly visibility?: FeedbackVisibility | undefined;
 }
 
 export interface PolicyActorLike {
@@ -183,11 +196,17 @@ export function isBoardDiscoverable(board: VisibilityBoardLike): boolean {
   return isBoardPublished(board);
 }
 
+export function getFeedbackItemVisibility(item: VisibilityItemLike): FeedbackVisibility {
+  if (item.visibility === "removed") return "removed";
+  if (item.published === false || item.visibility === "hidden") return "hidden";
+  return "public";
+}
+
 export function isFeedbackItemPublished(
   board: VisibilityBoardLike,
   item: VisibilityItemLike,
 ): boolean {
-  return isBoardPublished(board) && item.published !== false;
+  return isBoardPublished(board) && getFeedbackItemVisibility(item) === "public";
 }
 
 export function canAdministerInstallation(actor: PolicyActorLike): boolean {
@@ -214,6 +233,7 @@ export function canReadFeedbackItem(
   board: VisibilityBoardLike & { readonly _id?: string | undefined },
   item: VisibilityItemLike,
 ): boolean {
+  if (getFeedbackItemVisibility(item) === "removed") return false;
   if (isFeedbackItemPublished(board, item)) return true;
   const { _id: boardId } = board;
   if (!boardId) return false;
@@ -427,6 +447,164 @@ export function assertBoardVersion(
     );
   }
   return currentVersion;
+}
+
+export function assertFeedbackItemVersion(
+  item: { readonly version?: number | undefined },
+  expectedVersion: number,
+): number {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw communityError("invalid_input", "expectedVersion must be a positive integer.", {
+      field: "expectedVersion",
+    });
+  }
+  const currentVersion = item.version ?? 1;
+  if (currentVersion !== expectedVersion) {
+    throw communityError(
+      "version_conflict",
+      "This request was updated by someone else. Reload and try again.",
+      { field: "expectedVersion" },
+    );
+  }
+  return currentVersion;
+}
+
+const htmlTagOrCommentPattern = /<!--|-->|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/;
+const markdownImagePattern = /!\[[^\]]*\]\([^)]*\)/;
+const unsafeUriSchemePattern = /(?:javascript|vbscript|data)\s*:/i;
+
+export function assertNoUnsupportedMarkup(value: string, field: string): void {
+  if (
+    htmlTagOrCommentPattern.test(value) ||
+    markdownImagePattern.test(value) ||
+    unsafeUriSchemePattern.test(value)
+  ) {
+    throw communityError(
+      "unsupported_markup",
+      "HTML and unsupported markup are not allowed. Use plain text.",
+      { field },
+    );
+  }
+}
+
+export function effectiveBoardCategories(
+  categories: readonly string[] | undefined,
+): readonly string[] {
+  if (!categories || categories.length === 0) {
+    return [DEFAULT_BOARD_CATEGORY];
+  }
+  return categories;
+}
+
+export function validateFeedbackCategoryForBoard(
+  rawCategory: string,
+  boardCategories: readonly string[] | undefined,
+): string {
+  const normalized = validateBoundedText(rawCategory, {
+    field: "category",
+    min: COMMUNITY_INPUT_LIMITS.feedbackCategoryMin,
+    max: COMMUNITY_INPUT_LIMITS.feedbackCategoryMax,
+    collapseSpaces: true,
+  });
+  assertNoUnsupportedMarkup(normalized, "category");
+  const allowed = effectiveBoardCategories(boardCategories);
+  const key = normalized.toLowerCase();
+  const canonical = allowed.find((candidate) => candidate.trim().toLowerCase() === key);
+  if (!canonical) {
+    throw communityError("invalid_input", "Choose a valid category for this board.", {
+      field: "category",
+    });
+  }
+  return canonical;
+}
+
+const requestIdPattern = /^[A-Za-z0-9._:-]+$/;
+
+export function validateRequestId(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length < COMMUNITY_INPUT_LIMITS.requestIdMin ||
+    trimmed.length > COMMUNITY_INPUT_LIMITS.requestIdMax ||
+    !requestIdPattern.test(trimmed)
+  ) {
+    throw communityError("invalid_input", "Request ID must be an 8-128 character identifier.", {
+      field: "requestId",
+    });
+  }
+  return trimmed;
+}
+
+const searchTokenPattern = /[\p{L}\p{N}]+/gu;
+
+export function tokenizeSearchText(value: string): string[] {
+  const matches = value.toLowerCase().match(searchTokenPattern);
+  return matches ? [...matches] : [];
+}
+
+export function normalizeSearchQuery(raw: string): string {
+  if (hasControlChars(raw, false)) {
+    throw communityError("invalid_input", "Search query contains invalid characters.", {
+      field: "q",
+    });
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > COMMUNITY_INPUT_LIMITS.searchQueryMax) {
+    throw communityError(
+      "invalid_input",
+      `Search query must be at most ${COMMUNITY_INPUT_LIMITS.searchQueryMax} characters.`,
+      { field: "q" },
+    );
+  }
+  return tokenizeSearchText(trimmed).join(" ");
+}
+
+export function buildFeedbackSearchText(title: string, summary: string, category: string): string {
+  return tokenizeSearchText(`${title} ${summary} ${category}`).join(" ");
+}
+
+export function matchesSearchTokens(
+  item: {
+    readonly title: string;
+    readonly summary: string;
+    readonly category: string;
+    readonly searchText?: string | undefined;
+  },
+  queryTokens: readonly string[],
+): boolean {
+  if (queryTokens.length === 0) return true;
+  const normalized =
+    item.searchText ?? buildFeedbackSearchText(item.title, item.summary, item.category);
+  const words = normalized.split(" ").filter(Boolean);
+  return queryTokens.every(
+    (token) => words.some((word) => word.startsWith(token)) || normalized.includes(token),
+  );
+}
+
+export function scoreSimilarFeedback(
+  item: {
+    readonly title: string;
+    readonly summary: string;
+    readonly category: string;
+  },
+  queryTokens: readonly string[],
+): number {
+  if (queryTokens.length === 0) return 0;
+  const titleTokens = new Set(tokenizeSearchText(item.title));
+  const titleText = [...titleTokens].join(" ");
+  const bodyTokens = new Set(tokenizeSearchText(`${item.summary} ${item.category}`));
+  let score = 0;
+  for (const token of queryTokens) {
+    if (titleTokens.has(token)) {
+      score += 6;
+    } else if ([...titleTokens].some((word) => word.startsWith(token))) {
+      score += 4;
+    } else if (titleText.includes(token)) {
+      score += 2;
+    } else if (bodyTokens.has(token) || [...bodyTokens].some((word) => word.startsWith(token))) {
+      score += 1;
+    }
+  }
+  return score;
 }
 
 export function slugifyFeedbackTitle(title: string, suffix: string): string {

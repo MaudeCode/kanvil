@@ -4,7 +4,7 @@ import type { FeedbackItem } from "../../convex/exampleContent.ts";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { itemPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
-import { AuthorMark, StatusPill } from "./status-badge.tsx";
+import { AuthorMark, KindBadge, StatusPill } from "./status-badge.tsx";
 
 export function ChangelogView({
   boardSlug,
@@ -32,7 +32,7 @@ export function ChangelogView({
             const href = itemPath(boardSlug, item.slug);
             return (
               <li
-                key={item.slug}
+                key={item.id}
                 className="grid grid-cols-1 gap-3 py-7 md:grid-cols-[160px_minmax(0,1fr)] md:gap-8"
               >
                 <div className="flex flex-wrap items-center gap-2 md:flex-col md:items-start">
@@ -66,6 +66,10 @@ export function ChangelogView({
                   </p>
                   <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
                     <StatusPill status={item.status} />
+                    <KindBadge kind={item.kind} />
+                    <span aria-hidden="true" className="text-border">
+                      /
+                    </span>
                     <span className="font-medium text-foreground/75">{item.category}</span>
                     <span aria-hidden="true" className="text-border">
                       /

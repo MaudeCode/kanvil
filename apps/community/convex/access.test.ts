@@ -368,6 +368,7 @@ describe("community authorization and participation limits", () => {
       slug: "alpha",
       name: "Alpha Board",
       summary: "Public alpha feedback board",
+      categories: ["General", "Navigation"],
       published: true,
     });
     const beta = await owner.client.mutation(api.access.createBoard, {
@@ -392,6 +393,7 @@ describe("community authorization and participation limits", () => {
             boardId: alpha.boardId,
             title: "Guest post",
             summary: "Guests cannot post",
+            kind: "feature",
             category: "General",
           }),
         )
@@ -503,6 +505,7 @@ describe("community authorization and participation limits", () => {
             boardId: alpha.boardId,
             title: "Blocked while disabled",
             summary: "Should fail",
+            kind: "feature",
             category: "General",
           }),
         )
@@ -518,6 +521,7 @@ describe("community authorization and participation limits", () => {
       boardId: alpha.boardId,
       title: "Add keyboard shortcuts",
       summary: "Allow navigating feedback items with j and k.",
+      kind: "feature",
       category: "Navigation",
     });
     expect(createdPost.projectSlug).toBe("alpha");
@@ -531,6 +535,7 @@ describe("community authorization and participation limits", () => {
             boardId: beta.boardId,
             title: "Probe unpublished board",
             summary: "Should fail",
+            kind: "feature",
             category: "General",
           }),
         )
@@ -574,6 +579,7 @@ describe("community authorization and participation limits", () => {
             boardId: alpha.boardId,
             title: "Post while suspended",
             summary: "Must fail",
+            kind: "feature",
             category: "General",
           }),
         )
@@ -687,12 +693,14 @@ describe("community authorization and participation limits", () => {
       boardId: board.boardId,
       title: "First post A",
       summary: "Body 1",
+      kind: "feature",
       category: "General",
     });
     await memberA.client.mutation(api.portal.submitFeedback, {
       boardId: board.boardId,
       title: "Second post A",
       summary: "Body 2",
+      kind: "feature",
       category: "General",
     });
     const accountLimitError = await captureCommunityError(() =>
@@ -700,6 +708,7 @@ describe("community authorization and participation limits", () => {
         boardId: board.boardId,
         title: "Third post A",
         summary: "Blocked by account limit",
+        kind: "feature",
         category: "General",
       }),
     );
@@ -713,6 +722,7 @@ describe("community authorization and participation limits", () => {
       boardId: board.boardId,
       title: "First post B",
       summary: "Body 3",
+      kind: "feature",
       category: "General",
     });
     const boardLimitError = await captureCommunityError(() =>
@@ -720,6 +730,7 @@ describe("community authorization and participation limits", () => {
         boardId: board.boardId,
         title: "Second post B",
         summary: "Blocked by board limit",
+        kind: "feature",
         category: "General",
       }),
     );
@@ -735,6 +746,7 @@ describe("community authorization and participation limits", () => {
         boardId: board.boardId,
         title: "After 11s",
         summary: "Still blocked by board limit",
+        kind: "feature",
         category: "General",
       }),
     );
@@ -749,6 +761,7 @@ describe("community authorization and participation limits", () => {
       boardId: board.boardId,
       title: "After 21s",
       summary: "Allowed again",
+      kind: "feature",
       category: "General",
     });
     expect(allowedAgain.title).toBe("After 21s");
@@ -796,6 +809,7 @@ describe("community authorization and participation limits", () => {
         boardId: board.boardId,
         title: "Over capacity post",
         summary: "Should be blocked by per-board capacity cap",
+        kind: "feature",
         category: "General",
       }),
     );
@@ -925,6 +939,7 @@ describe("community authorization and participation limits", () => {
         boardId: quotaBoard.boardId,
         title: "Over account quota",
         summary: "Blocked by per-account board quota",
+        kind: "feature",
         category: "General",
       }),
     );
@@ -935,6 +950,7 @@ describe("community authorization and participation limits", () => {
       boardId: quotaBoard.boardId,
       title: "Member A still allowed",
       summary: "Other accounts are unaffected by Member B's quota",
+      kind: "feature",
       category: "General",
     });
     expect(otherMemberPost.title).toBe("Member A still allowed");
@@ -958,6 +974,7 @@ describe("community authorization and participation limits", () => {
       boardId: quotaBoard.boardId,
       title: "Member B after cleanup",
       summary: "Allowed after manager removed one item",
+      kind: "feature",
       category: "General",
     });
     expect(memberBAfterDelete.title).toBe("Member B after cleanup");
@@ -1187,12 +1204,14 @@ describe("community authorization and participation limits", () => {
       boardId: boardA.boardId,
       title: "Alpha cross-board post",
       summary: "Submitted on Alpha by shared account.",
+      kind: "feature",
       category: "Navigation",
     });
     const postB = await member.client.mutation(api.portal.submitFeedback, {
       boardId: boardB.boardId,
       title: "Beta cross-board post",
       summary: "Submitted on Beta by the same account.",
+      kind: "suggestion",
       category: "General",
     });
     expect(postA.projectSlug).toBe("alpha-brand");
@@ -1238,5 +1257,330 @@ describe("community authorization and participation limits", () => {
       archived: true,
       version: 3,
     });
+  });
+
+  it("submits bugs and ideas with retry deduplication, category/markup checks, same-board suggestions, unavailable-content isolation, and indexed paginated search", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T15:00:00.000Z"));
+    const { t, registerVerifiedMember } = createHarness();
+
+    const owner = await registerVerifiedMember("req-owner@example.test", "Request Owner");
+    const member = await registerVerifiedMember("req-member@example.test", "Jordan Lee");
+
+    const { token } = await t.mutation(internal.access.issueBootstrapToken, {});
+    await owner.client.mutation(api.access.claimOwnerBootstrap, { token });
+
+    const boardA = await owner.client.mutation(api.access.createBoard, {
+      slug: "board-a",
+      name: "Board Alpha",
+      summary: "Primary board for request submission and search.",
+      categories: ["Sync", "Navigation", "Performance"],
+      published: true,
+    });
+    const boardB = await owner.client.mutation(api.access.createBoard, {
+      slug: "board-b",
+      name: "Board Beta",
+      summary: "Second board with distinct categories.",
+      categories: ["Billing", "Offline"],
+      published: true,
+    });
+    const closedBoard = await owner.client.mutation(api.access.createBoard, {
+      slug: "board-closed",
+      name: "Closed Board",
+      summary: "Board with disabled submissions.",
+      categories: ["General"],
+      published: true,
+      submissionsEnabled: false,
+    });
+
+    vi.advanceTimersByTime(65_000);
+
+    // 1. Reject inaccessible categories (other board's category or arbitrary string) and unsupported markup.
+    const crossBoardCategoryErr = await captureCommunityError(() =>
+      member.client.mutation(api.portal.submitFeedback, {
+        boardId: boardA.boardId,
+        title: "Cross-board category probe",
+        summary: "Billing belongs to Board Beta, not Board Alpha.",
+        kind: "bug",
+        category: "Billing",
+      }),
+    );
+    expect(crossBoardCategoryErr.code).toBe("invalid_input");
+    expect(crossBoardCategoryErr.field).toBe("category");
+
+    for (const payload of [
+      { title: "<script>alert(1)</script> Broken tabs", summary: "Plain body", field: "title" },
+      { title: "Safe title", summary: "Click <img src=x onerror=alert(1)>", field: "summary" },
+      { title: "Safe title", summary: "![x](https://evil.example/pixel.png)", field: "summary" },
+      { title: "Safe title", summary: "Open javascript:alert(1) link", field: "summary" },
+    ]) {
+      const markupErr = await captureCommunityError(() =>
+        member.client.mutation(api.portal.submitFeedback, {
+          boardId: boardA.boardId,
+          title: payload.title,
+          summary: payload.summary,
+          kind: "bug",
+          category: "Sync",
+        }),
+      );
+      expect(markupErr.code).toBe("unsupported_markup");
+      expect(markupErr.field).toBe(payload.field);
+    }
+
+    // Disabled posting rejects with participation_disabled.
+    const disabledErr = await captureCommunityError(() =>
+      member.client.mutation(api.portal.submitFeedback, {
+        boardId: closedBoard.boardId,
+        title: "Cannot post here",
+        summary: "Submissions are disabled.",
+        kind: "suggestion",
+        category: "General",
+      }),
+    );
+    expect(disabledErr.code).toBe("participation_disabled");
+
+    // 2. Concurrent retries with the same requestId deduplicate into exactly one canonical record,
+    //    canonicalize category casing, preserve plain-text angle comparisons, and never leak private fields.
+    const retryRequestId = "req-concurrent-dedup-001";
+    const [firstAttempt, secondAttempt] = await Promise.all([
+      member.client.mutation(api.portal.submitFeedback, {
+        boardId: boardA.boardId,
+        title: "Sync tabs when latency < 16ms",
+        summary: "Keep pinned tabs synced even when latency < 16ms across profiles.",
+        kind: "bug",
+        category: "sync",
+        requestId: retryRequestId,
+      }),
+      member.client.mutation(api.portal.submitFeedback, {
+        boardId: boardA.boardId,
+        title: "Sync tabs when latency < 16ms",
+        summary: "Keep pinned tabs synced even when latency < 16ms across profiles.",
+        kind: "bug",
+        category: "sync",
+        requestId: retryRequestId,
+      }),
+    ]);
+    expect(firstAttempt.id).toBe(secondAttempt.id);
+    expect(firstAttempt.slug).toBe(secondAttempt.slug);
+    expect(firstAttempt).toMatchObject({
+      boardId: boardA.boardId,
+      projectSlug: "board-a",
+      kind: "bug",
+      status: "under_review",
+      category: "Sync",
+      visibility: "public",
+      version: 1,
+      authorName: "Jordan Lee",
+    });
+    expect(Reflect.get(firstAttempt, "authorHandle")).toBeUndefined();
+    expect(Reflect.get(firstAttempt, "authorAuthUserId")).toBeUndefined();
+    expect(Reflect.get(firstAttempt, "searchText")).toBeUndefined();
+
+    // Reusing the same requestId with a different payload rejects with conflict.
+    const conflictRetryErr = await captureCommunityError(() =>
+      member.client.mutation(api.portal.submitFeedback, {
+        boardId: boardA.boardId,
+        title: "Different title on same request ID",
+        summary: "Must not reuse requestId across distinct payloads.",
+        kind: "feature",
+        category: "Sync",
+        requestId: retryRequestId,
+      }),
+    );
+    expect(conflictRetryErr.code).toBe("conflict");
+    expect(conflictRetryErr.field).toBe("requestId");
+
+    // 3. Same-title post on Board B succeeds as an independent record and never leaks into Board A suggestions.
+    const sameTitleBoardB = await member.client.mutation(api.portal.submitFeedback, {
+      boardId: boardB.boardId,
+      title: "Sync tabs when latency < 16ms",
+      summary: "Independent Board Beta request with the same title.",
+      kind: "feature",
+      category: "Billing",
+      requestId: "req-board-b-same-title-001",
+    });
+    expect(sameTitleBoardB.id).not.toBe(firstAttempt.id);
+    expect(sameTitleBoardB.projectSlug).toBe("board-b");
+
+    // Insert additional items on Board A — including two at the EXACT same millisecond for tie-breaker testing,
+    // plus one hidden item and one removed item that must stay out of search, suggestions, detail, and discovery.
+    vi.advanceTimersByTime(5_000);
+    const sameTimeItem1 = await member.client.mutation(api.portal.submitFeedback, {
+      boardId: boardA.boardId,
+      title: "Sync workspace folders on startup",
+      summary: "Restore folder tree order on launch.",
+      kind: "feature",
+      category: "Sync",
+    });
+    const sameTimeItem2 = await member.client.mutation(api.portal.submitFeedback, {
+      boardId: boardA.boardId,
+      title: "Sync sidebar badges automatically",
+      summary: "Keep unread badges synced without manual reload.",
+      kind: "suggestion",
+      category: "Navigation",
+    });
+    expect(sameTimeItem1.createdAt).toBe(sameTimeItem2.createdAt);
+
+    vi.advanceTimersByTime(5_000);
+    const plannedPerfItem = await member.client.mutation(api.portal.submitFeedback, {
+      boardId: boardA.boardId,
+      title: "Reduce memory during tab sync",
+      summary: "Lower heap usage on large synced sessions.",
+      kind: "bug",
+      category: "Performance",
+    });
+    await t.run(async (ctx) => {
+      const perfId = ctx.db.normalizeId("feedbackItems", plannedPerfItem.id);
+      if (perfId) {
+        await ctx.db.patch(perfId, { status: "planned", version: 2 });
+      }
+      const boardADocId = ctx.db.normalizeId("boards", boardA.boardId);
+      if (boardADocId) {
+        await ctx.db.insert("feedbackItems", {
+          boardId: boardADocId,
+          projectSlug: "board-a",
+          slug: "hidden-sync-item",
+          title: "Hidden sync tabs draft",
+          summary: "Must stay out of guest search, suggestions, detail, and discovery.",
+          kind: "bug",
+          status: "under_review",
+          category: "Sync",
+          categoryKey: "sync",
+          visibility: "hidden",
+          version: 1,
+          votes: 1,
+          commentCount: 0,
+          authorName: "Hidden Author",
+          published: false,
+          createdAt: Date.now() + 1000,
+          updatedAt: Date.now() + 1000,
+          searchText: "hidden sync tabs draft",
+          comments: [],
+        });
+        await ctx.db.insert("feedbackItems", {
+          boardId: boardADocId,
+          projectSlug: "board-a",
+          slug: "removed-sync-item",
+          title: "Removed sync tabs post",
+          summary: "Must stay out of all reads including manager detail.",
+          kind: "bug",
+          status: "under_review",
+          category: "Sync",
+          categoryKey: "sync",
+          visibility: "removed",
+          version: 1,
+          votes: 1,
+          commentCount: 0,
+          authorName: "Removed Author",
+          published: false,
+          createdAt: Date.now() + 2000,
+          updatedAt: Date.now() + 2000,
+          searchText: "removed sync tabs post",
+          comments: [],
+        });
+      }
+    });
+
+    // 4. Same-board visible suggestions only: matches Board A public items, excludes Board B, hidden, and removed items.
+    const suggestions = await t.query(api.portal.suggestSimilar, {
+      boardSlug: "board-a",
+      query: "sync tabs",
+    });
+    expect(suggestions.length).toBeGreaterThanOrEqual(2);
+    expect(suggestions.every((entry) => entry.projectSlug === "board-a")).toBe(true);
+    expect(suggestions.map((entry) => entry.slug)).not.toContain("hidden-sync-item");
+    expect(suggestions.map((entry) => entry.slug)).not.toContain("removed-sync-item");
+    expect(suggestions.map((entry) => entry.id)).not.toContain(sameTitleBoardB.id);
+    expect(suggestions[0]?.id).toBe(firstAttempt.id);
+
+    // Unavailable items never leak through guest detail, discovery, or manager removed-item detail.
+    expect(
+      await t.query(api.portal.getItem, { boardSlug: "board-a", itemSlug: "hidden-sync-item" }),
+    ).toBeNull();
+    expect(
+      await t.query(api.portal.getItem, { boardSlug: "board-a", itemSlug: "removed-sync-item" }),
+    ).toBeNull();
+    expect(
+      await owner.client.query(api.portal.getItem, {
+        boardSlug: "board-a",
+        itemSlug: "removed-sync-item",
+      }),
+    ).toBeNull();
+    const guestStatus = await t.query(api.portal.status, {});
+    const statusSlugs = guestStatus.items.map((item) => item.slug);
+    expect(statusSlugs).not.toContain("hidden-sync-item");
+    expect(statusSlugs).not.toContain("removed-sync-item");
+    expect(guestStatus.boards.find((b) => b.slug === "board-a")?.publishedItemCount).toBe(4);
+
+    // 5. Guest indexed paginated search & filtering by text, category, kind, and status (newest-first + stable tie-breaker).
+    const allPage1 = await t.query(api.portal.getBoard, { slug: "board-a", limit: 2 });
+    const allPage2 = await t.query(api.portal.getBoard, {
+      slug: "board-a",
+      limit: 2,
+      ...(allPage1?.nextBeforeCreatedAt !== undefined
+        ? { beforeCreatedAt: allPage1.nextBeforeCreatedAt }
+        : {}),
+      ...(allPage1?.nextBeforeId !== undefined ? { beforeId: allPage1.nextBeforeId } : {}),
+    });
+    expect(allPage1?.items).toHaveLength(2);
+    expect(allPage1?.hasMore).toBe(true);
+    expect(allPage2?.items).toHaveLength(2);
+    expect(allPage2?.hasMore).toBe(false);
+    const combinedIds = [
+      ...(allPage1?.items.map((i) => i.id) ?? []),
+      ...(allPage2?.items.map((i) => i.id) ?? []),
+    ];
+    expect(new Set(combinedIds).size).toBe(4);
+    expect(combinedIds[0]).toBe(plannedPerfItem.id);
+    expect(combinedIds[3]).toBe(firstAttempt.id);
+
+    // Filter by text + kind + status + category, plus empty-match query.
+    const searchedSyncPage1 = await t.query(api.portal.getBoard, {
+      slug: "board-a",
+      q: "sync",
+      limit: 2,
+    });
+    expect(searchedSyncPage1?.items).toHaveLength(2);
+    expect(searchedSyncPage1?.hasMore).toBe(true);
+    expect(searchedSyncPage1?.items.map((i) => i.slug)).not.toContain("hidden-sync-item");
+    expect(searchedSyncPage1?.items.map((i) => i.slug)).not.toContain("removed-sync-item");
+
+    const searchedSyncPage2 = await t.query(api.portal.getBoard, {
+      slug: "board-a",
+      q: "sync",
+      limit: 2,
+      ...(searchedSyncPage1?.nextBeforeCreatedAt !== undefined
+        ? { beforeCreatedAt: searchedSyncPage1.nextBeforeCreatedAt }
+        : {}),
+      ...(searchedSyncPage1?.nextBeforeId !== undefined
+        ? { beforeId: searchedSyncPage1.nextBeforeId }
+        : {}),
+    });
+    expect(searchedSyncPage2?.items).toHaveLength(2);
+    expect(searchedSyncPage2?.hasMore).toBe(false);
+
+    const filteredBugPlanned = await t.query(api.portal.getBoard, {
+      slug: "board-a",
+      kind: "bug",
+      status: "planned",
+      category: "Performance",
+    });
+    expect(filteredBugPlanned?.items.map((i) => i.id)).toEqual([plannedPerfItem.id]);
+
+    const emptySearch = await t.query(api.portal.getBoard, {
+      slug: "board-a",
+      q: "nonexistent-keyword-xyz",
+    });
+    expect(emptySearch?.items).toEqual([]);
+    expect(emptySearch?.hasMore).toBe(false);
+
+    // Permanent detail URL resolves public item by slug.
+    const detail = await t.query(api.portal.getItem, {
+      boardSlug: "board-a",
+      itemSlug: firstAttempt.slug,
+    });
+    expect(detail?.id).toBe(firstAttempt.id);
+    expect(detail?.version).toBe(1);
+    expect(detail?.status).toBe("under_review");
   });
 });

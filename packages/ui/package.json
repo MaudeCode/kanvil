@@ -20,6 +20,7 @@
     "./separator": "./src/separator.tsx",
     "./skeleton": "./src/skeleton.tsx",
     "./spinner": "./src/spinner.tsx",
+    "./textarea": "./src/textarea.tsx",
     "./theme-provider": "./src/theme-provider.tsx",
     "./tooltip": "./src/tooltip.tsx"
   },

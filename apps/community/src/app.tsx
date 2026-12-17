@@ -1,4 +1,12 @@
-import { Component, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import { ConvexBetterAuthProvider } from "@convex-dev/better-auth/react";
 import { ConvexReactClient, useConvexConnectionState, useMutation, useQuery } from "convex/react";
 import { AlertCircle, ArrowLeft, Inbox, RefreshCw, X } from "lucide-react";
@@ -28,17 +36,22 @@ import { FeedbackListView } from "./components/feedback-list.tsx";
 import { ManagementView } from "./components/management-view.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
 import { RoadmapView } from "./components/roadmap-view.tsx";
+import { SubmitRequestDialog } from "./components/submit-request-dialog.tsx";
 import {
+  clearPendingSubmitBoard,
   clearPrivateCommunityAuthCache,
   clearStoredCallbackAuthError,
   createCommunityAuthClient,
   mapCommunityAuthError,
   readAndConsumeCallbackAuthError,
+  readPendingSubmitBoard,
+  savePendingSubmitBoard,
   type CommunityAuthClient,
 } from "./lib/auth-client.ts";
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
 import {
+  itemPath,
   managePath,
   parsePortalLocation,
   serializePortalLocation,
@@ -196,6 +209,7 @@ function AuthErrorBanner({ errorCode, onDismiss }: { errorCode: string; onDismis
 }
 
 interface BoardPaginationState {
+  filterKey: string;
   extraItems: readonly FeedbackItem[];
   hasMore: boolean;
   nextBeforeCreatedAt?: number;
@@ -207,11 +221,11 @@ function mergeUniqueFeedbackItems(
   extra: readonly FeedbackItem[],
 ): readonly FeedbackItem[] {
   if (extra.length === 0) return primary;
-  const seen = new Set(primary.map((item) => item.slug));
+  const seen = new Set(primary.map((item) => item.id));
   const merged = [...primary];
   for (const item of extra) {
-    if (!seen.has(item.slug)) {
-      seen.add(item.slug);
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
       merged.push(item);
     }
   }
@@ -333,6 +347,11 @@ function BoardRouteView({
   fallbackItems,
   hubBranding,
   convexClient,
+  viewer,
+  canSignIn,
+  pendingSubmitBoard,
+  onClearPendingSubmit,
+  onRequireSignInForSubmit,
   votedKeys,
   onToggleVote,
   onNavigate,
@@ -348,6 +367,11 @@ function BoardRouteView({
   fallbackItems: readonly FeedbackItem[];
   hubBranding: PortalBranding;
   convexClient: ConvexReactClient;
+  viewer: PortalViewer | undefined;
+  canSignIn: boolean;
+  pendingSubmitBoard: string | null;
+  onClearPendingSubmit: () => void;
+  onRequireSignInForSubmit: (boardSlug: string) => void;
   votedKeys: ReadonlySet<string>;
   onToggleVote: (itemKey: string) => void;
   onNavigate: (href: string) => void;
@@ -356,16 +380,66 @@ function BoardRouteView({
   inlineAuthBanner: ReactNode;
   authDialogs: ReactNode;
 }) {
-  const boardPage = useQuery(
-    api.portal.getBoard,
-    configured
-      ? { slug: route.boardSlug, limit: COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit }
-      : "skip",
-  );
+  const pageLimit =
+    route.view === "feedback"
+      ? COMMUNITY_QUERY_LIMITS.defaultBoardItemsLimit
+      : COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit;
+  const queryArgs =
+    route.view === "changelog"
+      ? {
+          slug: route.boardSlug,
+          status: "shipped" as const,
+          limit: pageLimit,
+        }
+      : {
+          slug: route.boardSlug,
+          ...(route.q ? { q: route.q } : {}),
+          ...(route.status ? { status: route.status } : {}),
+          ...(route.itemKind ? { kind: route.itemKind } : {}),
+          ...(route.category ? { category: route.category } : {}),
+          limit: pageLimit,
+        };
+  const filterKey = JSON.stringify(queryArgs);
+  const boardPage = useQuery(api.portal.getBoard, configured ? queryArgs : "skip");
+  const [lastKnownBoard, setLastKnownBoard] = useState<typeof boardPage>(undefined);
+  if (boardPage !== undefined && boardPage !== lastKnownBoard) {
+    setLastKnownBoard(boardPage);
+  }
   const [pagination, setPagination] = useState<BoardPaginationState | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
 
-  if (configured && !fallbackBoard && boardPage === undefined) {
+  const effectivePage = boardPage !== undefined ? boardPage : lastKnownBoard;
+  const activeBoardId = effectivePage?.id ?? null;
+  const submissionsEnabled = effectivePage?.submissionsEnabled ?? false;
+  const pendingResumeSubmit =
+    configured &&
+    Boolean(viewer?.authenticated) &&
+    pendingSubmitBoard === route.boardSlug &&
+    activeBoardId !== null &&
+    submissionsEnabled;
+  const effectiveSubmitOpen = submitOpen || pendingResumeSubmit;
+
+  useEffect(() => {
+    if (
+      configured &&
+      viewer?.authenticated &&
+      pendingSubmitBoard === route.boardSlug &&
+      activeBoardId !== null &&
+      !submissionsEnabled
+    ) {
+      clearPendingSubmitBoard();
+    }
+  }, [
+    configured,
+    viewer?.authenticated,
+    pendingSubmitBoard,
+    route.boardSlug,
+    activeBoardId,
+    submissionsEnabled,
+  ]);
+
+  if (configured && !fallbackBoard && effectivePage === undefined) {
     return (
       <PortalShell branding={hubBranding} onNavigate={onNavigate} authControls={authControls}>
         <LoadingState />
@@ -375,9 +449,9 @@ function BoardRouteView({
   }
 
   const activeBoard = configured
-    ? boardPage === null
+    ? effectivePage === null
       ? null
-      : (boardPage?.board ?? fallbackBoard)
+      : (effectivePage?.board ?? fallbackBoard)
     : fallbackBoard;
 
   if (!activeBoard) {
@@ -396,37 +470,67 @@ function BoardRouteView({
     accentColor: activeBoard.accentColor ?? null,
   };
 
-  const primaryItems = configured && boardPage ? boardPage.items : fallbackItems;
-  const boardItems = mergeUniqueFeedbackItems(primaryItems, pagination?.extraItems ?? []);
+  const activePagination = pagination?.filterKey === filterKey ? pagination : null;
+  const primaryItems = configured && effectivePage ? effectivePage.items : fallbackItems;
+  const boardItems = mergeUniqueFeedbackItems(primaryItems, activePagination?.extraItems ?? []);
   const hasMore = configured
-    ? pagination
-      ? pagination.hasMore
-      : (boardPage?.hasMore ?? false)
+    ? activePagination
+      ? activePagination.hasMore
+      : (effectivePage?.hasMore ?? false)
     : false;
-  const nextBeforeCreatedAt = pagination
-    ? pagination.nextBeforeCreatedAt
-    : boardPage?.nextBeforeCreatedAt;
-  const nextBeforeId = pagination ? pagination.nextBeforeId : boardPage?.nextBeforeId;
+  const nextBeforeCreatedAt = activePagination
+    ? activePagination.nextBeforeCreatedAt
+    : effectivePage?.nextBeforeCreatedAt;
+  const nextBeforeId = activePagination
+    ? activePagination.nextBeforeId
+    : effectivePage?.nextBeforeId;
+  const canOpenSubmit =
+    configured &&
+    effectivePage !== undefined &&
+    effectivePage !== null &&
+    effectivePage.published &&
+    !effectivePage.archived &&
+    effectivePage.submissionsEnabled &&
+    (Boolean(viewer?.authenticated) || canSignIn);
+  const submissionsClosed =
+    configured &&
+    effectivePage !== undefined &&
+    effectivePage !== null &&
+    (!effectivePage.submissionsEnabled || effectivePage.archived || !effectivePage.published);
+
+  const handleRequestSubmit = () => {
+    if (!effectivePage || !effectivePage.submissionsEnabled) return;
+    if (viewer?.authenticated) {
+      setSubmitOpen(true);
+    } else if (canSignIn) {
+      onRequireSignInForSubmit(activeBoard.slug);
+    }
+  };
 
   const handleLoadMore = async () => {
     if (!hasMore || loadingMore || nextBeforeCreatedAt === undefined) return;
     setLoadingMore(true);
+    const requestFilterKey = filterKey;
     try {
       const nextPage = await convexClient.query(api.portal.getBoard, {
-        slug: activeBoard.slug,
-        limit: COMMUNITY_QUERY_LIMITS.maxBoardItemsLimit,
+        ...queryArgs,
         beforeCreatedAt: nextBeforeCreatedAt,
         ...(nextBeforeId !== undefined ? { beforeId: nextBeforeId } : {}),
       });
       if (!nextPage) {
         setPagination((current) => ({
-          extraItems: current?.extraItems ?? [],
+          filterKey: requestFilterKey,
+          extraItems: current?.filterKey === requestFilterKey ? current.extraItems : [],
           hasMore: false,
         }));
         return;
       }
       setPagination((current) => ({
-        extraItems: mergeUniqueFeedbackItems(current?.extraItems ?? [], nextPage.items),
+        filterKey: requestFilterKey,
+        extraItems: mergeUniqueFeedbackItems(
+          current?.filterKey === requestFilterKey ? current.extraItems : [],
+          nextPage.items,
+        ),
         hasMore: nextPage.hasMore,
         ...(nextPage.nextBeforeCreatedAt !== undefined
           ? { nextBeforeCreatedAt: nextPage.nextBeforeCreatedAt }
@@ -450,10 +554,10 @@ function BoardRouteView({
       authControls={authControls}
     >
       {inlineAuthBanner}
-      {boardPage && (!boardPage.published || boardPage.archived) && (
+      {effectivePage && (!effectivePage.published || effectivePage.archived) && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <Badge variant="outline">
-            {boardPage.archived
+            {effectivePage.archived
               ? t("community.manage.statusArchived")
               : t("community.manage.statusHidden")}
           </Badge>
@@ -464,6 +568,9 @@ function BoardRouteView({
           boardSlug={activeBoard.slug}
           configuredCategories={activeBoard.categories}
           items={boardItems}
+          serverFiltered={configured}
+          submissionsClosed={submissionsClosed}
+          onRequestSubmit={canOpenSubmit ? handleRequestSubmit : undefined}
           filter={route}
           votedSlugs={votedKeys}
           onChangeFilter={(filter) =>
@@ -483,6 +590,7 @@ function BoardRouteView({
           boardSlug={activeBoard.slug}
           configuredCategories={activeBoard.categories}
           items={boardItems}
+          serverFiltered={configured}
           filter={route}
           votedSlugs={votedKeys}
           onChangeFilter={(filter) =>
@@ -513,6 +621,29 @@ function BoardRouteView({
           </Button>
         </div>
       )}
+      {configured && viewer?.authenticated && activeBoardId && (
+        <SubmitRequestDialog
+          open={effectiveSubmitOpen}
+          onOpenChange={(nextOpen) => {
+            if (pendingResumeSubmit) {
+              onClearPendingSubmit();
+            }
+            setSubmitOpen(nextOpen);
+          }}
+          boardId={activeBoardId}
+          boardSlug={activeBoard.slug}
+          boardCategories={activeBoard.categories}
+          defaultKind={route.itemKind}
+          defaultCategory={route.category}
+          onSubmitted={(created) => {
+            if (pendingResumeSubmit) {
+              onClearPendingSubmit();
+            }
+            onNavigate(itemPath(created.projectSlug, created.slug));
+          }}
+          onNavigate={onNavigate}
+        />
+      )}
       {authDialogs}
     </PortalShell>
   );
@@ -539,9 +670,18 @@ function PortalStatusView({
   const [signInOpen, setSignInOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [pendingSubmitBoard, setPendingSubmitBoard] = useState<string | null>(() =>
+    readPendingSubmitBoard(),
+  );
+  const justSignedInRef = useRef(false);
   const [authError, setAuthError] = useState<string | null>(() =>
     readAndConsumeCallbackAuthError(),
   );
+
+  const clearPendingSubmit = () => {
+    setPendingSubmitBoard(null);
+    clearPendingSubmitBoard();
+  };
 
   const dismissAuthError = () => {
     setAuthError(null);
@@ -557,6 +697,7 @@ function PortalStatusView({
     } finally {
       convexClient.clearAuth();
       clearPrivateCommunityAuthCache();
+      setPendingSubmitBoard(null);
       setVotedKeys(new Set());
       setAccountOpen(false);
       setSigningOut(false);
@@ -580,12 +721,22 @@ function PortalStatusView({
       {methods && (methods.providers.length > 0 || methods.emailCode) && (
         <AuthDialog
           open={signInOpen}
-          onOpenChange={setSignInOpen}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) {
+              if (justSignedInRef.current) {
+                justSignedInRef.current = false;
+              } else if (!viewer?.authenticated) {
+                clearPendingSubmit();
+              }
+            }
+            setSignInOpen(nextOpen);
+          }}
           methods={methods}
           authClient={authClient}
           initialError={authError}
           onClearInitialError={dismissAuthError}
           onSignedIn={() => {
+            justSignedInRef.current = true;
             dismissAuthError();
             void authClient.updateSession();
           }}
@@ -708,6 +859,8 @@ function PortalStatusView({
     );
   }
 
+  const canSignIn = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
+
   return (
     <BoardRouteView
       key={route.boardSlug}
@@ -718,6 +871,15 @@ function PortalStatusView({
       fallbackItems={fallbackItems}
       hubBranding={hubBranding}
       convexClient={convexClient}
+      viewer={viewer}
+      canSignIn={canSignIn}
+      pendingSubmitBoard={pendingSubmitBoard}
+      onClearPendingSubmit={clearPendingSubmit}
+      onRequireSignInForSubmit={(boardSlug) => {
+        savePendingSubmitBoard(boardSlug);
+        setPendingSubmitBoard(boardSlug);
+        setSignInOpen(true);
+      }}
       votedKeys={votedKeys}
       onToggleVote={toggleVote}
       onNavigate={navigate}
