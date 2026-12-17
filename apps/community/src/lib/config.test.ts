@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import {
+  deriveConvexSiteUrl,
   parseAccentColor,
   parseBrandMarkUrl,
   parseConvexUrl,
@@ -16,7 +17,7 @@ const packageManifestSchema = z.object({
 });
 
 describe("community public runtime config", () => {
-  it("resolves public Convex URL and project branding with window > meta > env precedence", () => {
+  it("resolves public Convex URL, site URL, and project branding with window > meta > env precedence", () => {
     expect(parseConvexUrl(" https://demo.convex.cloud/// ")).toBe("https://demo.convex.cloud");
     expect(parseConvexUrl("http://127.0.0.1:3210/")).toBe("http://127.0.0.1:3210");
     expect(parseConvexUrl("javascript:alert(1)")).toBeNull();
@@ -24,6 +25,10 @@ describe("community public runtime config", () => {
     expect(parseConvexUrl("not a url")).toBeNull();
     expect(parseConvexUrl("")).toBeNull();
     expect(parseConvexUrl(undefined)).toBeNull();
+
+    expect(deriveConvexSiteUrl("https://demo.convex.cloud")).toBe("https://demo.convex.site");
+    expect(deriveConvexSiteUrl("http://127.0.0.1:3210")).toBe("http://127.0.0.1:3210");
+    expect(deriveConvexSiteUrl(null)).toBeNull();
 
     expect(parsePortalName("  Xenon Browser  ")).toBe("Xenon Browser");
     expect(parsePortalName("   ")).toBeNull();
@@ -40,6 +45,7 @@ describe("community public runtime config", () => {
 
     const metaValues: Record<string, string> = {
       "kanvil-community-convex-url": "https://meta.convex.cloud/",
+      "kanvil-community-convex-site-url": "https://meta-site.example.test/",
       "community-portal-name": "Meta Portal",
       "community-brand-mark-url": "/meta-mark.svg",
     };
@@ -57,6 +63,7 @@ describe("community public runtime config", () => {
         {
           kanvilCommunityConfig: {
             convexUrl: "https://window.convex.cloud/",
+            convexSiteUrl: "https://window-site.example.test/",
             portalName: "Xenon",
             brandMarkUrl: "https://xenon.example.test/logo.svg",
           },
@@ -65,6 +72,7 @@ describe("community public runtime config", () => {
       ),
     ).toEqual({
       convexUrl: "https://window.convex.cloud",
+      convexSiteUrl: "https://window-site.example.test",
       portalName: "Xenon",
       brandMarkUrl: "https://xenon.example.test/logo.svg",
     });
@@ -73,6 +81,7 @@ describe("community public runtime config", () => {
       readPublicRuntimeConfig({ VITE_CONVEX_URL: "https://env.convex.cloud" }, undefined, metaDoc),
     ).toEqual({
       convexUrl: "https://meta.convex.cloud",
+      convexSiteUrl: "https://meta-site.example.test",
       portalName: "Meta Portal",
       brandMarkUrl: "/meta-mark.svg",
     });
@@ -85,18 +94,20 @@ describe("community public runtime config", () => {
       ),
     ).toEqual({
       convexUrl: "https://env.convex.cloud",
+      convexSiteUrl: "https://env.convex.site",
       portalName: "Xenon",
       brandMarkUrl: null,
     });
 
     expect(readPublicRuntimeConfig({}, undefined, undefined)).toEqual({
       convexUrl: null,
+      convexSiteUrl: null,
       portalName: null,
       brandMarkUrl: null,
     });
   });
 
-  it("keeps apps/community free of private Kanvil packages and database dependencies", () => {
+  it("keeps apps/community free of private Kanvil packages, PostgreSQL, and private server auth adapters", () => {
     const manifest = packageManifestSchema.parse(
       JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")),
     );
@@ -110,7 +121,8 @@ describe("community public runtime config", () => {
       "@kanvil/web",
       "pg",
       "drizzle-orm",
-      "better-auth",
+      "@better-auth/drizzle-adapter",
+      "nodemailer",
     ]) {
       expect(packages).not.toContain(forbidden);
     }

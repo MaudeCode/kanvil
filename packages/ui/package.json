@@ -9,6 +9,7 @@
     "./badge": "./src/badge.tsx",
     "./brand": "./src/brand.tsx",
     "./button": "./src/button.tsx",
+    "./dialog": "./src/dialog.tsx",
     "./dropdown-menu": "./src/dropdown-menu.tsx",
     "./empty": "./src/empty.tsx",
     "./icon-button": "./src/icon-button.tsx",

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export interface PublicRuntimeConfig {
   convexUrl: string | null;
+  convexSiteUrl: string | null;
   portalName: string | null;
   brandMarkUrl: string | null;
 }
@@ -35,6 +36,19 @@ const hexColorPattern = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 export function parseConvexUrl(value: unknown): string | null {
   const parsed = httpUrlSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+export function deriveConvexSiteUrl(convexUrl: string | null): string | null {
+  if (!convexUrl) return null;
+  try {
+    const parsed = new URL(convexUrl);
+    if (parsed.hostname.endsWith(".convex.cloud")) {
+      parsed.hostname = `${parsed.hostname.slice(0, -".convex.cloud".length)}.convex.site`;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
 }
 
 export function parsePortalName(value: unknown): string | null {
@@ -77,6 +91,7 @@ function readMeta(doc: MetaDocumentLike | undefined, name: string): string | nul
 export function readPublicRuntimeConfig(
   env: {
     readonly VITE_CONVEX_URL?: string;
+    readonly VITE_CONVEX_SITE_URL?: string;
     readonly VITE_PORTAL_NAME?: string;
     readonly VITE_PORTAL_BRAND_MARK_URL?: string;
   } = import.meta.env,
@@ -87,6 +102,11 @@ export function readPublicRuntimeConfig(
     parseConvexUrl(readWindowField(win, "convexUrl")) ??
     parseConvexUrl(readMeta(doc, "kanvil-community-convex-url")) ??
     parseConvexUrl(env.VITE_CONVEX_URL);
+  const convexSiteUrl =
+    parseConvexUrl(readWindowField(win, "convexSiteUrl")) ??
+    parseConvexUrl(readMeta(doc, "kanvil-community-convex-site-url")) ??
+    parseConvexUrl(env.VITE_CONVEX_SITE_URL) ??
+    deriveConvexSiteUrl(convexUrl);
   const portalName =
     parsePortalName(readWindowField(win, "portalName")) ??
     parsePortalName(readMeta(doc, "community-portal-name")) ??
@@ -96,5 +116,5 @@ export function readPublicRuntimeConfig(
     parseBrandMarkUrl(readMeta(doc, "community-brand-mark-url")) ??
     parseBrandMarkUrl(env.VITE_PORTAL_BRAND_MARK_URL);
 
-  return { convexUrl, portalName, brandMarkUrl };
+  return { convexUrl, convexSiteUrl, portalName, brandMarkUrl };
 }

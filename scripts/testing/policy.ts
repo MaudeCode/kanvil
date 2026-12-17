@@ -271,8 +271,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "community.spec.ts",
-    2,
-    "The standalone Community static build, its loading, ready, outage, and recovery states against an isolated Convex sync fixture, keyboard navigation, localization, and responsive viewports.",
+    3,
+    "The standalone Community static build, its loading, ready, outage, and recovery states, Community-only Better Auth sign-in/linking/sign-out flows against an isolated Convex sync fixture, keyboard navigation, localization, and responsive/foldable viewports.",
   ),
   spec(
     "compact-list.spec.ts",
