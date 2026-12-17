@@ -933,6 +933,70 @@ describe("community authentication via Convex Better Auth adapter", () => {
     });
     expect(memberSignIn.status).toBe(200);
 
+    // 2b. Two devices concurrently redeeming independent challenges for the same email both succeed.
+    const seedSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.21" },
+      body: { email: "concurrent-devices@example.test", type: "sign-in" },
+    });
+    expect(seedSend.status).toBe(200);
+    const seedChallenge = sendResponseSchema.parse(await seedSend.json()).challenge;
+    const seedOtp = extractOtpCode(providers.sentMail.at(-1)!);
+    const seedSignIn = await authFetch("/sign-in/email-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.21" },
+      body: { email: "concurrent-devices@example.test", otp: seedOtp, challenge: seedChallenge },
+    });
+    expect(seedSignIn.status).toBe(200);
+
+    const deviceASend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.21" },
+      body: { email: "concurrent-devices@example.test", type: "sign-in" },
+    });
+    expect(deviceASend.status).toBe(200);
+    const deviceAChallenge = sendResponseSchema.parse(await deviceASend.json()).challenge;
+    const deviceAOtp = extractOtpCode(providers.sentMail.at(-1)!);
+
+    const deviceBSend = await authFetch("/email-otp/send-verification-otp", {
+      method: "POST",
+      headers: { "X-Forwarded-For": "198.51.100.22" },
+      body: { email: "concurrent-devices@example.test", type: "sign-in" },
+    });
+    expect(deviceBSend.status).toBe(200);
+    const deviceBChallenge = sendResponseSchema.parse(await deviceBSend.json()).challenge;
+    const deviceBOtp = extractOtpCode(providers.sentMail.at(-1)!);
+
+    const [deviceASignIn, deviceBSignIn] = await Promise.all([
+      authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "198.51.100.21" },
+        body: {
+          email: "concurrent-devices@example.test",
+          otp: deviceAOtp,
+          challenge: deviceAChallenge,
+        },
+      }),
+      authFetch("/sign-in/email-otp", {
+        method: "POST",
+        headers: { "X-Forwarded-For": "198.51.100.22" },
+        body: {
+          email: "concurrent-devices@example.test",
+          otp: deviceBOtp,
+          challenge: deviceBChallenge,
+        },
+      }),
+    ]);
+    expect(deviceASignIn.status).toBe(200);
+    expect(deviceBSignIn.status).toBe(200);
+    const [deviceASession, deviceBSession] = await Promise.all([
+      getSession(extractActiveCookies(deviceASignIn)),
+      getSession(extractActiveCookies(deviceBSignIn)),
+    ]);
+    expect(deviceASession?.user.email).toBe("concurrent-devices@example.test");
+    expect(deviceBSession?.user.email).toBe("concurrent-devices@example.test");
+    expect(deviceASession?.session.id).not.toBe(deviceBSession?.session.id);
+
     // 3. Brute-force lockout against the real challenge stays enforced (3 wrong guesses lock out real code).
     const bruteSend = await authFetch("/email-otp/send-verification-otp", {
       method: "POST",
