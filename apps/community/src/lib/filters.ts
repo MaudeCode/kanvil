@@ -125,8 +125,8 @@ export function serializePortalLocation(state: PortalRouteState): string {
   }
 
   const path = boardPath(state.boardSlug, state.view);
-  if (state.view === "feedback") {
-    if (state.sort !== "top") params.set("sort", state.sort);
+  if (state.view === "feedback" || state.view === "roadmap") {
+    if (state.view === "feedback" && state.sort !== "top") params.set("sort", state.sort);
     if (state.q.trim()) params.set("q", state.q.trim());
     if (state.status) params.set("status", state.status);
     if (state.category) params.set("category", state.category);
@@ -141,6 +141,29 @@ export function filterBoards(boards: readonly PortalBoard[], query: string): Por
   return boards.filter((board) =>
     `${board.name} ${board.summary} ${board.slug}`.toLowerCase().includes(needle),
   );
+}
+
+export function collectBoardCategories(
+  configuredCategories: readonly string[] | undefined,
+  items: readonly FeedbackItem[],
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(trimmed);
+  };
+  for (const category of configuredCategories ?? []) {
+    add(category);
+  }
+  for (const item of items) {
+    add(item.category);
+  }
+  return result;
 }
 
 export function filterFeedbackItems(

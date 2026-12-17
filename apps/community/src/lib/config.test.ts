@@ -2,12 +2,14 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 import {
+  contrastRatio,
   deriveConvexSiteUrl,
   parseAccentColor,
   parseBrandMarkUrl,
   parseConvexUrl,
   parsePortalName,
   readPublicRuntimeConfig,
+  resolveReadableAccentTokens,
   type MetaDocumentLike,
 } from "./config.ts";
 
@@ -38,10 +40,26 @@ describe("community public runtime config", () => {
     );
     expect(parseBrandMarkUrl("//evil.example/x.svg")).toBeNull();
     expect(parseBrandMarkUrl("javascript:alert(1)")).toBeNull();
+    expect(parseBrandMarkUrl("http://insecure.example.test/x.svg")).toBeNull();
+    expect(parseBrandMarkUrl("data:image/svg+xml,<svg/>")).toBeNull();
+    expect(parseBrandMarkUrl("/brand/../secret.svg")).toBeNull();
     expect(parseAccentColor("#6366f1")).toBe("#6366f1");
     expect(parseAccentColor(" #0af ")).toBe("#0af");
     expect(parseAccentColor("red; background:url(javascript:alert(1))")).toBeNull();
     expect(parseAccentColor("rgb(0,0,0)")).toBeNull();
+
+    // Accent contrast adaptation guarantees WCAG AA (>= 4.5:1) in both light and dark modes.
+    for (const rawAccent of ["#fef08a", "#ffffff", "#0ea5e9", "#1e1b4b", "#000000", "#0af"]) {
+      const light = resolveReadableAccentTokens(rawAccent, "light");
+      const dark = resolveReadableAccentTokens(rawAccent, "dark");
+      expect(light).not.toBeNull();
+      expect(dark).not.toBeNull();
+      expect(contrastRatio(light!.primary, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(light!.primary, light!.primaryForeground)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(dark!.primary, "#181a1f")).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(dark!.primary, dark!.primaryForeground)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(resolveReadableAccentTokens("not-a-color", "light")).toBeNull();
 
     const metaValues: Record<string, string> = {
       "kanvil-community-convex-url": "https://meta.convex.cloud/",

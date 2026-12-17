@@ -33,6 +33,24 @@ const httpUrlSchema = z
 const portalNameSchema = z.string().trim().min(1).max(80);
 const hexColorPattern = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
+export const COMMUNITY_ACCENT_PRESETS = [
+  "#6366f1",
+  "#0ea5e9",
+  "#0d9488",
+  "#16a34a",
+  "#d97706",
+  "#e11d48",
+  "#9333ea",
+  "#475569",
+] as const;
+
+export interface ReadableAccentTokens {
+  readonly primary: string;
+  readonly primaryForeground: string;
+  readonly ring: string;
+  readonly monogramForeground: string;
+}
+
 export function parseConvexUrl(value: unknown): string | null {
   const parsed = httpUrlSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
@@ -56,18 +74,34 @@ export function parsePortalName(value: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+function hasUnsafeLogoChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseBrandMarkUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
+  if (hasUnsafeLogoChars(value)) return null;
   const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  if (!trimmed || trimmed.length > 1024) return null;
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || /\s/.test(trimmed)) return null;
+    const segments = trimmed.split("?")[0]?.split("#")[0]?.split("/") ?? [];
+    if (segments.some((segment) => segment === "..")) return null;
+    return trimmed;
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return null;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") return null;
   return parsed.href;
 }
 
@@ -75,6 +109,106 @@ export function parseAccentColor(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return hexColorPattern.test(trimmed) ? trimmed : null;
+}
+
+function expandHex(hex: string): [number, number, number] {
+  const raw = hex.slice(1);
+  const full = raw.length === 3 ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}` : raw;
+  return [
+    Number.parseInt(full.slice(0, 2), 16),
+    Number.parseInt(full.slice(2, 4), 16),
+    Number.parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function clampHexChannel(channel: number): string {
+  return Math.max(0, Math.min(255, Math.round(channel)))
+    .toString(16)
+    .padStart(2, "0");
+}
+
+function formatRgbHex(r: number, g: number, b: number): string {
+  return `#${clampHexChannel(r)}${clampHexChannel(g)}${clampHexChannel(b)}`;
+}
+
+function linearizeChannel(channel: number): number {
+  const srgb = channel / 255;
+  return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(rgb: readonly [number, number, number]): number {
+  return (
+    0.2126 * linearizeChannel(rgb[0]) +
+    0.7152 * linearizeChannel(rgb[1]) +
+    0.0722 * linearizeChannel(rgb[2])
+  );
+}
+
+export function contrastRatio(hexA: string, hexB: string): number {
+  const lumA = relativeLuminance(expandHex(hexA));
+  const lumB = relativeLuminance(expandHex(hexB));
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function mixRgb(
+  from: readonly [number, number, number],
+  to: readonly [number, number, number],
+  amount: number,
+): [number, number, number] {
+  return [
+    from[0] + (to[0] - from[0]) * amount,
+    from[1] + (to[1] - from[1]) * amount,
+    from[2] + (to[2] - from[2]) * amount,
+  ];
+}
+
+function pickReadableForeground(bgHex: string): string {
+  const onWhite = contrastRatio(bgHex, "#ffffff");
+  const onDark = contrastRatio(bgHex, "#111318");
+  return onWhite >= onDark ? "#ffffff" : "#111318";
+}
+
+// Adapts an arbitrary hex accent color so --primary and --primary-foreground maintain >= 4.5:1
+// WCAG AA contrast against both light (#ffffff) and dark (#181a1f) portal surfaces.
+export function resolveReadableAccentTokens(
+  accentColor: string | null | undefined,
+  resolvedMode: "light" | "dark",
+): ReadableAccentTokens | null {
+  const safe = parseAccentColor(accentColor);
+  if (!safe) return null;
+  const baseRgb = expandHex(safe);
+  const normalizedHex = formatRgbHex(baseRgb[0], baseRgb[1], baseRgb[2]);
+  const surfaceHex = resolvedMode === "dark" ? "#181a1f" : "#ffffff";
+  const targetRgb: readonly [number, number, number] =
+    resolvedMode === "dark" ? [255, 255, 255] : [0, 0, 0];
+
+  let resolvedPrimary = normalizedHex;
+  if (contrastRatio(normalizedHex, surfaceHex) < 4.5) {
+    let low = 0;
+    let high = 1;
+    let best = formatRgbHex(targetRgb[0], targetRgb[1], targetRgb[2]);
+    for (let step = 0; step < 18; step += 1) {
+      const mid = (low + high) / 2;
+      const candidate = mixRgb(baseRgb, targetRgb, mid);
+      const candidateHex = formatRgbHex(candidate[0], candidate[1], candidate[2]);
+      if (contrastRatio(candidateHex, surfaceHex) >= 4.5) {
+        best = candidateHex;
+        high = mid;
+      } else {
+        low = mid;
+      }
+    }
+    resolvedPrimary = best;
+  }
+
+  return {
+    primary: resolvedPrimary,
+    primaryForeground: pickReadableForeground(resolvedPrimary),
+    ring: resolvedPrimary,
+    monogramForeground: pickReadableForeground(normalizedHex),
+  };
 }
 
 function readWindowField(win: object | undefined, field: string): unknown {

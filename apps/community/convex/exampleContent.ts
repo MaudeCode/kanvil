@@ -31,6 +31,7 @@ export const boardValidator = v.object({
   summary: v.string(),
   brandMarkUrl: v.optional(v.string()),
   accentColor: v.optional(v.string()),
+  categories: v.optional(v.array(v.string())),
   publishedItemCount: v.optional(v.number()),
 });
 
@@ -40,6 +41,7 @@ export interface PortalBoard {
   summary: string;
   brandMarkUrl?: string;
   accentColor?: string;
+  categories?: string[];
   publishedItemCount?: number;
 }
 

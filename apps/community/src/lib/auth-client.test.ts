@@ -49,6 +49,9 @@ describe("community auth client helpers", () => {
     expect(formatCommunityError({ data: { code: "forbidden", message: "raw" } })).toBe(
       t("community.manage.error.forbidden"),
     );
+    expect(formatCommunityError({ data: { code: "version_conflict", message: "raw" } })).toBe(
+      t("community.manage.error.versionConflict"),
+    );
     expect(formatCommunityError({ data: { code: "last_owner_required", message: "raw" } })).toBe(
       t("community.manage.error.lastOwnerRequired"),
     );

@@ -4,6 +4,7 @@ import { ConvexReactClient, useConvexConnectionState, useMutation, useQuery } fr
 import { AlertCircle, ArrowLeft, Inbox, RefreshCw, X } from "lucide-react";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@kanvil/ui/alert";
+import { Badge } from "@kanvil/ui/badge";
 import { Button } from "@kanvil/ui/button";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
@@ -449,9 +450,19 @@ function BoardRouteView({
       authControls={authControls}
     >
       {inlineAuthBanner}
+      {boardPage && (!boardPage.published || boardPage.archived) && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <Badge variant="outline">
+            {boardPage.archived
+              ? t("community.manage.statusArchived")
+              : t("community.manage.statusHidden")}
+          </Badge>
+        </div>
+      )}
       {route.view === "feedback" && (
         <FeedbackListView
           boardSlug={activeBoard.slug}
+          configuredCategories={activeBoard.categories}
           items={boardItems}
           filter={route}
           votedSlugs={votedKeys}
@@ -470,8 +481,18 @@ function BoardRouteView({
       {route.view === "roadmap" && (
         <RoadmapView
           boardSlug={activeBoard.slug}
+          configuredCategories={activeBoard.categories}
           items={boardItems}
+          filter={route}
           votedSlugs={votedKeys}
+          onChangeFilter={(filter) =>
+            onReplaceRoute({
+              kind: "board",
+              boardSlug: activeBoard.slug,
+              view: "roadmap",
+              ...filter,
+            })
+          }
           onToggleVote={onToggleVote}
           onNavigate={onNavigate}
         />

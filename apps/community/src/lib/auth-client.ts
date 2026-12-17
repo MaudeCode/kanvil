@@ -157,6 +157,9 @@ export function mapCommunityAuthError(
   if (normalized === "conflict") {
     return t("community.manage.error.conflict");
   }
+  if (normalized === "version_conflict") {
+    return t("community.manage.error.versionConflict");
+  }
   if (normalized === "participation_disabled") {
     return t("community.manage.error.participationDisabled");
   }
