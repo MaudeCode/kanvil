@@ -48,7 +48,15 @@ describe("community deployment policy and packaging", () => {
     expect(prodPlan.ok).toBe(true);
     if (prodPlan.ok) {
       expect(prodPlan.mode).toBe("production");
-      expect(prodPlan.args).toEqual(["exec", "convex", "deploy", "--cmd", "pnpm build"]);
+      expect(prodPlan.args).toEqual([
+        "exec",
+        "convex",
+        "deploy",
+        "--cmd",
+        "pnpm build",
+        "--cmd-url-env-var-name",
+        "VITE_CONVEX_URL",
+      ]);
       expect(prodPlan.env.DATABASE_URL).toBeUndefined();
       expect(prodPlan.env.BETTER_AUTH_SECRET).toBeUndefined();
       expect(prodPlan.env.KANVIL_URL).toBeUndefined();
@@ -73,6 +81,8 @@ describe("community deployment policy and packaging", () => {
         "deploy",
         "--cmd",
         "pnpm build",
+        "--cmd-url-env-var-name",
+        "VITE_CONVEX_URL",
         "--preview-create",
         "feat/KAN-137-preview-branch",
       ]);

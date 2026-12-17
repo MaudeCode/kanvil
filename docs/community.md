@@ -60,10 +60,10 @@ Keep Production and Preview deployments strictly separated. Previews either depl
 
 How `apps/community/scripts/vercel-build.ts` enforces isolation:
 
-1. **Production (`VERCEL_ENV=production`)**: accepts only a `prod:` `CONVEX_DEPLOY_KEY` (or explicit HTTPS `VITE_CONVEX_URL`), strips private Kanvil env vars before running `convex deploy --cmd 'pnpm build'`, and scans `dist/` for leaked server secrets.
+1. **Production (`VERCEL_ENV=production`)**: accepts only a `prod:` `CONVEX_DEPLOY_KEY` (or explicit HTTPS `VITE_CONVEX_URL`), strips private Kanvil env vars before running `convex deploy --cmd 'pnpm build' --cmd-url-env-var-name VITE_CONVEX_URL`, and scans `dist/` for leaked server secrets.
 2. **Preview (`VERCEL_ENV=preview`)**:
    - Rejects any `prod:` `CONVEX_DEPLOY_KEY`.
-   - With a `preview:` `CONVEX_DEPLOY_KEY`, requires manual `VITE_CONVEX_URL` to be unset so `convex deploy --cmd 'pnpm build' --preview-create <branch>` provisions an isolated preview backend and injects its URL automatically.
+   - With a `preview:` `CONVEX_DEPLOY_KEY`, requires manual `VITE_CONVEX_URL` to be unset so `convex deploy --cmd 'pnpm build' --cmd-url-env-var-name VITE_CONVEX_URL --preview-create <branch>` provisions an isolated preview backend and injects `VITE_CONVEX_URL` explicitly (necessary because `apps/community` uses `vite-plus` rather than a direct `vite` dependency).
    - Without a `preview:` key (for example an untrusted fork preview), fails closed unless both an explicit dedicated HTTPS `VITE_CONVEX_URL` and a distinct `COMMUNITY_PRODUCTION_CONVEX_URL` guard are set.
    - Rejects any preview where `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL` (including derived `*.convex.site`), or `COMMUNITY_SITE_URL` matches the production origin.
 3. Validate Vercel environment mappings before deploying:
