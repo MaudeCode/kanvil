@@ -928,4 +928,160 @@ describe("community screenshot attachments", () => {
       }),
     ).toBe("expired");
   });
+
+  it("reclaims aged unfinalized raw _storage blobs across paginated batches while keeping live, active staged, and non-expired blobs intact", async () => {
+    vi.useFakeTimers();
+    const startMs = Date.UTC(2026, 11, 17, 15, 0, 0);
+    vi.setSystemTime(startMs);
+
+    const { t, registerVerifiedMember, storeRawBytes, stageValidScreenshot } = createHarness();
+    const owner = await registerVerifiedMember("owner3@example.test", "Portal Owner");
+    const alice = await registerVerifiedMember("alice3@example.test", "Alice Reporter");
+
+    const issued = await t.mutation(internal.access.issueBootstrapToken, {});
+    await owner.client.mutation(api.access.claimOwnerBootstrap, { token: issued.token });
+    const xenon = await owner.client.mutation(api.access.createBoard, {
+      slug: "xenon",
+      name: "Xenon",
+      summary: "Browser feedback",
+      categories: ["UI"],
+    });
+
+    const pngBytes = await createTinyPng(8, 8);
+
+    // 1. Two older live attachments created BEFORE the abandoned raw upload so a bounded batchSize=1
+    // sweep must advance via cursor pagination rather than stalling on older live blobs.
+    const stagedLiveA = await stageValidScreenshot(alice, {
+      boardId: xenon.boardId,
+      targetKind: "submission",
+      filename: "live-a.png",
+      contentType: "image/png",
+      bytes: pngBytes,
+      altText: "Live screenshot A",
+    });
+    const stagedLiveB = await stageValidScreenshot(alice, {
+      boardId: xenon.boardId,
+      targetKind: "submission",
+      filename: "live-b.png",
+      contentType: "image/png",
+      bytes: pngBytes,
+      altText: "Live screenshot B",
+    });
+    const liveItem = await alice.client.mutation(api.portal.submitFeedback, {
+      boardId: xenon.boardId,
+      title: "Live item with two screenshots",
+      summary: "These blobs must survive storage reclamation.",
+      kind: "bug",
+      category: "UI",
+      attachments: [
+        { stagedUploadId: stagedLiveA.finalized.id },
+        { stagedUploadId: stagedLiveB.finalized.id },
+      ],
+    });
+    const liveAttachmentIds = liveItem.attachments!.map((entry) => entry.id);
+    const liveStorageIds = await t.run(async (ctx) => {
+      const ids: Id<"_storage">[] = [];
+      for (const id of liveAttachmentIds) {
+        const row = await ctx.db.get(ctx.db.normalizeId("feedbackAttachments", id)!);
+        if (row) ids.push(row.storageId);
+      }
+      return ids;
+    });
+    expect(liveStorageIds).toHaveLength(2);
+
+    // 2. Aged blobs referenced by active stagedUploads rows (both by_raw_storage_id and by_sanitized_storage_id)
+    // must be protected even after their _storage creation time passes stagingTtlMs.
+    const inFlightRawId = await storeRawBytes(pngBytes, "image/png");
+    const activeReadySanitizedId = await storeRawBytes(pngBytes, "image/png");
+    const afterExpiry = startMs + COMMUNITY_ATTACHMENT_LIMITS.stagingTtlMs + 60_000;
+    await t.run(async (ctx) => {
+      const boardId = ctx.db.normalizeId("boards", xenon.boardId)!;
+      await ctx.db.insert("stagedUploads", {
+        boardId,
+        ownerAuthUserId: alice.userId,
+        targetKind: "submission",
+        status: "pending_upload",
+        rawStorageId: inFlightRawId,
+        contentType: "image/png",
+        filename: "in-flight.png",
+        altText: "",
+        createdAt: startMs,
+        updatedAt: startMs,
+        expiresAt: afterExpiry + 60_000,
+      });
+      await ctx.db.insert("stagedUploads", {
+        boardId,
+        ownerAuthUserId: alice.userId,
+        targetKind: "submission",
+        status: "ready",
+        sanitizedStorageId: activeReadySanitizedId,
+        contentType: "image/png",
+        width: 8,
+        height: 8,
+        sizeBytes: pngBytes.length,
+        sha256: "active-ready-sha",
+        filename: "active-ready.png",
+        altText: "",
+        createdAt: startMs,
+        updatedAt: startMs,
+        expiresAt: afterExpiry + 60_000,
+      });
+    });
+
+    // 3. Abandoned unfinalized raw upload: participant calls beginUpload and POSTs raw bytes to
+    // Convex storage, then intentionally never calls finalizeUpload.
+    await alice.client.mutation(api.attachments.beginUpload, {
+      boardId: xenon.boardId,
+      targetKind: "submission",
+      filename: "never-finalized.png",
+      contentType: "image/png",
+      sizeBytes: pngBytes.length,
+    });
+    const abandonedRawId = await storeRawBytes(pngBytes, "image/png");
+
+    // Within the grace window (at exact stagingTtlMs boundary), the unfinalized blob stays intact.
+    const atBoundary = startMs + COMMUNITY_ATTACHMENT_LIMITS.stagingTtlMs;
+    vi.setSystemTime(atBoundary);
+    await t.mutation(internal.attachments.reclaimExpiredAndOrphaned, {
+      nowMs: atBoundary,
+      batchSize: 1,
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.run(async (ctx) => (await ctx.storage.get(abandonedRawId)) !== null)).toBe(true);
+
+    // 4. A fresh unfinalized raw blob uploaded within the TTL window before the sweep must remain intact.
+    vi.setSystemTime(afterExpiry - 60_000);
+    const freshUnfinalizedId = await storeRawBytes(pngBytes, "image/png");
+
+    // 5. After TTL expiry, run a bounded batchSize=1 sweep and flush scheduled continuations.
+    vi.setSystemTime(afterExpiry);
+    await t.mutation(internal.attachments.reclaimExpiredAndOrphaned, {
+      nowMs: afterExpiry,
+      batchSize: 1,
+    });
+    // Bounded batchSize=1 only inspects the first older live blob on the initial page.
+    expect(await t.run(async (ctx) => (await ctx.storage.get(abandonedRawId)) !== null)).toBe(true);
+
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // Abandoned unfinalized raw blob older than stagingTtlMs is reclaimed.
+    expect(await t.run(async (ctx) => (await ctx.storage.get(abandonedRawId)) !== null)).toBe(
+      false,
+    );
+
+    // Live attachments, active stagedUploads references, and non-expired unfinalized blobs remain intact.
+    for (const storageId of liveStorageIds) {
+      expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null)).toBe(true);
+    }
+    for (const attachment of liveItem.attachments!) {
+      expect((await t.fetch(attachment.url)).status).toBe(200);
+    }
+    expect(await t.run(async (ctx) => (await ctx.storage.get(inFlightRawId)) !== null)).toBe(true);
+    expect(
+      await t.run(async (ctx) => (await ctx.storage.get(activeReadySanitizedId)) !== null),
+    ).toBe(true);
+    expect(await t.run(async (ctx) => (await ctx.storage.get(freshUnfinalizedId)) !== null)).toBe(
+      true,
+    );
+  });
 });
