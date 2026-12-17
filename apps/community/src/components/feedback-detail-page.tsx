@@ -1,18 +1,372 @@
-import { AlertCircle, ArrowLeft, Inbox, MessageSquare, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Inbox,
+  Link2,
+  MessageSquare,
+  Pencil,
+  Trash2,
+  X,
+} from "lucide-react";
 import { formatDate, formatNumber, formatRelativeTime, t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
+import { Button } from "@kanvil/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@kanvil/ui/dialog";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
+import { PublicMarkdown } from "@kanvil/ui/public-markdown";
 import { Separator } from "@kanvil/ui/separator";
+import { Spinner } from "@kanvil/ui/spinner";
+import { Textarea } from "@kanvil/ui/textarea";
+import type { PublicComment } from "../../convex/comments.ts";
 import type {
   BoardVotingMode,
+  FeedbackComment,
   FeedbackItem,
   PortalBoard,
   ViewerVote,
 } from "../../convex/exampleContent.ts";
-import { boardPath } from "../lib/filters.ts";
+import { COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
+import { extractCommunityError, formatCommunityError } from "../lib/auth-client.ts";
+import { boardPath, commentAnchorId, commentPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import type { PortalViewer } from "./auth-dialog.tsx";
 import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
+
+export interface DiscussionController {
+  readonly loading: boolean;
+  readonly comments: readonly PublicComment[];
+  readonly commentCount: number;
+  readonly discussionsEnabled: boolean;
+  readonly canComment: boolean;
+  readonly hasOlder: boolean;
+  readonly loadingOlder: boolean;
+  readonly onLoadOlder: () => Promise<void>;
+  readonly hasNewer: boolean;
+  readonly loadingNewer: boolean;
+  readonly onLoadNewer: () => Promise<void>;
+  readonly onJumpToLatest: () => void;
+  readonly onCreateComment: (input: { body: string; requestId: string }) => Promise<PublicComment>;
+  readonly onEditComment: (input: {
+    commentId: string;
+    body: string;
+    expectedVersion: number;
+  }) => Promise<PublicComment>;
+  readonly onWithdrawComment: (input: {
+    commentId: string;
+    expectedVersion: number;
+  }) => Promise<void>;
+}
+
+function createCommentRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function toStaticPublicComment(comment: FeedbackComment, item: FeedbackItem): PublicComment {
+  return {
+    id: comment.id,
+    boardId: item.boardId ?? item.projectSlug,
+    feedbackItemId: item.id,
+    authorName: comment.authorName,
+    ...(comment.authorRole ? { authorRole: comment.authorRole } : {}),
+    body: comment.body,
+    visibility: "public",
+    withdrawn: false,
+    version: 1,
+    createdAt: comment.createdAt,
+    updatedAt: comment.createdAt,
+    canEdit: false,
+    canWithdraw: false,
+  };
+}
+
+function CommentRow({
+  boardSlug,
+  itemSlug,
+  comment,
+  highlighted,
+  onSelectPermalink,
+  onEdit,
+  onRequestWithdraw,
+}: {
+  boardSlug: string;
+  itemSlug: string;
+  comment: PublicComment;
+  highlighted: boolean;
+  onSelectPermalink: (href: string) => void;
+  onEdit?:
+    | ((input: {
+        commentId: string;
+        body: string;
+        expectedVersion: number;
+      }) => Promise<PublicComment>)
+    | undefined;
+  onRequestWithdraw?: ((comment: PublicComment) => void) | undefined;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [editVersion, setEditVersion] = useState(comment.version);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [hasVersionConflict, setHasVersionConflict] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const anchorId = commentAnchorId(comment.id);
+  const permalink = commentPath(boardSlug, itemSlug, comment.id);
+
+  const handleCopyPermalink = async () => {
+    onSelectPermalink(permalink);
+    try {
+      const absolute = new URL(permalink, window.location.origin).href;
+      await navigator.clipboard?.writeText(absolute);
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts; URL hash is still updated.
+    }
+  };
+
+  const startEditing = () => {
+    setEditDraft(comment.body ?? "");
+    setEditVersion(comment.version);
+    setEditError(null);
+    setHasVersionConflict(false);
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    if (saving) return;
+    setEditing(false);
+    setEditError(null);
+    setHasVersionConflict(false);
+  };
+
+  const reloadLatestForEdit = () => {
+    setEditDraft(comment.body ?? "");
+    setEditVersion(comment.version);
+    setEditError(null);
+    setHasVersionConflict(false);
+  };
+
+  const submitEdit = async () => {
+    if (!onEdit || saving || editDraft.trim().length === 0) return;
+    setSaving(true);
+    setEditError(null);
+    setHasVersionConflict(false);
+    try {
+      await onEdit({
+        commentId: comment.id,
+        body: editDraft,
+        expectedVersion: editVersion,
+      });
+      setEditing(false);
+    } catch (err) {
+      const extracted = extractCommunityError(err);
+      setHasVersionConflict(extracted.code.trim().toLowerCase() === "version_conflict");
+      setEditError(formatCommunityError(err, "comment"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEditFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitEdit();
+  };
+
+  const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      void submitEdit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEditing();
+    }
+  };
+
+  const rowClasses = [
+    "py-5 first:pt-0 scroll-mt-24 transition-colors",
+    highlighted ? "border-l-2 border-primary bg-primary/6 pl-3 pr-2 rounded-r-md" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  if (comment.withdrawn) {
+    return (
+      <li id={anchorId} tabIndex={-1} className={rowClasses}>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="italic">{t("community.discussion.withdrawn")}</span>
+          <a
+            href={permalink}
+            onClick={(event) => {
+              if (isPlainLeftClick(event)) {
+                event.preventDefault();
+                onSelectPermalink(permalink);
+              }
+            }}
+            className="rounded-sm transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <time dateTime={new Date(comment.createdAt).toISOString()}>
+              {formatRelativeTime(comment.createdAt)}
+            </time>
+          </a>
+        </div>
+      </li>
+    );
+  }
+
+  const isTeam = comment.authorRole === "team";
+
+  return (
+    <li id={anchorId} tabIndex={-1} className={rowClasses}>
+      <div className={isTeam ? "border-l-2 border-primary/45 pl-3" : undefined}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <AuthorMark name={comment.authorName ?? ""} />
+            {isTeam && (
+              <span className="inline-flex items-center rounded-full bg-primary/12 px-2 py-0.5 text-[10.5px] font-semibold tracking-tight text-primary">
+                {t("community.detail.team")}
+              </span>
+            )}
+            <span aria-hidden="true" className="text-border">
+              ·
+            </span>
+            <a
+              href={permalink}
+              onClick={(event) => {
+                if (isPlainLeftClick(event)) {
+                  event.preventDefault();
+                  onSelectPermalink(permalink);
+                }
+              }}
+              className="rounded-sm transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <time dateTime={new Date(comment.createdAt).toISOString()}>
+                {formatRelativeTime(comment.createdAt)}
+              </time>
+            </a>
+            {comment.editedAt !== undefined && (
+              <>
+                <span aria-hidden="true" className="text-border">
+                  ·
+                </span>
+                <span>{t("community.discussion.edited")}</span>
+              </>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            <IconButton
+              size="icon-xs"
+              label={copied ? t("common.state.copied") : t("community.discussion.copyLink")}
+              onClick={() => void handleCopyPermalink()}
+            >
+              {copied ? <Check className="text-primary" /> : <Link2 />}
+            </IconButton>
+            {comment.canEdit && onEdit && !editing && (
+              <IconButton
+                size="icon-xs"
+                label={t("community.discussion.editComment")}
+                onClick={startEditing}
+              >
+                <Pencil />
+              </IconButton>
+            )}
+            {comment.canWithdraw && onRequestWithdraw && !editing && (
+              <IconButton
+                size="icon-xs"
+                label={t("community.discussion.withdrawComment")}
+                onClick={() => onRequestWithdraw(comment)}
+              >
+                <Trash2 />
+              </IconButton>
+            )}
+          </div>
+        </div>
+
+        {editing ? (
+          <form onSubmit={handleEditFormSubmit} className="mt-3 flex flex-col gap-2.5 pl-0 sm:pl-6">
+            {editError && (
+              <Alert variant="destructive">
+                <AlertCircle aria-hidden="true" />
+                <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{editError}</span>
+                  {hasVersionConflict && (
+                    <Button type="button" size="xs" variant="outline" onClick={reloadLatestForEdit}>
+                      {t("community.manage.reloadBoard")}
+                    </Button>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            <Textarea
+              aria-label={t("community.discussion.editComment")}
+              rows={3}
+              required
+              maxLength={COMMUNITY_INPUT_LIMITS.commentBodyMax}
+              value={editDraft}
+              onChange={(event) => {
+                setEditDraft(event.target.value);
+                setEditError(null);
+                setHasVersionConflict(false);
+              }}
+              onKeyDown={handleEditKeyDown}
+              disabled={saving}
+            />
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                onClick={cancelEditing}
+              >
+                {t("common.action.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="default"
+                disabled={saving || editDraft.trim().length === 0}
+              >
+                {saving && <Spinner />}
+                <span>{saving ? t("common.state.saving") : t("common.action.save")}</span>
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <PublicMarkdown className="mt-2.5 pl-0 text-[14px] leading-relaxed text-foreground/90 sm:pl-6">
+            {comment.body ?? ""}
+          </PublicMarkdown>
+        )}
+      </div>
+    </li>
+  );
+}
 
 export function FeedbackDetailPage({
   board,
@@ -23,6 +377,11 @@ export function FeedbackDetailPage({
   onDismissVoteError,
   onVote,
   onNavigate,
+  viewer,
+  canSignIn = false,
+  onOpenSignIn,
+  highlightedCommentId = null,
+  discussion,
 }: {
   board: PortalBoard;
   item: FeedbackItem | null;
@@ -32,8 +391,48 @@ export function FeedbackDetailPage({
   onDismissVoteError?: (() => void) | undefined;
   onVote: (item: FeedbackItem, direction: ViewerVote) => void;
   onNavigate: (path: string) => void;
+  viewer?: PortalViewer | undefined;
+  canSignIn?: boolean;
+  onOpenSignIn?: () => void;
+  highlightedCommentId?: string | null;
+  discussion?: DiscussionController | undefined;
 }) {
   const feedbackUrl = boardPath(board.slug);
+  const [replyDraft, setReplyDraft] = useState("");
+  const [replyRequestId, setReplyRequestId] = useState<string>(() => createCommentRequestId());
+  const [replying, setReplying] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [withdrawTarget, setWithdrawTarget] = useState<{
+    id: string;
+    version: number;
+  } | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  const scrolledTargetRef = useRef<string | null>(null);
+
+  const visibleComments: readonly PublicComment[] = discussion
+    ? discussion.comments
+    : item
+      ? item.comments.map((comment) => toStaticPublicComment(comment, item))
+      : [];
+  const highlightedPresent = Boolean(
+    highlightedCommentId && visibleComments.some((comment) => comment.id === highlightedCommentId),
+  );
+
+  useEffect(() => {
+    if (!highlightedCommentId) {
+      scrolledTargetRef.current = null;
+      return;
+    }
+    if (!highlightedPresent || scrolledTargetRef.current === highlightedCommentId) return;
+    const element = document.getElementById(commentAnchorId(highlightedCommentId));
+    if (!element) return;
+    scrolledTargetRef.current = highlightedCommentId;
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    element.scrollIntoView({ block: "center", behavior: reducedMotion ? "auto" : "smooth" });
+  }, [highlightedCommentId, highlightedPresent]);
 
   if (!item) {
     return (
@@ -66,6 +465,57 @@ export function FeedbackDetailPage({
   const showVoteControls = votingMode !== "disabled";
   const categoryUrl = `${feedbackUrl}?category=${encodeURIComponent(item.category)}`;
   const kindUrl = `${feedbackUrl}?kind=${encodeURIComponent(item.kind)}`;
+  const commentCount = discussion ? discussion.commentCount : item.comments.length;
+
+  const submitReply = async () => {
+    if (!discussion || replying || replyDraft.trim().length === 0) return;
+    setReplying(true);
+    setReplyError(null);
+    try {
+      await discussion.onCreateComment({
+        body: replyDraft,
+        requestId: replyRequestId,
+      });
+      setReplyDraft("");
+      setReplyRequestId(createCommentRequestId());
+    } catch (err) {
+      // Preserve both the user's draft and requestId so retrying after transient failures deduplicates safely.
+      setReplyError(formatCommunityError(err, "comment"));
+    } finally {
+      setReplying(false);
+    }
+  };
+
+  const handleReplySubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitReply();
+  };
+
+  const handleReplyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      void submitReply();
+    }
+  };
+
+  const confirmWithdraw = async () => {
+    if (!discussion || !withdrawTarget || withdrawing) return;
+    setWithdrawing(true);
+    setWithdrawError(null);
+    try {
+      await discussion.onWithdrawComment({
+        commentId: withdrawTarget.id,
+        expectedVersion: withdrawTarget.version,
+      });
+      setWithdrawTarget(null);
+    } catch (err) {
+      setWithdrawError(formatCommunityError(err, "comment"));
+    } finally {
+      setWithdrawing(false);
+    }
+  };
+
+  const isSuspended = Boolean(viewer?.authenticated && viewer.access?.suspended);
 
   return (
     <article className="flex flex-1 flex-col animate-in fade-in-0">
@@ -153,14 +603,13 @@ export function FeedbackDetailPage({
             </div>
           </div>
 
-          <p
-            dir="auto"
-            className={`mt-6 whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground/90 ${
+          <PublicMarkdown
+            className={`mt-6 text-[15px] leading-relaxed text-foreground/90 ${
               showVoteControls ? "sm:pl-16" : ""
             }`}
           >
             {item.summary}
-          </p>
+          </PublicMarkdown>
 
           <Separator className="my-8" />
 
@@ -177,41 +626,155 @@ export function FeedbackDetailPage({
               </h2>
               <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
                 <MessageSquare className="size-3.5 opacity-75" aria-hidden="true" />
-                {formatNumber(item.comments.length)}
+                {formatNumber(commentCount)}
               </span>
             </div>
 
-            {item.comments.length > 0 ? (
+            {discussion?.hasOlder && (
+              <div className="mb-5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={discussion.loadingOlder}
+                  onClick={() => void discussion.onLoadOlder()}
+                >
+                  {discussion.loadingOlder && <Spinner />}
+                  <span>
+                    {discussion.loadingOlder
+                      ? t("community.state.loading")
+                      : t("community.discussion.loadOlder")}
+                  </span>
+                </Button>
+              </div>
+            )}
+
+            {discussion?.loading && visibleComments.length === 0 ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 text-sm text-muted-foreground"
+              >
+                <Spinner />
+                <span>{t("community.state.loading")}</span>
+              </div>
+            ) : visibleComments.length > 0 ? (
               <ol className="m-0 list-none divide-y divide-border/60 p-0">
-                {item.comments.map((comment) => (
-                  <li key={comment.id} className="py-5 first:pt-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                      <AuthorMark name={comment.authorName} />
-                      {comment.authorRole === "team" && (
-                        <span className="inline-flex items-center rounded-full bg-primary/12 px-2 py-0.5 text-[10.5px] font-semibold tracking-tight text-primary">
-                          {t("community.detail.team")}
-                        </span>
-                      )}
-                      <span aria-hidden="true" className="text-border">
-                        ·
-                      </span>
-                      <time dateTime={new Date(comment.createdAt).toISOString()}>
-                        {formatRelativeTime(comment.createdAt)}
-                      </time>
-                    </div>
-                    <p
-                      dir="auto"
-                      className="mt-2.5 pl-6 text-[14px] leading-relaxed text-foreground/90"
-                    >
-                      {comment.body}
-                    </p>
-                  </li>
+                {visibleComments.map((comment) => (
+                  <CommentRow
+                    key={comment.id}
+                    boardSlug={board.slug}
+                    itemSlug={item.slug}
+                    comment={comment}
+                    highlighted={highlightedCommentId === comment.id}
+                    onSelectPermalink={onNavigate}
+                    onEdit={discussion?.onEditComment}
+                    onRequestWithdraw={
+                      discussion
+                        ? (target) => {
+                            setWithdrawError(null);
+                            setWithdrawTarget({ id: target.id, version: target.version });
+                          }
+                        : undefined
+                    }
+                  />
                 ))}
               </ol>
             ) : (
               <p className="text-sm text-muted-foreground">
                 {t("community.detail.emptyDiscussion")}
               </p>
+            )}
+
+            {discussion?.hasNewer && (
+              <div className="mt-5 flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={discussion.loadingNewer}
+                  onClick={() => void discussion.onLoadNewer()}
+                >
+                  {discussion.loadingNewer && <Spinner />}
+                  <span>
+                    {discussion.loadingNewer
+                      ? t("community.state.loading")
+                      : t("community.discussion.loadNewer")}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={discussion.loadingNewer}
+                  onClick={discussion.onJumpToLatest}
+                >
+                  {t("community.discussion.jumpToLatest")}
+                </Button>
+              </div>
+            )}
+
+            {discussion && !discussion.loading && (
+              <div className="mt-6 border-t border-border/60 pt-6">
+                {!discussion.discussionsEnabled ? (
+                  <p className="text-sm text-muted-foreground">
+                    {t("community.discussion.closed")}
+                  </p>
+                ) : isSuspended ? (
+                  <Alert variant="destructive">
+                    <AlertCircle aria-hidden="true" />
+                    <AlertDescription>
+                      {t("community.manage.error.accountSuspended")}
+                    </AlertDescription>
+                  </Alert>
+                ) : !viewer?.authenticated ? (
+                  canSignIn &&
+                  onOpenSignIn && (
+                    <Button type="button" variant="outline" size="sm" onClick={onOpenSignIn}>
+                      {t("community.discussion.signInToReply")}
+                    </Button>
+                  )
+                ) : discussion.canComment ? (
+                  <form onSubmit={handleReplySubmit} className="flex flex-col gap-3">
+                    {replyError && (
+                      <Alert variant="destructive">
+                        <AlertCircle aria-hidden="true" />
+                        <AlertDescription>{replyError}</AlertDescription>
+                      </Alert>
+                    )}
+                    <Textarea
+                      aria-label={t("community.discussion.replyLabel")}
+                      placeholder={t("community.discussion.replyPlaceholder")}
+                      rows={3}
+                      required
+                      maxLength={COMMUNITY_INPUT_LIMITS.commentBodyMax}
+                      value={replyDraft}
+                      onChange={(event) => {
+                        setReplyDraft(event.target.value);
+                        setReplyRequestId(createCommentRequestId());
+                        setReplyError(null);
+                      }}
+                      onKeyDown={handleReplyKeyDown}
+                      disabled={replying}
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="default"
+                        disabled={replying || replyDraft.trim().length === 0}
+                      >
+                        {replying && <Spinner />}
+                        <span>
+                          {replying
+                            ? t("community.discussion.replying")
+                            : t("community.discussion.replySubmit")}
+                        </span>
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
+              </div>
             )}
           </section>
         </div>
@@ -332,6 +895,58 @@ export function FeedbackDetailPage({
           </dl>
         </aside>
       </div>
+
+      <Dialog
+        open={withdrawTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (withdrawing) return;
+          if (!nextOpen) {
+            setWithdrawTarget(null);
+            setWithdrawError(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("community.discussion.withdrawComment")}</DialogTitle>
+            <DialogDescription>{t("community.discussion.withdrawDescription")}</DialogDescription>
+          </DialogHeader>
+          {withdrawError && (
+            <Alert variant="destructive">
+              <AlertCircle aria-hidden="true" />
+              <AlertDescription>{withdrawError}</AlertDescription>
+            </Alert>
+          )}
+          <DialogFooter className="py-3">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={withdrawing}
+              onClick={() => {
+                setWithdrawTarget(null);
+                setWithdrawError(null);
+              }}
+            >
+              {t("common.action.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={withdrawing}
+              onClick={() => void confirmWithdraw()}
+            >
+              {withdrawing && <Spinner />}
+              <span>
+                {withdrawing
+                  ? t("community.discussion.withdrawing")
+                  : t("community.discussion.withdrawConfirm")}
+              </span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </article>
   );
 }

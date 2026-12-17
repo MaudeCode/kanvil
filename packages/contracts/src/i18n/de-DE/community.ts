@@ -86,6 +86,33 @@ export default {
     author: "Autor",
     posted: "Erstellt",
   },
+  discussion: {
+    replyLabel: "Kommentar hinzufügen",
+    replyPlaceholder: "Antwort schreiben…",
+    replySubmit: "Antworten",
+    replying: "Wird gesendet…",
+    signInToReply: "Zum Antworten anmelden",
+    closed: "Kommentare sind für dieses Board geschlossen.",
+    edited: "Bearbeitet",
+    withdrawn: "Dieser Kommentar wurde zurückgezogen.",
+    copyLink: "Link zum Kommentar kopieren",
+    editComment: "Kommentar bearbeiten",
+    withdrawComment: "Kommentar zurückziehen",
+    withdrawDescription: "Der Kommentartext wird dauerhaft entfernt.",
+    withdrawConfirm: "Zurückziehen",
+    withdrawing: "Wird zurückgezogen…",
+    loadOlder: "Ältere Antworten laden",
+    loadNewer: "Neuere Antworten laden",
+    jumpToLatest: "Zu den neuesten springen",
+    error: {
+      versionConflict:
+        "Dieser Kommentar wurde anderweitig geändert. Lade die neueste Version und versuche es erneut.",
+      duplicateRequest:
+        "Diese Antwort wurde bereits mit anderem Text gesendet. Versuche es erneut.",
+      withdrawn: "Dieser Kommentar wurde bereits zurückgezogen.",
+      capacityReached: "Diese Anfrage hat das Kommentarlimit erreicht.",
+    },
+  },
   directory: {
     heading: "Projekte",
     searchPlaceholder: "Projekte durchsuchen…",

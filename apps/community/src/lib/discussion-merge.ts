@@ -1,0 +1,38 @@
+import type { PublicComment } from "../../convex/comments.ts";
+
+export function compareCommentsChronological(
+  a: Pick<PublicComment, "createdAt" | "id">,
+  b: Pick<PublicComment, "createdAt" | "id">,
+): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+}
+
+// Merges live-subscribed older, primary, and newer comment pages in stable chronological order
+// without duplicate rows. The primary window wins on any boundary overlap.
+export function mergeChronologicalComments(
+  older: readonly PublicComment[],
+  live: readonly PublicComment[],
+  newer: readonly PublicComment[] = [],
+): PublicComment[] {
+  const liveStart = live[0];
+  const liveEnd = live[live.length - 1];
+  const byId = new Map<string, PublicComment>();
+
+  for (const comment of older) {
+    if (!liveStart || compareCommentsChronological(comment, liveStart) < 0) {
+      byId.set(comment.id, comment);
+    }
+  }
+  for (const comment of newer) {
+    if (!liveEnd || compareCommentsChronological(comment, liveEnd) > 0) {
+      byId.set(comment.id, comment);
+    }
+  }
+  for (const comment of live) {
+    byId.set(comment.id, comment);
+  }
+
+  return [...byId.values()].toSorted(compareCommentsChronological);
+}

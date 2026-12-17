@@ -1313,3 +1313,232 @@ test("supports reversible up/down voting, bug affected counts, live two-client u
     await fixture.close();
   }
 });
+
+test("supports chronological discussion with live two-browser replies, board-scoped team badges, edit conflicts, withdrawal placeholders, older paging, deep permalinks, and foldable viewports", async ({
+  browser,
+}) => {
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const maintainerSeed = fixture.seedParticipant({
+    email: "maint-discuss@example.test",
+    displayName: "Dana Maintainer",
+  });
+  fixture.grantBoardMaintainerLive("xenon", maintainerSeed.handle);
+
+  const baseTs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  for (let i = 1; i <= 22; i += 1) {
+    fixture.seedComment({
+      boardSlug: "xenon",
+      itemSlug: "vertical-tab-groups-sync",
+      id: `seed-older-${i}`,
+      authorName: `Participant ${i}`,
+      body: `Chronological history reply ${i} with **bold-${i}** and \`code_${i}\`.`,
+      createdAt: baseTs + i * 60_000,
+    });
+  }
+  fixture.seedComment({
+    boardSlug: "xenon",
+    itemSlug: "vertical-tab-groups-sync",
+    id: "seed-hidden-1",
+    authorName: "Hidden Author",
+    body: "Moderated hidden comment must never appear to guests.",
+    visibility: "hidden",
+    createdAt: baseTs + 23 * 60_000,
+  });
+
+  const contextA = await browser.newContext({ reducedMotion: "reduce" });
+  const contextB = await browser.newContext({ reducedMotion: "reduce" });
+  const pageA = await contextA.newPage();
+  const pageB = await contextB.newPage();
+  const privateRequests: string[] = [];
+  for (const p of [pageA, pageB]) {
+    p.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/v1/") || pathname.startsWith("/api/auth/")) {
+        privateRequests.push(pathname);
+      }
+    });
+  }
+
+  async function signInEmail(page: Page, email: string) {
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  try {
+    // 1. Guest in context A reads visible chronological comments, sees hidden comment excluded, and pages older replies without duplicates.
+    await pageA.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
+    await expect(
+      pageA.getByRole("heading", { name: "Discussion", level: 2, exact: true }),
+    ).toBeVisible();
+    await expect(pageA.getByText("Moderated hidden comment")).toHaveCount(0);
+    await expect(
+      pageA.getByRole("button", { name: "Sign in to reply", exact: true }),
+    ).toBeVisible();
+    await expect(
+      pageA.getByRole("button", { name: "Load older replies", exact: true }),
+    ).toBeVisible();
+    await pageA.getByRole("button", { name: "Load older replies", exact: true }).click();
+    await expect(pageA.locator("#comment-seed-older-1")).toBeVisible();
+    await expect(pageA.locator("#comment-seed-older-1 strong")).toHaveText("bold-1");
+    await expect(pageA.locator("#comment-seed-older-1 code")).toHaveText("code_1");
+    await expect(
+      pageA.getByRole("button", { name: "Load older replies", exact: true }),
+    ).toHaveCount(0);
+
+    // Older paginated comments remain live-subscribed to remote edits without reload.
+    fixture.editCommentExternally("seed-older-1", "Live-updated older reply 1.");
+    await expect(pageA.locator("#comment-seed-older-1")).toContainText(
+      "Live-updated older reply 1.",
+    );
+
+    // 2. Context A signs in as Alice; Context B opens the same item and signs in as board maintainer.
+    await signInEmail(pageA, "alice-discuss@example.test");
+    await pageB.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
+    await signInEmail(pageB, "maint-discuss@example.test");
+
+    // 3. Unsafe text and transient failure preserve Alice's draft; valid safe Markdown reply posts once and arrives live in Context B.
+    const replyBoxA = pageA.getByRole("textbox", { name: "Add a comment", exact: true });
+    await replyBoxA.fill("Unsafe <script>alert(1)</script> draft");
+    await pageA.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(pageA.getByRole("alert")).toContainText(
+      "HTML and unsupported markup are not allowed. Use plain text.",
+    );
+    await expect(replyBoxA).toHaveValue("Unsafe <script>alert(1)</script> draft");
+
+    const validReplyText =
+      "Confirmed on **120Hz** with `tabGroups` and [guide](https://example.com/sync) for KAN-141.";
+    await replyBoxA.fill(validReplyText);
+    fixture.setNextCommentError({ code: "rate_limited", message: "Try again" });
+    await pageA.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(pageA.getByRole("alert")).toBeVisible();
+    await expect(replyBoxA).toHaveValue(validReplyText);
+
+    // Retry succeeds cleanly and clears the draft; Context B receives the reply live with zero duplicates.
+    await pageA.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(replyBoxA).toHaveValue("");
+    const aliceCommentA = pageA.locator("ol > li", { hasText: "Confirmed on 120Hz" });
+    const aliceCommentB = pageB.locator("ol > li", { hasText: "Confirmed on 120Hz" });
+    await expect(aliceCommentA).toHaveCount(1);
+    await expect(aliceCommentB).toHaveCount(1);
+    await expect(aliceCommentB.locator("strong")).toHaveText("120Hz");
+    await expect(aliceCommentB.locator("code")).toHaveText("tabGroups");
+    await expect(aliceCommentB.getByRole("link", { name: "guide", exact: true })).toHaveAttribute(
+      "href",
+      "https://example.com/sync",
+    );
+    await expect(aliceCommentB.locator("img, script")).toHaveCount(0);
+    await expect(aliceCommentB.getByRole("link", { name: /KAN-141/ })).toHaveCount(0);
+
+    // 4. Board maintainer replies in Context B -> Context A receives it live with the Team badge; revoking grant removes Team badge live.
+    const replyBoxB = pageB.getByRole("textbox", { name: "Add a comment", exact: true });
+    await replyBoxB.fill("Tracking this for the **next nightly** release.");
+    await pageB.getByRole("button", { name: "Reply", exact: true }).click();
+    const maintCommentA = pageA.locator("ol > li", {
+      hasText: "Tracking this for the next nightly release.",
+    });
+    await expect(maintCommentA).toHaveCount(1);
+    await expect(maintCommentA.getByText("Team", { exact: true })).toBeVisible();
+
+    fixture.revokeBoardMaintainerLive("xenon", maintainerSeed.handle);
+    await expect(maintCommentA.getByText("Team", { exact: true })).toHaveCount(0);
+
+    // 5. Author edits with concurrent version conflict recovery, then withdraws earlier reply -> placeholder appears in both contexts without body.
+    const aliceCommentId = (await aliceCommentA.getAttribute("id"))?.replace(/^comment-/, "") ?? "";
+    expect(aliceCommentId).not.toBe("");
+    const aliceRowA = pageA.locator(`#comment-${aliceCommentId}`);
+    await aliceRowA.getByRole("button", { name: "Edit comment", exact: true }).click();
+    fixture.editCommentExternally(aliceCommentId, "Externally updated body");
+    const editBoxA = aliceRowA.getByRole("textbox", { name: "Edit comment", exact: true });
+    await editBoxA.fill("Stale concurrent edit");
+    await aliceRowA.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(aliceRowA.getByRole("alert")).toContainText(
+      "This comment changed elsewhere. Reload the latest version and try again.",
+    );
+    await aliceRowA.getByRole("button", { name: "Reload latest", exact: true }).click();
+    await expect(editBoxA).toHaveValue("Externally updated body");
+    await editBoxA.fill("Final edited comment from Alice.");
+    await aliceRowA.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(pageB.locator(`#comment-${aliceCommentId}`)).toContainText(
+      "Final edited comment from Alice.",
+    );
+    await expect(pageB.locator(`#comment-${aliceCommentId}`)).toContainText("Edited");
+
+    await pageA
+      .locator(`#comment-${aliceCommentId}`)
+      .getByRole("button", { name: "Withdraw comment", exact: true })
+      .click();
+    const withdrawDialog = pageA.getByRole("dialog");
+    await expect(
+      withdrawDialog.getByRole("heading", { name: "Withdraw comment", exact: true }),
+    ).toBeVisible();
+    await withdrawDialog.getByRole("button", { name: "Withdraw", exact: true }).click();
+    await expect(withdrawDialog).toHaveCount(0);
+
+    await expect(pageA.locator(`#comment-${aliceCommentId}`)).toContainText(
+      "This comment was withdrawn.",
+    );
+    await expect(pageB.locator(`#comment-${aliceCommentId}`)).toContainText(
+      "This comment was withdrawn.",
+    );
+    await expect(pageA.locator(`#comment-${aliceCommentId}`)).not.toContainText(
+      "Final edited comment from Alice.",
+    );
+    await expect(pageB.locator(`#comment-${aliceCommentId}`)).not.toContainText(
+      "Final edited comment from Alice.",
+    );
+
+    // 6. Deep permalink navigation in Context B jumps directly to an older reply outside the latest window, then jumps back to latest.
+    await pageB.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync#comment-seed-older-2`);
+    const anchoredComment = pageB.locator("#comment-seed-older-2");
+    await expect(anchoredComment).toBeVisible();
+    await expect(anchoredComment).toContainText("Chronological history reply 2");
+    await expect(pageB.getByRole("button", { name: "Jump to latest", exact: true })).toBeVisible();
+    await pageB.getByRole("button", { name: "Jump to latest", exact: true }).click();
+    await expect(
+      pageB.locator("ol > li", { hasText: "Tracking this for the next nightly release." }),
+    ).toBeVisible();
+
+    // 7. Disabling discussions live closes commenting cleanly on open detail views.
+    fixture.setBoardDiscussionsEnabled("xenon", false);
+    await expect(
+      pageA.getByText("Comments are closed on this board.", { exact: true }),
+    ).toBeVisible();
+    await expect(pageA.getByRole("textbox", { name: "Add a comment", exact: true })).toHaveCount(0);
+
+    // 8. Re-enable discussions and verify light/dark appearance + desktop, 390px, and foldable viewports fit without horizontal overflow.
+    fixture.setBoardDiscussionsEnabled("xenon", true);
+    await expect(pageA.getByRole("textbox", { name: "Add a comment", exact: true })).toBeVisible();
+    for (const mode of ["light", "dark"] as const) {
+      await pageA.getByRole("button", { name: "Appearance", exact: true }).click();
+      await pageA
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await pageA.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(pageA)).toBe(true);
+      }
+    }
+
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await contextA.close();
+    await contextB.close();
+    await fixture.close();
+  }
+});

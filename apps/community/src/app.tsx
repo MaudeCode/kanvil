@@ -8,8 +8,16 @@ import {
   type ReactNode,
 } from "react";
 import { ConvexBetterAuthProvider } from "@convex-dev/better-auth/react";
-import { ConvexReactClient, useConvexConnectionState, useMutation, useQuery } from "convex/react";
+import {
+  ConvexReactClient,
+  useConvexConnectionState,
+  useMutation,
+  useQueries,
+  useQuery,
+  type RequestForQueries,
+} from "convex/react";
 import { AlertCircle, ArrowLeft, Inbox, RefreshCw, X } from "lucide-react";
+import { z } from "zod";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@kanvil/ui/alert";
 import { Badge } from "@kanvil/ui/badge";
@@ -21,6 +29,7 @@ import { Spinner } from "@kanvil/ui/spinner";
 import { ThemeProvider } from "@kanvil/ui/theme-provider";
 import { TooltipProvider } from "@kanvil/ui/tooltip";
 import { api } from "../convex/_generated/api";
+import type { ListCommentsResult, PublicComment } from "../convex/comments.ts";
 import type {
   BoardVotingMode,
   FeedbackItem,
@@ -36,7 +45,10 @@ import {
 } from "./components/auth-dialog.tsx";
 import { BoardDirectoryView } from "./components/board-directory.tsx";
 import { ChangelogView } from "./components/changelog-view.tsx";
-import { FeedbackDetailPage } from "./components/feedback-detail-page.tsx";
+import {
+  FeedbackDetailPage,
+  type DiscussionController,
+} from "./components/feedback-detail-page.tsx";
 import { FeedbackListView } from "./components/feedback-list.tsx";
 import { ManagementView } from "./components/management-view.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
@@ -57,9 +69,14 @@ import {
 import { readPublicRuntimeConfig, type PublicRuntimeConfig } from "./lib/config.ts";
 import { createManagedClient } from "./lib/convex-client.ts";
 import {
+  compareCommentsChronological,
+  mergeChronologicalComments,
+} from "./lib/discussion-merge.ts";
+import {
   applyLocalDemoVote,
   itemPath,
   managePath,
+  parseCommentHash,
   parsePortalLocation,
   sanitizeBoardCategoryParam,
   sanitizeBoardSearchInput,
@@ -177,29 +194,39 @@ function usePortalNavigation() {
   const [route, setRoute] = useState<PortalRouteState>(() =>
     parsePortalLocation(window.location.pathname, window.location.search),
   );
+  const [hash, setHash] = useState<string>(() => window.location.hash);
 
   useEffect(() => {
-    const onPopState = () => {
+    const syncLocation = () => {
       setRoute(parsePortalLocation(window.location.pathname, window.location.search));
+      setHash(window.location.hash);
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
+    window.addEventListener("popstate", syncLocation);
+    window.addEventListener("hashchange", syncLocation);
+    return () => {
+      window.removeEventListener("popstate", syncLocation);
+      window.removeEventListener("hashchange", syncLocation);
+    };
   }, []);
 
   const navigate = (href: string) => {
     const url = new URL(href, window.location.origin);
     const next = parsePortalLocation(url.pathname, url.search);
     setRoute(next);
+    setHash(url.hash);
     window.history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
-    window.scrollTo({ top: 0 });
+    if (!url.hash) {
+      window.scrollTo({ top: 0 });
+    }
   };
 
   const replaceRoute = (next: PortalRouteState) => {
     setRoute(next);
+    setHash("");
     window.history.replaceState(null, "", serializePortalLocation(next));
   };
 
-  return { route, navigate, replaceRoute };
+  return { route, hash, navigate, replaceRoute };
 }
 
 function AuthErrorBanner({ errorCode, onDismiss }: { errorCode: string; onDismiss: () => void }) {
@@ -243,9 +270,118 @@ function mergeUniqueFeedbackItems(
   return merged;
 }
 
+interface CommentPageCursor {
+  readonly key: string;
+  readonly anchorKey: string | undefined;
+  readonly direction: "older" | "newer";
+  readonly cursorCreatedAt: number;
+  readonly cursorId?: string;
+  readonly limit: number;
+  readonly auto?: boolean;
+}
+
+function compareCursorBoundaries(
+  a: { readonly cursorCreatedAt: number; readonly cursorId?: string },
+  b: { readonly cursorCreatedAt: number; readonly cursorId?: string },
+): number {
+  if (a.cursorCreatedAt !== b.cursorCreatedAt) {
+    return a.cursorCreatedAt - b.cursorCreatedAt;
+  }
+  const aId = a.cursorId ?? "";
+  const bId = b.cursorId ?? "";
+  if (aId === bId) return 0;
+  return aId < bId ? -1 : 1;
+}
+
+const subscribedCommentSchema = z.object({
+  id: z.string(),
+  boardId: z.string(),
+  feedbackItemId: z.string(),
+  authorName: z.string().optional(),
+  authorRole: z.literal("team").optional(),
+  body: z.string().optional(),
+  visibility: z.enum(["public", "hidden", "removed"]),
+  withdrawn: z.boolean(),
+  withdrawnAt: z.number().optional(),
+  version: z.number(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  editedAt: z.number().optional(),
+  canEdit: z.boolean(),
+  canWithdraw: z.boolean(),
+});
+
+const subscribedCommentsPageSchema = z.object({
+  boardId: z.string(),
+  feedbackItemId: z.string(),
+  discussionsEnabled: z.boolean(),
+  canComment: z.boolean(),
+  commentCount: z.number(),
+  comments: z.array(subscribedCommentSchema),
+  hasOlder: z.boolean(),
+  olderBeforeCreatedAt: z.number().optional(),
+  olderBeforeId: z.string().optional(),
+  hasNewer: z.boolean(),
+  newerAfterCreatedAt: z.number().optional(),
+  newerAfterId: z.string().optional(),
+  targetFound: z.boolean().optional(),
+});
+
+function toSubscribedComment(raw: z.infer<typeof subscribedCommentSchema>): PublicComment {
+  return {
+    id: raw.id,
+    boardId: raw.boardId,
+    feedbackItemId: raw.feedbackItemId,
+    visibility: raw.visibility,
+    withdrawn: raw.withdrawn,
+    version: raw.version,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+    canEdit: raw.canEdit,
+    canWithdraw: raw.canWithdraw,
+    ...(raw.authorName !== undefined ? { authorName: raw.authorName } : {}),
+    ...(raw.authorRole !== undefined ? { authorRole: raw.authorRole } : {}),
+    ...(raw.body !== undefined ? { body: raw.body } : {}),
+    ...(raw.withdrawnAt !== undefined ? { withdrawnAt: raw.withdrawnAt } : {}),
+    ...(raw.editedAt !== undefined ? { editedAt: raw.editedAt } : {}),
+  };
+}
+
+function readSubscribedCommentsPage(
+  results: Record<string, unknown>,
+  key: string,
+): ListCommentsResult | null | undefined {
+  const value = results[key];
+  if (value === undefined) return undefined;
+  if (value === null || value instanceof Error) return null;
+  const parsed = subscribedCommentsPageSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+  return {
+    boardId: data.boardId,
+    feedbackItemId: data.feedbackItemId,
+    discussionsEnabled: data.discussionsEnabled,
+    canComment: data.canComment,
+    commentCount: data.commentCount,
+    comments: data.comments.map(toSubscribedComment),
+    hasOlder: data.hasOlder,
+    hasNewer: data.hasNewer,
+    ...(data.olderBeforeCreatedAt !== undefined
+      ? { olderBeforeCreatedAt: data.olderBeforeCreatedAt }
+      : {}),
+    ...(data.olderBeforeId !== undefined ? { olderBeforeId: data.olderBeforeId } : {}),
+    ...(data.newerAfterCreatedAt !== undefined
+      ? { newerAfterCreatedAt: data.newerAfterCreatedAt }
+      : {}),
+    ...(data.newerAfterId !== undefined ? { newerAfterId: data.newerAfterId } : {}),
+    ...(data.targetFound !== undefined ? { targetFound: data.targetFound } : {}),
+  };
+}
+
 function ItemRouteView({
   boardSlug,
   itemSlug,
+  hash,
   configured,
   boards,
   fallbackBoard,
@@ -263,6 +399,7 @@ function ItemRouteView({
 }: {
   boardSlug: string;
   itemSlug: string;
+  hash: string;
   configured: boolean;
   boards: readonly PortalBoard[];
   fallbackBoard: PortalBoard | null;
@@ -286,6 +423,157 @@ function ItemRouteView({
   const setVoteMutation = useMutation(api.portal.setVote);
   const [busyVote, setBusyVote] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
+  const createComment = useMutation(api.comments.create);
+  const editComment = useMutation(api.comments.edit);
+  const withdrawComment = useMutation(api.comments.withdraw);
+
+  const highlightedCommentId = parseCommentHash(hash);
+  const [anchorQueryId, setAnchorQueryId] = useState<string | undefined>(
+    () => highlightedCommentId ?? undefined,
+  );
+  const [observedHighlightId, setObservedHighlightId] = useState<string | null>(
+    () => highlightedCommentId,
+  );
+  const activeAnchorId = anchorQueryId;
+  const [extraCursors, setExtraCursors] = useState<readonly CommentPageCursor[]>([]);
+  const [lastLiveWindow, setLastLiveWindow] = useState<{
+    anchorKey: string | undefined;
+    first: { createdAt: number; id: string } | null;
+    commentCount: number;
+  }>({
+    anchorKey: activeAnchorId,
+    first: null,
+    commentCount: 0,
+  });
+
+  const rawItem = configured
+    ? queriedItem !== undefined
+      ? queriedItem
+      : fallbackItem
+    : fallbackItem;
+
+  const commentsPage = useQuery(
+    api.comments.list,
+    configured && rawItem
+      ? {
+          boardSlug,
+          itemSlug,
+          limit: COMMUNITY_QUERY_LIMITS.defaultCommentsLimit,
+          ...(activeAnchorId ? { targetCommentId: activeAnchorId } : {}),
+        }
+      : "skip",
+  );
+
+  const activeExtraCursors = useMemo(
+    () => extraCursors.filter((cursor) => cursor.anchorKey === activeAnchorId),
+    [extraCursors, activeAnchorId],
+  );
+  const activeOlderCursors = activeExtraCursors.filter((cursor) => cursor.direction === "older");
+  const activeNewerCursors = activeExtraCursors.filter((cursor) => cursor.direction === "newer");
+
+  // Keep every loaded older/newer page live-subscribed so remote edits, withdrawals, and
+  // revoked staff badges propagate immediately without stale one-shot caches.
+  const extraQueries = useMemo(() => {
+    const map: RequestForQueries = {};
+    if (!configured || !rawItem) return map;
+    for (const cursor of activeExtraCursors) {
+      map[cursor.key] = {
+        query: api.comments.list,
+        args:
+          cursor.direction === "older"
+            ? {
+                boardSlug,
+                itemSlug,
+                limit: cursor.limit,
+                beforeCreatedAt: cursor.cursorCreatedAt,
+                ...(cursor.cursorId !== undefined ? { beforeId: cursor.cursorId } : {}),
+              }
+            : {
+                boardSlug,
+                itemSlug,
+                limit: cursor.limit,
+                afterCreatedAt: cursor.cursorCreatedAt,
+                ...(cursor.cursorId !== undefined ? { afterId: cursor.cursorId } : {}),
+              },
+      };
+    }
+    return map;
+  }, [configured, rawItem, activeExtraCursors, boardSlug, itemSlug]);
+
+  const extraResults: Record<string, unknown> = useQueries(extraQueries);
+
+  if (commentsPage) {
+    const nextFirst = commentsPage.comments[0]
+      ? { createdAt: commentsPage.comments[0].createdAt, id: commentsPage.comments[0].id }
+      : null;
+    const sameAnchor = lastLiveWindow.anchorKey === activeAnchorId;
+    const prevFirst = sameAnchor ? lastLiveWindow.first : null;
+    const prevCount = sameAnchor ? lastLiveWindow.commentCount : 0;
+    const windowChanged =
+      !sameAnchor ||
+      prevFirst?.id !== nextFirst?.id ||
+      prevFirst?.createdAt !== nextFirst?.createdAt ||
+      prevCount !== commentsPage.commentCount;
+    if (windowChanged) {
+      // When new replies shift the latest window forward, maintain a live-subscribed older
+      // boundary cursor so scrolled-off comments stay visible and receive live updates.
+      if (
+        sameAnchor &&
+        !activeAnchorId &&
+        !commentsPage.hasNewer &&
+        commentsPage.hasOlder &&
+        commentsPage.commentCount > prevCount &&
+        prevFirst &&
+        nextFirst &&
+        compareCommentsChronological(nextFirst, prevFirst) > 0
+      ) {
+        const delta = Math.max(1, commentsPage.commentCount - prevCount);
+        setExtraCursors((current) => {
+          const existingAutoIndex = current.findIndex(
+            (entry) => entry.auto && entry.anchorKey === activeAnchorId,
+          );
+          if (existingAutoIndex >= 0) {
+            const existing = current[existingAutoIndex];
+            if (existing && existing.limit < COMMUNITY_QUERY_LIMITS.maxCommentsLimit) {
+              const nextLimit = Math.min(
+                COMMUNITY_QUERY_LIMITS.maxCommentsLimit,
+                existing.limit + delta,
+              );
+              const updated: CommentPageCursor = {
+                ...existing,
+                cursorCreatedAt: nextFirst.createdAt,
+                cursorId: nextFirst.id,
+                limit: nextLimit,
+              };
+              return current.map((entry, index) => (index === existingAutoIndex ? updated : entry));
+            }
+          }
+          const frozen = current.map((entry) =>
+            entry.auto && entry.anchorKey === activeAnchorId ? { ...entry, auto: false } : entry,
+          );
+          const autoKey = `auto-older:${activeAnchorId ?? ""}:${nextFirst.createdAt}:${nextFirst.id}`;
+          if (frozen.some((entry) => entry.key === autoKey)) return frozen;
+          return [
+            ...frozen,
+            {
+              key: autoKey,
+              anchorKey: activeAnchorId,
+              direction: "older",
+              cursorCreatedAt: nextFirst.createdAt,
+              cursorId: nextFirst.id,
+              limit: Math.min(COMMUNITY_QUERY_LIMITS.maxCommentsLimit, delta),
+              auto: true,
+            },
+          ];
+        });
+      }
+      setLastLiveWindow({
+        anchorKey: activeAnchorId,
+        first: nextFirst,
+        commentCount: commentsPage.commentCount,
+      });
+    }
+  }
 
   if (configured && !fallbackBoard && boardPage === undefined) {
     return (
@@ -336,11 +624,6 @@ function ItemRouteView({
   const votingMode: BoardVotingMode = configured
     ? (boardPage?.votingMode ?? activeBoard.votingMode ?? "positive")
     : (activeBoard.votingMode ?? "positive");
-  const rawItem = configured
-    ? queriedItem !== undefined
-      ? queriedItem
-      : fallbackItem
-    : fallbackItem;
   const activeItem =
     rawItem && !configured
       ? applyLocalDemoVote(
@@ -380,6 +663,162 @@ function ItemRouteView({
     }
   };
 
+  const olderComments: PublicComment[] = [];
+  for (const cursor of activeOlderCursors) {
+    const page = readSubscribedCommentsPage(extraResults, cursor.key);
+    if (page) olderComments.push(...page.comments);
+  }
+  const newerComments: PublicComment[] = [];
+  for (const cursor of activeNewerCursors) {
+    const page = readSubscribedCommentsPage(extraResults, cursor.key);
+    if (page) newerComments.push(...page.comments);
+  }
+  const liveComments = commentsPage?.comments ?? [];
+  const mergedComments = mergeChronologicalComments(olderComments, liveComments, newerComments);
+
+  if (highlightedCommentId !== observedHighlightId) {
+    setObservedHighlightId(highlightedCommentId);
+    if (
+      highlightedCommentId &&
+      !mergedComments.some((comment) => comment.id === highlightedCommentId)
+    ) {
+      setAnchorQueryId(highlightedCommentId);
+    }
+  }
+
+  const earliestOlderCursor =
+    activeOlderCursors.length > 0
+      ? activeOlderCursors.reduce((earliest, candidate) =>
+          compareCursorBoundaries(candidate, earliest) < 0 ? candidate : earliest,
+        )
+      : undefined;
+  const earliestOlderPage = earliestOlderCursor
+    ? readSubscribedCommentsPage(extraResults, earliestOlderCursor.key)
+    : undefined;
+  const loadingOlder = Boolean(earliestOlderCursor && earliestOlderPage === undefined);
+  const hasOlder = earliestOlderCursor
+    ? earliestOlderPage === undefined
+      ? true
+      : (earliestOlderPage?.hasOlder ?? false)
+    : (commentsPage?.hasOlder ?? false);
+  const olderBeforeCreatedAt = earliestOlderCursor
+    ? earliestOlderPage?.olderBeforeCreatedAt
+    : commentsPage?.olderBeforeCreatedAt;
+  const olderBeforeId = earliestOlderCursor
+    ? earliestOlderPage?.olderBeforeId
+    : commentsPage?.olderBeforeId;
+
+  const latestNewerCursor =
+    activeNewerCursors.length > 0
+      ? activeNewerCursors.reduce((latest, candidate) =>
+          compareCursorBoundaries(candidate, latest) > 0 ? candidate : latest,
+        )
+      : undefined;
+  const latestNewerPage = latestNewerCursor
+    ? readSubscribedCommentsPage(extraResults, latestNewerCursor.key)
+    : undefined;
+  const loadingNewer = Boolean(latestNewerCursor && latestNewerPage === undefined);
+  const hasNewer = latestNewerCursor
+    ? latestNewerPage === undefined
+      ? true
+      : (latestNewerPage?.hasNewer ?? false)
+    : (commentsPage?.hasNewer ?? false);
+  const newerAfterCreatedAt = latestNewerCursor
+    ? latestNewerPage?.newerAfterCreatedAt
+    : commentsPage?.newerAfterCreatedAt;
+  const newerAfterId = latestNewerCursor
+    ? latestNewerPage?.newerAfterId
+    : commentsPage?.newerAfterId;
+
+  const jumpToLatest = () => {
+    setAnchorQueryId(undefined);
+    setExtraCursors([]);
+    if (hash) {
+      onNavigate(itemPath(boardSlug, itemSlug));
+    }
+  };
+
+  const handleLoadOlder = async () => {
+    if (!hasOlder || loadingOlder || olderBeforeCreatedAt === undefined) return;
+    const key = `older:${activeAnchorId ?? ""}:${olderBeforeCreatedAt}:${olderBeforeId ?? ""}`;
+    setExtraCursors((current) =>
+      current.some((entry) => entry.key === key)
+        ? current
+        : [
+            ...current,
+            {
+              key,
+              anchorKey: activeAnchorId,
+              direction: "older",
+              cursorCreatedAt: olderBeforeCreatedAt,
+              ...(olderBeforeId !== undefined ? { cursorId: olderBeforeId } : {}),
+              limit: COMMUNITY_QUERY_LIMITS.defaultCommentsLimit,
+            },
+          ],
+    );
+  };
+
+  const handleLoadNewer = async () => {
+    if (!hasNewer || loadingNewer || newerAfterCreatedAt === undefined) return;
+    const key = `newer:${activeAnchorId ?? ""}:${newerAfterCreatedAt}:${newerAfterId ?? ""}`;
+    setExtraCursors((current) =>
+      current.some((entry) => entry.key === key)
+        ? current
+        : [
+            ...current,
+            {
+              key,
+              anchorKey: activeAnchorId,
+              direction: "newer",
+              cursorCreatedAt: newerAfterCreatedAt,
+              ...(newerAfterId !== undefined ? { cursorId: newerAfterId } : {}),
+              limit: COMMUNITY_QUERY_LIMITS.defaultCommentsLimit,
+            },
+          ],
+    );
+  };
+
+  const discussion: DiscussionController | undefined =
+    configured && activeItem
+      ? {
+          loading: commentsPage === undefined,
+          comments: mergedComments,
+          commentCount: commentsPage?.commentCount ?? activeItem.commentCount,
+          discussionsEnabled: commentsPage?.discussionsEnabled ?? false,
+          canComment: commentsPage?.canComment ?? false,
+          hasOlder,
+          loadingOlder,
+          onLoadOlder: handleLoadOlder,
+          hasNewer,
+          loadingNewer,
+          onLoadNewer: handleLoadNewer,
+          onJumpToLatest: jumpToLatest,
+          onCreateComment: async ({ body, requestId }) => {
+            if (!commentsPage) {
+              throw new Error("Discussion is still loading.");
+            }
+            const created = await createComment({
+              boardId: commentsPage.boardId,
+              feedbackItemId: commentsPage.feedbackItemId,
+              body,
+              requestId,
+            });
+            if (hasNewer || activeAnchorId) {
+              setAnchorQueryId(undefined);
+              setExtraCursors((current) =>
+                current.filter((cursor) => cursor.direction !== "newer"),
+              );
+            }
+            return created;
+          },
+          onEditComment: async ({ commentId, body, expectedVersion }) =>
+            editComment({ commentId, body, expectedVersion }),
+          onWithdrawComment: async ({ commentId, expectedVersion }) => {
+            await withdrawComment({ commentId, expectedVersion });
+          },
+        }
+      : undefined;
+
   return (
     <PortalShell
       branding={boardBranding}
@@ -400,6 +839,11 @@ function ItemRouteView({
         onDismissVoteError={() => setVoteError(null)}
         onVote={(item, direction) => void handleVote(item, direction)}
         onNavigate={onNavigate}
+        viewer={viewer}
+        canSignIn={canSignIn}
+        onOpenSignIn={onOpenSignIn}
+        highlightedCommentId={highlightedCommentId}
+        discussion={discussion}
       />
       {authDialogs}
     </PortalShell>
@@ -905,7 +1349,7 @@ function PortalStatusView({
   const viewer = useQuery(api.auth.viewer, {}) as PortalViewer | undefined;
   const updateDisplayName = useMutation(api.participants.updateDisplayName);
   const connection = useConvexConnectionState();
-  const { route, navigate, replaceRoute } = usePortalNavigation();
+  const { route, hash, navigate, replaceRoute } = usePortalNavigation();
   const [demoVotes, setDemoVotes] = useState<ReadonlyMap<string, ViewerVote>>(() => new Map());
   const [signInOpen, setSignInOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -1085,6 +1529,7 @@ function PortalStatusView({
         key={`${route.boardSlug}/${route.itemSlug}`}
         boardSlug={route.boardSlug}
         itemSlug={route.itemSlug}
+        hash={hash}
         configured={status.configured}
         boards={status.boards}
         fallbackBoard={fallbackBoard}

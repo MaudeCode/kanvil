@@ -3,9 +3,12 @@ import { exampleBoards, exampleFeedbackItems } from "../../convex/exampleContent
 import {
   boardPath,
   collectBoardCategories,
+  commentAnchorId,
+  commentPath,
   filterBoards,
   filterFeedbackItems,
   itemPath,
+  parseCommentHash,
   parsePortalLocation,
   serializePortalLocation,
 } from "./filters.ts";
@@ -116,6 +119,15 @@ describe("community multi-board routing and filters", () => {
     ).toBe("/xenon?sort=top&q=reader&status=under_review&kind=suggestion&category=Reading");
     expect(boardPath("xenon", "changelog")).toBe("/xenon/changelog");
     expect(itemPath("xenon", "vertical-tab-groups-sync")).toBe("/xenon/p/vertical-tab-groups-sync");
+    expect(commentAnchorId("c-vtg-2")).toBe("comment-c-vtg-2");
+    expect(commentPath("xenon", "vertical-tab-groups-sync", "c-vtg-2")).toBe(
+      "/xenon/p/vertical-tab-groups-sync#comment-c-vtg-2",
+    );
+    expect(parseCommentHash("#comment-c-vtg-2")).toBe("c-vtg-2");
+    expect(parseCommentHash("comment-abc_123:4")).toBe("abc_123:4");
+    expect(parseCommentHash("#other-anchor")).toBeNull();
+    expect(parseCommentHash("#comment-../evil")).toBeNull();
+    expect(parseCommentHash(`#comment-${"a".repeat(200)}`)).toBeNull();
 
     expect(parsePortalLocation("/manage", "?board=xenon&action=board_grant.grant&q=alex")).toEqual({
       kind: "manage",
