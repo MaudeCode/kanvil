@@ -33,6 +33,7 @@ import {
 } from "./exampleContent";
 import { convexId } from "./participantsHelpers";
 import {
+  COMMUNITY_NOTIFICATIONS_BASE_PATH,
   COMMUNITY_NOTIFICATION_LIMITS,
   buildSafeNotificationSummary,
   canManageBoard,
@@ -50,7 +51,67 @@ import {
   validateBoundedText,
   validateRateLimitNumber,
 } from "./policy";
+import type { CommunityMailMessage } from "./mail";
 import { redactSensitiveText } from "./redaction";
+
+const STATUS_LABELS: Record<FeedbackStatus, string> = {
+  under_review: "Under consideration",
+  planned: "Planned",
+  in_progress: "In progress",
+  shipped: "Shipped",
+};
+
+export function buildNotificationEmailMessage(
+  dispatch: ClaimedDeliveryDispatch,
+  origins: { readonly siteUrl: string; readonly convexSiteUrl: string },
+): CommunityMailMessage {
+  const baseItemPath = `/${encodeURIComponent(dispatch.boardSlug)}/p/${encodeURIComponent(dispatch.itemSlug)}`;
+  const publicPermalink =
+    dispatch.eventKind === "comment_created" && dispatch.commentId
+      ? `${origins.siteUrl}${baseItemPath}#comment-${encodeURIComponent(dispatch.commentId)}`
+      : `${origins.siteUrl}${baseItemPath}`;
+
+  const requestUnsubscribeUrl = `${origins.siteUrl}/unsubscribe?token=${encodeURIComponent(dispatch.requestUnsubscribeToken)}`;
+  const allUnsubscribeUrl = `${origins.siteUrl}/unsubscribe?token=${encodeURIComponent(dispatch.allUnsubscribeToken)}`;
+  const oneClickUnsubscribeUrl = `${origins.convexSiteUrl}${COMMUNITY_NOTIFICATIONS_BASE_PATH}/unsubscribe?token=${encodeURIComponent(dispatch.requestUnsubscribeToken)}`;
+
+  let subject: string;
+  let introLine: string;
+
+  if (dispatch.eventKind === "comment_created") {
+    subject = `[${dispatch.boardName}] New reply on "${dispatch.itemTitle}"`;
+    introLine = `${dispatch.actorDisplayName} posted a reply on "${dispatch.itemTitle}":`;
+  } else if (dispatch.eventKind === "status_changed") {
+    const nextLabel = dispatch.toStatus ? STATUS_LABELS[dispatch.toStatus] : "Updated";
+    subject = `[${dispatch.boardName}] Status updated to ${nextLabel}: "${dispatch.itemTitle}"`;
+    introLine = `Status changed to ${nextLabel} on "${dispatch.itemTitle}".`;
+  } else {
+    const tag = dispatch.releaseTag ? ` (${dispatch.releaseTag})` : "";
+    subject = `[${dispatch.boardName}] Released${tag}: "${dispatch.itemTitle}"`;
+    introLine = `A release update${tag} was published for "${dispatch.itemTitle}".`;
+  }
+
+  const lines = [
+    introLine,
+    "",
+    ...(dispatch.summaryExcerpt ? [dispatch.summaryExcerpt, ""] : []),
+    `View update: ${publicPermalink}`,
+    "",
+    `Stop updates for this request: ${requestUnsubscribeUrl}`,
+    `Turn off all activity emails: ${allUnsubscribeUrl}`,
+  ];
+
+  return {
+    to: dispatch.recipientEmail,
+    subject,
+    text: lines.join("\n"),
+    idempotencyKey: dispatch.idempotencyKey,
+    headers: {
+      "List-Unsubscribe": `<${oneClickUnsubscribeUrl}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
+  };
+}
 
 const betterAuthRecipientSchema = z
   .object({
@@ -219,10 +280,26 @@ export type NotificationEventInput =
       readonly nowMs?: number;
     };
 
-function generateOpaqueToken(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+async function deriveDeterministicUnsubscribeToken(
+  secret: string,
+  baseIdempotencyKey: string,
+  scope: NotificationUnsubscribeScope,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(`kanvil-community-unsubscribe-v1:${secret}`),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`${baseIdempotencyKey}:${scope}`),
+  );
+  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 async function hashUnsubscribeToken(rawToken: string): Promise<string> {
@@ -602,9 +679,10 @@ export const processEventFanoutBatch = internalMutation({
   },
 });
 
-async function issueScopedUnsubscribeToken(
+async function ensureScopedUnsubscribeToken(
   ctx: MutationCtx,
   input: {
+    readonly rawToken: string;
     readonly authUserId: string;
     readonly scope: NotificationUnsubscribeScope;
     readonly boardId?: Id<"boards"> | undefined;
@@ -612,18 +690,27 @@ async function issueScopedUnsubscribeToken(
     readonly nowMs: number;
   },
 ): Promise<string> {
-  const rawToken = generateOpaqueToken();
-  const tokenHash = await hashUnsubscribeToken(rawToken);
-  await ctx.db.insert("notificationUnsubscribeTokens", {
-    tokenHash,
-    authUserId: input.authUserId,
-    scope: input.scope,
-    ...(input.boardId !== undefined ? { boardId: input.boardId } : {}),
-    ...(input.feedbackItemId !== undefined ? { feedbackItemId: input.feedbackItemId } : {}),
-    createdAt: input.nowMs,
-    expiresAt: input.nowMs + COMMUNITY_NOTIFICATION_LIMITS.unsubscribeTokenTtlMs,
-  });
-  return rawToken;
+  const tokenHash = await hashUnsubscribeToken(input.rawToken);
+  const existing = await ctx.db
+    .query("notificationUnsubscribeTokens")
+    .withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash))
+    .unique();
+  if (!existing) {
+    await ctx.db.insert("notificationUnsubscribeTokens", {
+      tokenHash,
+      authUserId: input.authUserId,
+      scope: input.scope,
+      ...(input.boardId !== undefined ? { boardId: input.boardId } : {}),
+      ...(input.feedbackItemId !== undefined ? { feedbackItemId: input.feedbackItemId } : {}),
+      createdAt: input.nowMs,
+      expiresAt: input.nowMs + COMMUNITY_NOTIFICATION_LIMITS.unsubscribeTokenTtlMs,
+    });
+  } else if (existing.expiresAt <= input.nowMs && existing.redeemedAt === undefined) {
+    await ctx.db.patch(convexId(existing), {
+      expiresAt: input.nowMs + COMMUNITY_NOTIFICATION_LIMITS.unsubscribeTokenTtlMs,
+    });
+  }
+  return input.rawToken;
 }
 
 async function suppressDelivery(
@@ -677,22 +764,27 @@ async function reclaimStuckSendingDeliveries(ctx: MutationCtx, nowMs: number): P
   }
 }
 
-// Atomically claims a bounded batch of due deliveries after rechecking live consent,
-// suspension, visibility, self-notification suppression, and verified email status.
-export const claimDeliveryBatch = internalMutation({
+// Atomically claims ONE due delivery immediately before its send after rechecking live
+// consent, suspension, visibility, self-notification suppression, and verified email status.
+// Preserves the complete provider payload (including deterministic unsubscribe tokens) across
+// retries so provider Idempotency-Key reconciliation never fails with 409 payload mismatch.
+export const claimNextDelivery = internalMutation({
   args: {
-    limit: v.optional(v.number()),
+    reclaimStuck: v.optional(v.boolean()),
+    maxScan: v.optional(v.number()),
   },
   returns: v.object({
-    claimed: v.array(claimedDeliveryDispatchValidator),
+    claimed: v.union(v.null(), claimedDeliveryDispatchValidator),
     hasMoreDue: v.boolean(),
   }),
   handler: async (ctx, args) => {
     const now = Date.now();
-    await reclaimStuckSendingDeliveries(ctx, now);
+    if (args.reclaimStuck) {
+      await reclaimStuckSendingDeliveries(ctx, now);
+    }
 
-    const limit = Math.min(
-      Math.max(1, Math.trunc(args.limit ?? COMMUNITY_NOTIFICATION_LIMITS.deliveryBatchSize)),
+    const scanLimit = Math.min(
+      Math.max(1, Math.trunc(args.maxScan ?? COMMUNITY_NOTIFICATION_LIMITS.deliveryBatchSize)),
       COMMUNITY_NOTIFICATION_LIMITS.deliveryBatchSize,
     );
 
@@ -703,24 +795,25 @@ export const claimDeliveryBatch = internalMutation({
           q.eq("status", "queued").lte("nextAttemptAt", now),
         )
         .order("asc")
-        .take(limit + 1),
+        .take(scanLimit + 1),
       ctx.db
         .query("notificationDeliveries")
         .withIndex("by_status_and_next_attempt_at", (q) =>
           q.eq("status", "retry_scheduled").lte("nextAttemptAt", now),
         )
         .order("asc")
-        .take(limit + 1),
+        .take(scanLimit + 1),
     ]);
 
     const combined = [...dueQueued, ...dueRetry];
     combined.sort((a, b) => (a.nextAttemptAt ?? a.createdAt) - (b.nextAttemptAt ?? b.createdAt));
-    const hasMoreDue = combined.length > limit;
-    const candidates = combined.slice(0, limit);
+    const hasOverflow = combined.length > scanLimit;
+    const candidates = combined.slice(0, scanLimit);
+    const config = readCommunityAuthConfig();
 
-    const claimed: ClaimedDeliveryDispatch[] = [];
-
-    for (const delivery of candidates) {
+    for (let index = 0; index < candidates.length; index += 1) {
+      const delivery = candidates[index];
+      if (!delivery) continue;
       const deliveryId = convexId(delivery);
       const event = await ctx.db.get(delivery.eventId);
       if (!event) {
@@ -810,15 +903,22 @@ export const claimDeliveryBatch = internalMutation({
         continue;
       }
 
+      const baseIdempotencyKey = delivery.idempotencyKey.replace(/-r\d+$/, "");
+      const [rawRequestToken, rawAllToken] = await Promise.all([
+        deriveDeterministicUnsubscribeToken(config.secret, baseIdempotencyKey, "request"),
+        deriveDeterministicUnsubscribeToken(config.secret, baseIdempotencyKey, "all_activity"),
+      ]);
       const [requestUnsubscribeToken, allUnsubscribeToken] = await Promise.all([
-        issueScopedUnsubscribeToken(ctx, {
+        ensureScopedUnsubscribeToken(ctx, {
+          rawToken: rawRequestToken,
           authUserId: delivery.recipientAuthUserId,
           scope: "request",
           boardId: convexId(board),
           feedbackItemId: convexId(item),
           nowMs: now,
         }),
-        issueScopedUnsubscribeToken(ctx, {
+        ensureScopedUnsubscribeToken(ctx, {
+          rawToken: rawAllToken,
           authUserId: delivery.recipientAuthUserId,
           scope: "all_activity",
           nowMs: now,
@@ -826,41 +926,70 @@ export const claimDeliveryBatch = internalMutation({
       ]);
 
       const nextAttemptCount = delivery.attemptCount + 1;
-      await ctx.db.patch(deliveryId, {
-        status: "sending",
-        attemptCount: nextAttemptCount,
-        lastAttemptAt: now,
-        leaseExpiresAt: now + COMMUNITY_NOTIFICATION_LIMITS.sendingLeaseMs,
-        updatedAt: now,
-      });
-
       const liveSummary =
         event.eventKind === "comment_created" && comment
           ? buildSafeNotificationSummary(comment.body)
           : event.summaryExcerpt;
+      const frozenSummary = delivery.summaryExcerpt ?? liveSummary;
 
-      claimed.push({
+      const baseDispatch: ClaimedDeliveryDispatch = {
         deliveryId,
         attemptCount: nextAttemptCount,
         idempotencyKey: delivery.idempotencyKey,
         eventKind: event.eventKind,
         recipientEmail: parsedUser.data.email.trim(),
-        boardSlug: board.slug,
-        boardName: board.name,
-        itemSlug: item.slug,
-        itemTitle: item.title,
+        boardSlug: delivery.boardSlug,
+        boardName: delivery.boardName,
+        itemSlug: delivery.itemSlug,
+        itemTitle: delivery.itemTitle,
         ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
         actorDisplayName: event.actorDisplayName,
-        summaryExcerpt: liveSummary,
+        summaryExcerpt: frozenSummary,
         ...(event.fromStatus !== undefined ? { fromStatus: event.fromStatus } : {}),
         ...(event.toStatus !== undefined ? { toStatus: event.toStatus } : {}),
         ...(event.releaseTag !== undefined ? { releaseTag: event.releaseTag } : {}),
         requestUnsubscribeToken,
         allUnsubscribeToken,
+      };
+
+      const rendered = buildNotificationEmailMessage(baseDispatch, {
+        siteUrl: config.siteUrl,
+        convexSiteUrl: config.convexSiteUrl,
       });
+      const payloadHash = await sha256Hex(
+        JSON.stringify({
+          to: rendered.to,
+          subject: rendered.subject,
+          text: rendered.text,
+          headers: rendered.headers ?? null,
+        }),
+      );
+      const effectiveIdempotencyKey =
+        delivery.lastPayloadHash !== undefined && delivery.lastPayloadHash !== payloadHash
+          ? `${baseIdempotencyKey}-r${nextAttemptCount}`
+          : delivery.idempotencyKey;
+
+      await ctx.db.patch(deliveryId, {
+        status: "sending",
+        attemptCount: nextAttemptCount,
+        idempotencyKey: effectiveIdempotencyKey,
+        summaryExcerpt: frozenSummary,
+        lastPayloadHash: payloadHash,
+        lastAttemptAt: now,
+        leaseExpiresAt: now + COMMUNITY_NOTIFICATION_LIMITS.sendingLeaseMs,
+        updatedAt: now,
+      });
+
+      return {
+        claimed: {
+          ...baseDispatch,
+          idempotencyKey: effectiveIdempotencyKey,
+        },
+        hasMoreDue: index + 1 < candidates.length || hasOverflow,
+      };
     }
 
-    return { claimed, hasMoreDue };
+    return { claimed: null, hasMoreDue: hasOverflow };
   },
 });
 

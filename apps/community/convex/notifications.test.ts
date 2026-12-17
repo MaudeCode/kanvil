@@ -85,6 +85,7 @@ function createHarness() {
 
   const sentOtpMail: CapturedMail[] = [];
   const sentNotificationMail: CapturedMail[] = [];
+  const attemptedNotificationMail: CapturedMail[] = [];
   let mailBehavior: "ok" | "timeout" | "server_error" | "client_error" = "ok";
   let onNotificationAttempt: (() => void) | null = null;
 
@@ -94,8 +95,16 @@ function createHarness() {
       const idempotencyKey = req.headers.get("idempotency-key");
       const parsed = resendPayloadSchema.parse(await req.json());
       const isNotification = Boolean(idempotencyKey);
+      const record: CapturedMail = {
+        to: parsed.to[0] ?? "",
+        subject: parsed.subject,
+        text: parsed.text,
+        idempotencyKey,
+        headers: parsed.headers ?? {},
+      };
 
       if (isNotification) {
+        attemptedNotificationMail.push(record);
         if (onNotificationAttempt) {
           const notify = onNotificationAttempt;
           onNotificationAttempt = null;
@@ -126,13 +135,6 @@ function createHarness() {
         }
       }
 
-      const record: CapturedMail = {
-        to: parsed.to[0] ?? "",
-        subject: parsed.subject,
-        text: parsed.text,
-        idempotencyKey,
-        headers: parsed.headers ?? {},
-      };
       if (isNotification) {
         sentNotificationMail.push(record);
       } else {
@@ -221,6 +223,7 @@ function createHarness() {
     registerVerifiedMember,
     sentOtpMail,
     sentNotificationMail,
+    attemptedNotificationMail,
     setMailBehavior: (next: "ok" | "timeout" | "server_error" | "client_error") => {
       mailBehavior = next;
     },
@@ -382,6 +385,7 @@ describe("community subscriptions and consent-based email notifications", () => 
       t,
       registerVerifiedMember,
       sentNotificationMail,
+      attemptedNotificationMail,
       setMailBehavior,
       runScheduledBatch,
       waitForNextMailAttempt,
@@ -390,6 +394,7 @@ describe("community subscriptions and consent-based email notifications", () => 
     const maintainer = await registerVerifiedMember("maint@example.test", "Xenon Maintainer");
     const alice = await registerVerifiedMember("alice@example.test", "Alice");
     const bob = await registerVerifiedMember("bob@example.test", "Bob");
+    const carol = await registerVerifiedMember("carol@example.test", "Carol");
 
     const issued = await t.mutation(internal.access.issueBootstrapToken, {});
     await owner.client.mutation(api.access.claimOwnerBootstrap, { token: issued.token });
@@ -431,6 +436,11 @@ describe("community subscriptions and consent-based email notifications", () => 
       feedbackItemId: xenonItem.id,
       following: true,
     });
+    await carol.client.mutation(api.notifications.setFollowing, {
+      boardId: xenon.boardId,
+      feedbackItemId: xenonItem.id,
+      following: true,
+    });
     await alice.client.mutation(api.notifications.setFollowing, {
       boardId: talaria.boardId,
       feedbackItemId: talariaItem.id,
@@ -438,8 +448,9 @@ describe("community subscriptions and consent-based email notifications", () => 
     });
 
     // Simulate mail timeout: public reply MUST succeed independently!
+    // While delivery #1 is in flight, delivery #2 must remain queued with NO lease until its turn.
     setMailBehavior("timeout");
-    const mailAttemptStarted = waitForNextMailAttempt();
+    const firstAttemptStarted = waitForNextMailAttempt();
     const reply = await bob.client.mutation(api.comments.create, {
       boardId: xenon.boardId,
       feedbackItemId: xenonItem.id,
@@ -448,14 +459,31 @@ describe("community subscriptions and consent-based email notifications", () => 
     expect(reply.id).toBeTruthy();
 
     // Run fanout to completion (schedules deliverDueBatch), start deliverDueBatch, wait until
-    // createResendMailAdapter has armed its timeout and entered fetch, then trigger the timeout.
+    // createResendMailAdapter has armed its timeout and entered fetch for the first delivery.
     await vi.advanceTimersByTimeAsync(1);
     await t.finishInProgressScheduledFunctions();
     await vi.advanceTimersByTimeAsync(1);
-    await mailAttemptStarted;
+    await firstAttemptStarted;
+
+    // Verify just-in-time single-delivery leasing: only ONE delivery is in "sending" with a lease;
+    // the second delivery is still "queued" without a lease so slow sends never expire queued leases.
+    const inFlightRows = await t.run(
+      async (ctx) => await ctx.db.query("notificationDeliveries").collect(),
+    );
+    expect(inFlightRows).toHaveLength(2);
+    expect(inFlightRows.filter((row) => row.status === "sending")).toHaveLength(1);
+    const waitingRow = inFlightRows.find((row) => row.status === "queued");
+    expect(waitingRow).toBeDefined();
+    expect(waitingRow!.leaseExpiresAt).toBeUndefined();
+
+    // Arm wait for delivery #2, let delivery #1 time out, then let delivery #2 time out as well.
+    const secondAttemptStarted = waitForNextMailAttempt();
+    await vi.advanceTimersByTimeAsync(COMMUNITY_NOTIFICATION_LIMITS.mailTimeoutMs + 100);
+    await secondAttemptStarted;
     await vi.advanceTimersByTimeAsync(COMMUNITY_NOTIFICATION_LIMITS.mailTimeoutMs + 100);
     await t.finishInProgressScheduledFunctions();
     expect(sentNotificationMail).toHaveLength(0);
+    expect(attemptedNotificationMail).toHaveLength(2);
 
     // Public/regular members cannot read operator delivery status.
     const forbiddenParticipant = await captureCommunityError(() =>
@@ -463,18 +491,19 @@ describe("community subscriptions and consent-based email notifications", () => 
     );
     expect(forbiddenParticipant.code).toBe("forbidden");
 
-    // Maintainer sees Xenon delivery failure, never sees recipient email or Talaria board.
+    // Maintainer sees Xenon delivery failures, never sees recipient email or Talaria board.
     const maintDeliveries = await maintainer.client.query(
       api.notifications.listOperatorDeliveries,
       {},
     );
-    expect(maintDeliveries.entries).toHaveLength(1);
+    expect(maintDeliveries.entries).toHaveLength(2);
     const failedEntry = maintDeliveries.entries[0]!;
     expect(failedEntry.status).toBe("retry_scheduled");
     expect(failedEntry.retryable).toBe(true);
     expect(failedEntry.attemptCount).toBe(1);
     expect(failedEntry.lastError).toContain("timed out");
-    expect(JSON.stringify(failedEntry)).not.toContain("alice@example.test");
+    expect(JSON.stringify(maintDeliveries.entries)).not.toContain("alice@example.test");
+    expect(JSON.stringify(maintDeliveries.entries)).not.toContain("carol@example.test");
     expect(Reflect.get(failedEntry, "recipientAuthUserId")).toBeUndefined();
 
     // Maintainer cannot query Talaria deliveries.
@@ -485,26 +514,26 @@ describe("community subscriptions and consent-based email notifications", () => 
     );
     expect(forbiddenOtherBoard.code).toBe("forbidden");
 
-    // Record the delivery's idempotency key from DB to prove retries reuse the identical key.
-    const storedBeforeRetry = await t.run(
-      async (ctx) => await ctx.db.query("notificationDeliveries").collect(),
+    // Provider recovers; advance past scheduled retry backoff -> delivers BOTH with bit-for-bit
+    // identical payloads (body, unsubscribe tokens, List-Unsubscribe header, and Idempotency-Key).
+    const firstAttemptByRecipient = new Map(
+      attemptedNotificationMail.map((mail) => [mail.to, mail]),
     );
-    const expectedIdempotencyKey = storedBeforeRetry[0]!.idempotencyKey;
-
-    // Provider recovers; advance to scheduled retry backoff (60s) -> delivers with identical idempotency key!
     setMailBehavior("ok");
     await vi.advanceTimersByTimeAsync(COMMUNITY_NOTIFICATION_LIMITS.retryBaseDelayMs + 1_000);
     await t.finishInProgressScheduledFunctions();
 
-    expect(sentNotificationMail).toHaveLength(1);
-    expect(sentNotificationMail[0]!.idempotencyKey).toBe(expectedIdempotencyKey);
+    expect(sentNotificationMail).toHaveLength(2);
+    for (const delivered of sentNotificationMail) {
+      expect(delivered).toEqual(firstAttemptByRecipient.get(delivered.to));
+    }
 
     const afterRecovery = await maintainer.client.query(
       api.notifications.listOperatorDeliveries,
       {},
     );
-    expect(afterRecovery.entries[0]!.status).toBe("sent");
-    expect(afterRecovery.entries[0]!.attemptCount).toBe(2);
+    expect(afterRecovery.entries.every((entry) => entry.status === "sent")).toBe(true);
+    expect(afterRecovery.entries.every((entry) => entry.attemptCount === 2)).toBe(true);
 
     // Non-retryable 400 error marks failed with retryable: false and rejects manual retry.
     setMailBehavior("client_error");

@@ -479,6 +479,8 @@ export default defineSchema({
     feedbackItemId: v.id("feedbackItems"),
     itemSlug: v.string(),
     itemTitle: v.string(),
+    summaryExcerpt: v.optional(v.string()),
+    lastPayloadHash: v.optional(v.string()),
     commentId: v.optional(v.id("feedbackComments")),
     recipientAuthUserId: v.string(),
     status: notificationDeliveryStatusValidator,

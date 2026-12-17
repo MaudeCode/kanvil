@@ -2,70 +2,12 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import { readCommunityAuthConfig } from "./authEnv";
-import type { FeedbackStatus } from "./exampleContent";
-import { CommunityMailDeliveryError, type CommunityMailMessage } from "./mail";
-import type { ClaimedDeliveryDispatch } from "./notifications";
-import { COMMUNITY_NOTIFICATIONS_BASE_PATH } from "./policy";
+import { CommunityMailDeliveryError } from "./mail";
+import { buildNotificationEmailMessage, type ClaimedDeliveryDispatch } from "./notifications";
+import { COMMUNITY_NOTIFICATION_LIMITS } from "./policy";
 import { redactSensitiveText } from "./redaction";
 
-const STATUS_LABELS: Record<FeedbackStatus, string> = {
-  under_review: "Under consideration",
-  planned: "Planned",
-  in_progress: "In progress",
-  shipped: "Shipped",
-};
-
-export function buildNotificationEmailMessage(
-  dispatch: ClaimedDeliveryDispatch,
-  origins: { readonly siteUrl: string; readonly convexSiteUrl: string },
-): CommunityMailMessage {
-  const baseItemPath = `/${encodeURIComponent(dispatch.boardSlug)}/p/${encodeURIComponent(dispatch.itemSlug)}`;
-  const publicPermalink =
-    dispatch.eventKind === "comment_created" && dispatch.commentId
-      ? `${origins.siteUrl}${baseItemPath}#comment-${encodeURIComponent(dispatch.commentId)}`
-      : `${origins.siteUrl}${baseItemPath}`;
-
-  const requestUnsubscribeUrl = `${origins.siteUrl}/unsubscribe?token=${encodeURIComponent(dispatch.requestUnsubscribeToken)}`;
-  const allUnsubscribeUrl = `${origins.siteUrl}/unsubscribe?token=${encodeURIComponent(dispatch.allUnsubscribeToken)}`;
-  const oneClickUnsubscribeUrl = `${origins.convexSiteUrl}${COMMUNITY_NOTIFICATIONS_BASE_PATH}/unsubscribe?token=${encodeURIComponent(dispatch.requestUnsubscribeToken)}`;
-
-  let subject: string;
-  let introLine: string;
-
-  if (dispatch.eventKind === "comment_created") {
-    subject = `[${dispatch.boardName}] New reply on "${dispatch.itemTitle}"`;
-    introLine = `${dispatch.actorDisplayName} posted a reply on "${dispatch.itemTitle}":`;
-  } else if (dispatch.eventKind === "status_changed") {
-    const nextLabel = dispatch.toStatus ? STATUS_LABELS[dispatch.toStatus] : "Updated";
-    subject = `[${dispatch.boardName}] Status updated to ${nextLabel}: "${dispatch.itemTitle}"`;
-    introLine = `Status changed to ${nextLabel} on "${dispatch.itemTitle}".`;
-  } else {
-    const tag = dispatch.releaseTag ? ` (${dispatch.releaseTag})` : "";
-    subject = `[${dispatch.boardName}] Released${tag}: "${dispatch.itemTitle}"`;
-    introLine = `A release update${tag} was published for "${dispatch.itemTitle}".`;
-  }
-
-  const lines = [
-    introLine,
-    "",
-    ...(dispatch.summaryExcerpt ? [dispatch.summaryExcerpt, ""] : []),
-    `View update: ${publicPermalink}`,
-    "",
-    `Stop updates for this request: ${requestUnsubscribeUrl}`,
-    `Turn off all activity emails: ${allUnsubscribeUrl}`,
-  ];
-
-  return {
-    to: dispatch.recipientEmail,
-    subject,
-    text: lines.join("\n"),
-    idempotencyKey: dispatch.idempotencyKey,
-    headers: {
-      "List-Unsubscribe": `<${oneClickUnsubscribeUrl}>`,
-      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-    },
-  };
-}
+export { buildNotificationEmailMessage };
 
 export const deliverDueBatch = internalAction({
   args: {
@@ -77,17 +19,35 @@ export const deliverDueBatch = internalAction({
     failed: v.number(),
   }),
   handler: async (ctx, args) => {
+    const batchLimit = Math.min(
+      Math.max(1, Math.trunc(args.limit ?? COMMUNITY_NOTIFICATION_LIMITS.deliveryBatchSize)),
+      COMMUNITY_NOTIFICATION_LIMITS.deliveryBatchSize,
+    );
     const batchArgs = args.limit !== undefined ? { limit: args.limit } : {};
-    const claimedResult: {
-      readonly claimed: ClaimedDeliveryDispatch[];
-      readonly hasMoreDue: boolean;
-    } = await ctx.runMutation(internal.notifications.claimDeliveryBatch, batchArgs);
-
     const config = readCommunityAuthConfig();
+
+    let attempted = 0;
     let sent = 0;
     let failed = 0;
+    let hasMoreDue = false;
 
-    for (const dispatch of claimedResult.claimed) {
+    for (let index = 0; index < batchLimit; index += 1) {
+      // Claim one due delivery right before its provider request so its lease only covers
+      // this single send attempt and cannot expire while waiting behind earlier slow sends.
+      const step: {
+        readonly claimed: ClaimedDeliveryDispatch | null;
+        readonly hasMoreDue: boolean;
+      } = await ctx.runMutation(internal.notifications.claimNextDelivery, {
+        reclaimStuck: index === 0,
+      });
+      hasMoreDue = step.hasMoreDue;
+      const dispatch = step.claimed;
+      if (!dispatch) {
+        break;
+      }
+
+      attempted += 1;
+
       if (!config.mailAdapter) {
         failed += 1;
         await ctx.runMutation(internal.notifications.recordDeliveryOutcome, {
@@ -138,12 +98,12 @@ export const deliverDueBatch = internalAction({
       }
     }
 
-    if (claimedResult.hasMoreDue) {
+    if (hasMoreDue) {
       await ctx.scheduler.runAfter(0, internal.notificationActions.deliverDueBatch, batchArgs);
     }
 
     return {
-      attempted: claimedResult.claimed.length,
+      attempted,
       sent,
       failed,
     };

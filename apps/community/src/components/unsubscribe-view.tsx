@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { AlertCircle, ArrowLeft, Check, LogIn } from "lucide-react";
+import { AlertCircle, Check, LogIn } from "lucide-react";
 import { t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
 import { Button } from "@kanvil/ui/button";
@@ -10,6 +10,7 @@ import { api } from "../../convex/_generated/api";
 import { formatCommunityError } from "../lib/auth-client.ts";
 import { itemPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { BackToDirectoryLink } from "./portal-shell.tsx";
 
 export function UnsubscribeView({
   token,
@@ -70,19 +71,7 @@ export function UnsubscribeView({
 
   return (
     <section className="flex max-w-lg flex-1 flex-col gap-5 animate-in fade-in-0">
-      <a
-        href="/"
-        onClick={(event) => {
-          if (isPlainLeftClick(event)) {
-            event.preventDefault();
-            onNavigate("/");
-          }
-        }}
-        className="inline-flex w-fit items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <ArrowLeft className="size-3.5" aria-hidden="true" />
-        <span>{t("community.directory.backToDirectory")}</span>
-      </a>
+      <BackToDirectoryLink onNavigate={onNavigate} />
 
       <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
         {t("community.notifications.unsubscribeHeading")}

@@ -2,7 +2,6 @@ import { Component, useState, type ErrorInfo, type FormEvent, type ReactNode } f
 import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   Inbox,
   LogIn,
@@ -54,7 +53,7 @@ import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
 import { ModerationReasonDialog, type ModerationActionRequest } from "./moderation-dialogs.tsx";
 import { ModerationQueueSection } from "./moderation-queue-section.tsx";
 import { NotificationDeliveriesSection } from "./notification-deliveries-section.tsx";
-import { BrandAvatar } from "./portal-shell.tsx";
+import { BackToDirectoryLink, BrandAvatar } from "./portal-shell.tsx";
 
 function labelAuditAction(action: string): string {
   switch (action) {
@@ -419,24 +418,6 @@ class ManagementErrorBoundary extends Component<
     }
     return this.props.children;
   }
-}
-
-function BackToDirectoryLink({ onNavigate }: { onNavigate: (path: string) => void }) {
-  return (
-    <a
-      href="/"
-      onClick={(event) => {
-        if (isPlainLeftClick(event)) {
-          event.preventDefault();
-          onNavigate("/");
-        }
-      }}
-      className="inline-flex w-fit items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <ArrowLeft className="size-3.5" aria-hidden="true" />
-      <span>{t("community.directory.backToDirectory")}</span>
-    </a>
-  );
 }
 
 function OwnerBootstrapSection({ onClaimed }: { onClaimed: () => void }) {

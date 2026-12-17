@@ -1,5 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, ChevronsUpDown, Languages, LayoutGrid, Monitor, Moon, Sun } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronsUpDown,
+  Languages,
+  LayoutGrid,
+  Monitor,
+  Moon,
+  Sun,
+} from "lucide-react";
 import {
   localeDetails,
   locales,
@@ -33,6 +42,24 @@ export interface PortalBranding {
   name: string;
   brandMarkUrl: string | null;
   accentColor: string | null;
+}
+
+export function BackToDirectoryLink({ onNavigate }: { onNavigate: (path: string) => void }) {
+  return (
+    <a
+      href="/"
+      onClick={(event) => {
+        if (isPlainLeftClick(event)) {
+          event.preventDefault();
+          onNavigate("/");
+        }
+      }}
+      className="inline-flex w-fit items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <ArrowLeft className="size-3.5" aria-hidden="true" />
+      <span>{t("community.directory.backToDirectory")}</span>
+    </a>
+  );
 }
 
 export function BrandAvatar({

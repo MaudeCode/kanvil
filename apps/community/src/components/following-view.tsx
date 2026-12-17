@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   AlertCircle,
-  ArrowLeft,
   BellOff,
   Check,
   Inbox,
@@ -21,6 +20,7 @@ import { Input } from "@kanvil/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
 import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
+import { Switch } from "@kanvil/ui/switch";
 import { api } from "../../convex/_generated/api";
 import { COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
 import { formatCommunityError } from "../lib/auth-client.ts";
@@ -32,26 +32,8 @@ import {
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
-import { BrandAvatar } from "./portal-shell.tsx";
+import { BackToDirectoryLink, BrandAvatar } from "./portal-shell.tsx";
 import { KindBadge, StatusPill } from "./status-badge.tsx";
-
-function BackToDirectoryLink({ onNavigate }: { onNavigate: (path: string) => void }) {
-  return (
-    <a
-      href="/"
-      onClick={(event) => {
-        if (isPlainLeftClick(event)) {
-          event.preventDefault();
-          onNavigate("/");
-        }
-      }}
-      className="inline-flex w-fit items-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <ArrowLeft className="size-3.5" aria-hidden="true" />
-      <span>{t("community.directory.backToDirectory")}</span>
-    </a>
-  );
-}
 
 function PreferenceToggleRow({
   id,
@@ -68,32 +50,23 @@ function PreferenceToggleRow({
   disabled?: boolean;
   onToggle: (next: boolean) => void;
 }) {
+  const labelId = `${id}-label`;
   return (
     <div className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <label htmlFor={id} className="text-sm font-medium text-foreground">
+        <label id={labelId} htmlFor={id} className="text-sm font-medium text-foreground">
           {label}
         </label>
         {hint && <p className="m-0 text-xs text-muted-foreground">{hint}</p>}
       </div>
-      <button
+      <Switch
         id={id}
-        type="button"
-        role="switch"
-        aria-checked={checked}
+        aria-labelledby={labelId}
+        checked={checked}
         disabled={disabled}
-        onClick={() => onToggle(!checked)}
-        className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 ${
-          checked ? "border-primary bg-primary" : "border-border bg-muted/80"
-        }`}
-      >
-        <span
-          aria-hidden="true"
-          className={`pointer-events-none block size-3.5 rounded-full bg-background shadow-xs transition-transform ${
-            checked ? "translate-x-4" : "translate-x-0"
-          }`}
-        />
-      </button>
+        onCheckedChange={onToggle}
+        className="mt-0.5"
+      />
     </div>
   );
 }
