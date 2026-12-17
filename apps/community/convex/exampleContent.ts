@@ -3,6 +3,32 @@ import { v } from "convex/values";
 export const feedbackKinds = ["bug", "feature", "suggestion"] as const;
 export type FeedbackKind = (typeof feedbackKinds)[number];
 
+export const boardVotingModes = ["up_down", "positive", "disabled"] as const;
+export type BoardVotingMode = (typeof boardVotingModes)[number];
+
+export const boardVotingModeValidator = v.union(
+  v.literal("up_down"),
+  v.literal("positive"),
+  v.literal("disabled"),
+);
+
+export const voteDirections = ["up", "down"] as const;
+export type VoteDirection = (typeof voteDirections)[number];
+
+export const voteDirectionValidator = v.union(v.literal("up"), v.literal("down"));
+
+export type ViewerVote = VoteDirection | null;
+export const viewerVoteValidator = v.union(v.literal("up"), v.literal("down"), v.null());
+
+export const feedbackSorts = ["recent", "top", "trending"] as const;
+export type FeedbackSort = (typeof feedbackSorts)[number];
+
+export const feedbackSortValidator = v.union(
+  v.literal("recent"),
+  v.literal("top"),
+  v.literal("trending"),
+);
+
 export const feedbackKindValidator = v.union(
   v.literal("bug"),
   v.literal("feature"),
@@ -50,6 +76,7 @@ export const boardValidator = v.object({
   brandMarkUrl: v.optional(v.string()),
   accentColor: v.optional(v.string()),
   categories: v.optional(v.array(v.string())),
+  votingMode: v.optional(boardVotingModeValidator),
   publishedItemCount: v.optional(v.number()),
 });
 
@@ -60,6 +87,7 @@ export interface PortalBoard {
   brandMarkUrl?: string;
   accentColor?: string;
   categories?: string[];
+  votingMode?: BoardVotingMode;
   publishedItemCount?: number;
 }
 
@@ -76,6 +104,12 @@ export const feedbackItemValidator = v.object({
   visibility: feedbackVisibilityValidator,
   version: v.number(),
   votes: v.number(),
+  upvotes: v.number(),
+  downvotes: v.number(),
+  affectedCount: v.number(),
+  netScore: v.number(),
+  trendingScore: v.number(),
+  viewerVote: viewerVoteValidator,
   commentCount: v.number(),
   authorName: v.string(),
   createdAt: v.number(),
@@ -97,6 +131,12 @@ export interface FeedbackItem {
   visibility: FeedbackVisibility;
   version: number;
   votes: number;
+  upvotes: number;
+  downvotes: number;
+  affectedCount: number;
+  netScore: number;
+  trendingScore: number;
+  viewerVote: ViewerVote;
   commentCount: number;
   authorName: string;
   createdAt: number;
@@ -114,6 +154,9 @@ export const similarFeedbackItemValidator = v.object({
   status: feedbackStatusValidator,
   category: v.string(),
   votes: v.number(),
+  affectedCount: v.number(),
+  netScore: v.number(),
+  trendingScore: v.number(),
   commentCount: v.number(),
   authorName: v.string(),
   createdAt: v.number(),
@@ -129,6 +172,9 @@ export interface SimilarFeedbackItem {
   status: FeedbackStatus;
   category: string;
   votes: number;
+  affectedCount: number;
+  netScore: number;
+  trendingScore: number;
   commentCount: number;
   authorName: string;
   createdAt: number;
@@ -177,6 +223,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 84,
+    upvotes: 84,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 84,
+    trendingScore: 28,
+    viewerVote: null,
     commentCount: 3,
     authorName: "Elena Vance",
     createdAt: referenceTime - 2 * day,
@@ -216,6 +268,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 61,
+    upvotes: 61,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 61,
+    trendingScore: 19,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Devon Patel",
     createdAt: referenceTime - 5 * day,
@@ -249,6 +307,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 43,
+    upvotes: 43,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 43,
+    trendingScore: 11,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Nadia Okafor",
     createdAt: referenceTime - 7 * day,
@@ -281,6 +345,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 52,
+    upvotes: 52,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 52,
+    trendingScore: 9,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Hannah Lindqvist",
     createdAt: referenceTime - 9 * day,
@@ -314,6 +384,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 96,
+    upvotes: 96,
+    downvotes: 0,
+    affectedCount: 96,
+    netScore: 96,
+    trendingScore: 6,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Alex Mercer",
     createdAt: referenceTime - 14 * day - 4 * hour,
@@ -348,6 +424,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 73,
+    upvotes: 73,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 73,
+    trendingScore: 4,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Sora Takahashi",
     createdAt: referenceTime - 21 * day,
@@ -382,6 +464,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 48,
+    upvotes: 48,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 48,
+    trendingScore: 22,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Maya Lin",
     createdAt: referenceTime - 3 * day,
@@ -415,6 +503,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 37,
+    upvotes: 37,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 37,
+    trendingScore: 10,
+    viewerVote: null,
     commentCount: 1,
     authorName: "Lucas Ferreira",
     createdAt: referenceTime - 8 * day,
@@ -442,6 +536,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 64,
+    upvotes: 64,
+    downvotes: 0,
+    affectedCount: 64,
+    netScore: 64,
+    trendingScore: 5,
+    viewerVote: null,
     commentCount: 1,
     authorName: "Priya Nair",
     createdAt: referenceTime - 16 * day,
@@ -470,6 +570,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 57,
+    upvotes: 57,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 57,
+    trendingScore: 25,
+    viewerVote: null,
     commentCount: 2,
     authorName: "Kieran Novak",
     createdAt: referenceTime - 4 * day,
@@ -503,6 +609,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 31,
+    upvotes: 31,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 31,
+    trendingScore: 8,
+    viewerVote: null,
     commentCount: 1,
     authorName: "Hana Sato",
     createdAt: referenceTime - 10 * day,
@@ -529,6 +641,12 @@ export const exampleFeedbackItems: readonly FeedbackItem[] = [
     visibility: "public",
     version: 1,
     votes: 69,
+    upvotes: 69,
+    downvotes: 0,
+    affectedCount: 0,
+    netScore: 69,
+    trendingScore: 3,
+    viewerVote: null,
     commentCount: 1,
     authorName: "Tessa Kowalski",
     createdAt: referenceTime - 18 * day,

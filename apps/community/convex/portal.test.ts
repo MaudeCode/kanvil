@@ -77,6 +77,12 @@ describe("community portal query", () => {
           visibility: "public",
           version: 1,
           votes: 12,
+          upvotes: 12,
+          downvotes: 0,
+          affectedCount: 0,
+          netScore: 12,
+          trendingScore: 0,
+          viewerVote: null,
           commentCount: 1,
           authorName: "Synthetic Tester",
           createdAt: 1_765_000_000_000,
@@ -167,6 +173,10 @@ describe("community portal query", () => {
       version: 1,
       updatedAt: 1_765_000_000_000,
     });
+    expect(Reflect.get(board ?? {}, "votingMode")).toBe("positive");
+    expect(Reflect.get(item ?? {}, "netScore")).toBe(1);
+    expect(Reflect.get(item ?? {}, "trendingScore")).toBe(0);
+    expect(Reflect.get(item ?? {}, "viewerVote")).toBeNull();
     expect(typeof Reflect.get(item ?? {}, "id")).toBe("string");
     expect(Reflect.get(item ?? {}, "authorHandle")).toBeUndefined();
 

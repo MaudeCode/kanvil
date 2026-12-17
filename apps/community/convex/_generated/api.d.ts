@@ -18,6 +18,7 @@ import type * as auth from "../auth.js";
 import type * as authComponent from "../authComponent.js";
 import type * as authEnv from "../authEnv.js";
 import type * as authz from "../authz.js";
+import type * as crons from "../crons.js";
 import type * as exampleContent from "../exampleContent.js";
 import type * as http from "../http.js";
 import type * as mail from "../mail.js";
@@ -41,6 +42,7 @@ declare const fullApi: ApiFromModules<{
   authComponent: typeof authComponent;
   authEnv: typeof authEnv;
   authz: typeof authz;
+  crons: typeof crons;
   exampleContent: typeof exampleContent;
   http: typeof http;
   mail: typeof mail;

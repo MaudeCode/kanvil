@@ -1,13 +1,14 @@
-import { Inbox } from "lucide-react";
+import { AlertCircle, Inbox, X } from "lucide-react";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
+import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
-import type { FeedbackItem } from "../../convex/exampleContent.ts";
+import { IconButton } from "@kanvil/ui/icon-button";
+import type { BoardVotingMode, FeedbackItem, ViewerVote } from "../../convex/exampleContent.ts";
 import {
   collectBoardCategories,
   feedbackStatuses,
   filterFeedbackItems,
   itemPath,
-  sortFeedbackItems,
   type BoardFilterState,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
@@ -22,28 +23,32 @@ export function RoadmapView({
   boardSlug,
   configuredCategories,
   items,
+  votingMode = "positive",
   serverFiltered = false,
   filter,
-  votedSlugs,
+  busyVoteItemId,
+  voteError,
+  onDismissVoteError,
   onChangeFilter,
-  onToggleVote,
+  onVote,
   onNavigate,
 }: {
   boardSlug: string;
   configuredCategories?: readonly string[] | undefined;
   items: readonly FeedbackItem[];
+  votingMode?: BoardVotingMode;
   serverFiltered?: boolean;
   filter: BoardFilterState;
-  votedSlugs: ReadonlySet<string>;
+  busyVoteItemId?: string | null;
+  voteError?: string | null;
+  onDismissVoteError?: (() => void) | undefined;
   onChangeFilter: (next: BoardFilterState) => void;
-  onToggleVote: (itemKey: string) => void;
+  onVote: (item: FeedbackItem, direction: ViewerVote) => void;
   onNavigate: (path: string) => void;
 }) {
   const categories = collectBoardCategories(configuredCategories, items);
   const hasActiveFilters = hasActiveBoardFilters(filter);
-  const filteredItems = serverFiltered
-    ? sortFeedbackItems(items, filter.sort, votedSlugs)
-    : filterFeedbackItems(items, filter, votedSlugs);
+  const filteredItems = serverFiltered ? items : filterFeedbackItems(items, filter);
   const visibleStatuses = filter.status ? [filter.status] : feedbackStatuses;
 
   return (
@@ -64,6 +69,22 @@ export function RoadmapView({
           onChange={onChangeFilter}
         />
       </div>
+
+      {voteError && (
+        <div className="mb-4 animate-in fade-in-0">
+          <Alert variant="destructive">
+            <AlertCircle aria-hidden="true" />
+            <AlertDescription>{voteError}</AlertDescription>
+            {onDismissVoteError && (
+              <AlertAction>
+                <IconButton label={t("shell.primitive.close")} onClick={onDismissVoteError}>
+                  <X />
+                </IconButton>
+              </AlertAction>
+            )}
+          </Alert>
+        </div>
+      )}
 
       <BoardActiveFilterChips filter={filter} onChange={onChangeFilter} />
 
@@ -104,10 +125,7 @@ export function RoadmapView({
                 {lane.length > 0 ? (
                   <ul className="m-0 list-none divide-y divide-border/60 p-0">
                     {lane.map((item) => {
-                      const itemKey = `${item.projectSlug}/${item.slug}`;
                       const href = itemPath(boardSlug, item.slug);
-                      const voted = votedSlugs.has(itemKey);
-                      const count = item.votes + (voted ? 1 : 0);
                       return (
                         <li key={item.id}>
                           <div className="group -mx-2 flex flex-col gap-2.5 rounded-lg px-2 py-3.5 transition-colors hover:bg-muted/45">
@@ -130,10 +148,14 @@ export function RoadmapView({
                               </span>
                               <VotePill
                                 title={item.title}
-                                count={count}
-                                voted={voted}
+                                kind={item.kind}
+                                votingMode={votingMode}
+                                netScore={item.netScore}
+                                affectedCount={item.affectedCount}
+                                viewerVote={item.viewerVote}
                                 compact
-                                onToggle={() => onToggleVote(itemKey)}
+                                busy={busyVoteItemId === item.id}
+                                onVote={(direction) => onVote(item, direction)}
                               />
                             </div>
                           </div>

@@ -23,6 +23,7 @@ import {
   sha256Hex,
   type AuthenticatedActor,
 } from "./authz";
+import { boardVotingModeValidator } from "./exampleContent";
 import {
   COMMUNITY_BOOTSTRAP_TOKEN_TTL_BOUNDS,
   COMMUNITY_INPUT_LIMITS,
@@ -34,7 +35,10 @@ import {
   communityAuditActionValidator,
   communityAuditActions,
   communityError,
+  getBoardVotingMode,
+  getRawItemUpvotes,
   mergeDescendingByCreatedAt,
+  resolveNextVotingPolicy,
   validateBoardAccentColor,
   validateBoardCategories,
   validateBoardSlug,
@@ -81,6 +85,7 @@ const managedBoardValidator = v.object({
   submissionsEnabled: v.boolean(),
   discussionsEnabled: v.boolean(),
   votingEnabled: v.boolean(),
+  votingMode: boardVotingModeValidator,
   writeLimitMax: v.optional(v.number()),
   writeLimitWindowMs: v.optional(v.number()),
   version: v.number(),
@@ -753,7 +758,8 @@ export const managementOverview = query({
           archived: board.archived === true,
           submissionsEnabled: board.submissionsEnabled !== false,
           discussionsEnabled: board.discussionsEnabled !== false,
-          votingEnabled: board.votingEnabled !== false,
+          votingEnabled: getBoardVotingMode(board) !== "disabled",
+          votingMode: getBoardVotingMode(board),
           ...(board.writeLimitMax !== undefined ? { writeLimitMax: board.writeLimitMax } : {}),
           ...(board.writeLimitWindowMs !== undefined
             ? { writeLimitWindowMs: board.writeLimitWindowMs }
@@ -945,6 +951,7 @@ export const createBoard = mutation({
     submissionsEnabled: v.optional(v.boolean()),
     discussionsEnabled: v.optional(v.boolean()),
     votingEnabled: v.optional(v.boolean()),
+    votingMode: v.optional(boardVotingModeValidator),
   },
   returns: v.object({
     boardId: v.string(),
@@ -955,6 +962,7 @@ export const createBoard = mutation({
     accentColor: v.optional(v.string()),
     categories: v.array(v.string()),
     published: v.boolean(),
+    votingMode: boardVotingModeValidator,
     version: v.number(),
   }),
   handler: async (ctx, args) => {
@@ -1004,6 +1012,13 @@ export const createBoard = mutation({
     }
 
     const published = args.published ?? true;
+    const votingPolicy = resolveNextVotingPolicy(
+      {},
+      {
+        votingMode: args.votingMode,
+        votingEnabled: args.votingEnabled,
+      },
+    );
     const boardId = await ctx.db.insert("boards", {
       slug,
       name,
@@ -1015,7 +1030,10 @@ export const createBoard = mutation({
       archived: false,
       submissionsEnabled: args.submissionsEnabled ?? true,
       discussionsEnabled: args.discussionsEnabled ?? true,
-      votingEnabled: args.votingEnabled ?? true,
+      votingEnabled: votingPolicy.votingEnabled,
+      votingMode: votingPolicy.votingMode,
+      positivePolicyEpoch: 0,
+      downvotePolicyEpoch: 0,
       publishedItemCount: 0,
       version: 1,
       createdAt: now,
@@ -1029,7 +1047,11 @@ export const createBoard = mutation({
       boardSlug: slug,
       boardName: name,
       summary: `Created board ${name} (${slug})`,
-      metadata: { published, categoriesCount: categories.length },
+      metadata: {
+        published,
+        categoriesCount: categories.length,
+        votingMode: votingPolicy.votingMode,
+      },
       nowMs: now,
     });
 
@@ -1042,6 +1064,7 @@ export const createBoard = mutation({
       ...(accentColor !== undefined ? { accentColor } : {}),
       categories,
       published,
+      votingMode: votingPolicy.votingMode,
       version: 1,
     };
   },
@@ -1061,6 +1084,7 @@ export const updateBoardPolicy = mutation({
     submissionsEnabled: v.optional(v.boolean()),
     discussionsEnabled: v.optional(v.boolean()),
     votingEnabled: v.optional(v.boolean()),
+    votingMode: v.optional(boardVotingModeValidator),
     writeLimitMax: v.optional(v.union(v.null(), v.number())),
     writeLimitWindowMs: v.optional(v.union(v.null(), v.number())),
   },
@@ -1077,6 +1101,7 @@ export const updateBoardPolicy = mutation({
     submissionsEnabled: v.boolean(),
     discussionsEnabled: v.boolean(),
     votingEnabled: v.boolean(),
+    votingMode: boardVotingModeValidator,
     writeLimitMax: v.optional(v.number()),
     writeLimitWindowMs: v.optional(v.number()),
     version: v.number(),
@@ -1149,7 +1174,26 @@ export const updateBoardPolicy = mutation({
     const nextArchived = args.archived ?? board.archived === true;
     const nextSubmissions = args.submissionsEnabled ?? board.submissionsEnabled !== false;
     const nextDiscussions = args.discussionsEnabled ?? board.discussionsEnabled !== false;
-    const nextVoting = args.votingEnabled ?? board.votingEnabled !== false;
+    const prevVotingMode = getBoardVotingMode(board);
+    const nextVotingPolicy = resolveNextVotingPolicy(board, {
+      votingMode: args.votingMode,
+      votingEnabled: args.votingEnabled,
+    });
+    const nextVoting = nextVotingPolicy.votingEnabled;
+    const nextVotingMode = nextVotingPolicy.votingMode;
+
+    // Advance policy epochs whenever a direction becomes invalid so previously disallowed votes
+    // are suppressed immediately in totals and ranking and never resurrect if policy loosens later.
+    let nextPositivePolicyEpoch = board.positivePolicyEpoch ?? 0;
+    let nextDownvotePolicyEpoch = board.downvotePolicyEpoch ?? 0;
+    if (nextVotingMode === "disabled" && prevVotingMode !== "disabled") {
+      nextPositivePolicyEpoch += 1;
+      if (prevVotingMode === "up_down") {
+        nextDownvotePolicyEpoch += 1;
+      }
+    } else if (nextVotingMode === "positive" && prevVotingMode === "up_down") {
+      nextDownvotePolicyEpoch += 1;
+    }
 
     let nextWriteLimitMax = board.writeLimitMax;
     if (args.writeLimitMax === null) {
@@ -1186,11 +1230,71 @@ export const updateBoardPolicy = mutation({
       submissionsEnabled: nextSubmissions,
       discussionsEnabled: nextDiscussions,
       votingEnabled: nextVoting,
+      votingMode: nextVotingMode,
+      positivePolicyEpoch: nextPositivePolicyEpoch,
+      downvotePolicyEpoch: nextDownvotePolicyEpoch,
       writeLimitMax: nextWriteLimitMax,
       writeLimitWindowMs: nextWriteLimitWindowMs,
       version: nextVersion,
       updatedAt: now,
     });
+
+    // Recompute indexed netScore and trendingScore aggregates on this board's bounded items
+    // whenever a voting direction is suppressed, without scanning feedbackVotes.
+    if (
+      (nextVotingMode === "disabled" && prevVotingMode !== "disabled") ||
+      (nextVotingMode === "positive" && prevVotingMode === "up_down")
+    ) {
+      const boardItems = await ctx.db
+        .query("feedbackItems")
+        .withIndex("by_project", (q) => q.eq("projectSlug", board.slug))
+        .take(COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerBoard);
+      for (const item of boardItems) {
+        if (nextVotingMode === "disabled") {
+          if (
+            item.votes !== 0 ||
+            (item.upvotes ?? 0) !== 0 ||
+            (item.downvotes ?? 0) !== 0 ||
+            item.netScore !== 0 ||
+            (item.trendingUpvotes ?? 0) !== 0 ||
+            (item.trendingDownvotes ?? 0) !== 0 ||
+            item.trendingScore !== 0
+          ) {
+            await ctx.db.patch(convexId(item), {
+              votes: 0,
+              upvotes: 0,
+              downvotes: 0,
+              netScore: 0,
+              trendingUpvotes: 0,
+              trendingDownvotes: 0,
+              trendingScore: 0,
+            });
+          }
+        } else {
+          const up = getRawItemUpvotes(item);
+          const trendingUp = Math.max(0, item.trendingUpvotes ?? 0);
+          if (
+            (item.downvotes ?? 0) !== 0 ||
+            (item.trendingDownvotes ?? 0) !== 0 ||
+            item.upvotes !== up ||
+            item.netScore !== up ||
+            item.votes !== up ||
+            item.trendingUpvotes !== trendingUp ||
+            item.trendingScore !== trendingUp
+          ) {
+            await ctx.db.patch(convexId(item), {
+              votes: up,
+              upvotes: up,
+              downvotes: 0,
+              netScore: up,
+              trendingUpvotes: trendingUp,
+              trendingDownvotes: 0,
+              trendingScore: trendingUp,
+            });
+          }
+        }
+      }
+    }
 
     await recordAuditLog(ctx, {
       action: "board.update_policy",
@@ -1206,6 +1310,7 @@ export const updateBoardPolicy = mutation({
         submissionsEnabled: nextSubmissions,
         discussionsEnabled: nextDiscussions,
         votingEnabled: nextVoting,
+        votingMode: nextVotingMode,
         hasBrandMark: nextBrandMarkUrl !== undefined,
         accentColor: nextAccentColor ?? null,
         categoriesCount: nextCategories.length,
@@ -1228,6 +1333,7 @@ export const updateBoardPolicy = mutation({
       submissionsEnabled: nextSubmissions,
       discussionsEnabled: nextDiscussions,
       votingEnabled: nextVoting,
+      votingMode: nextVotingMode,
       ...(nextWriteLimitMax !== undefined ? { writeLimitMax: nextWriteLimitMax } : {}),
       ...(nextWriteLimitWindowMs !== undefined
         ? { writeLimitWindowMs: nextWriteLimitWindowMs }

@@ -1098,3 +1098,218 @@ test("supports guest search and pagination, sign-in return to composer, live sam
     await fixture.close();
   }
 });
+
+test("supports reversible up/down voting, bug affected counts, live two-client updates, policy changes, Top/Trending URL sorting with 7-day expiry, and foldable layouts", async ({
+  browser,
+}) => {
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: [], emailCode: true },
+  });
+  fixture.setBoardVotingMode("xenon", "up_down");
+
+  const contextA = await browser.newContext();
+  const contextB = await browser.newContext();
+  const pageA = await contextA.newPage();
+  const pageB = await contextB.newPage();
+  await pageA.emulateMedia({ reducedMotion: "reduce" });
+  await pageB.emulateMedia({ reducedMotion: "reduce" });
+
+  async function signInViaEmail(targetPage: Page, email: string) {
+    await targetPage.getByRole("button", { name: "Sign in", exact: true }).click();
+    const dialog = targetPage.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  try {
+    const featureTitle = "Sync vertical tab groups across devices";
+    const bugTitle = "Reduce scroll latency on high-refresh displays";
+
+    // 1. Guest clicking upvote opens Sign in dialog without changing the filtered URL.
+    await pageA.goto(`${fixture.url}xenon?sort=top`);
+    await expect(
+      pageA.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }),
+    ).toBeVisible();
+    await expect(
+      pageA.getByRole("button", { name: `Downvote ${featureTitle}`, exact: true }),
+    ).toBeVisible();
+    // Bug report uses positive-only "I'm affected too" mode even on an up_down board (no downvote button).
+    await expect(
+      pageA.getByRole("button", { name: `I'm affected too: ${bugTitle}`, exact: true }),
+    ).toBeVisible();
+    await expect(
+      pageA.getByRole("button", { name: `Downvote ${bugTitle}`, exact: true }),
+    ).toHaveCount(0);
+
+    await pageA.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }).click();
+    await expect(
+      pageA.getByRole("dialog").getByRole("heading", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+    await pageA.keyboard.press("Escape");
+    await expect(pageA).toHaveURL(/\/xenon\?sort=top$/);
+
+    // 2. Sign in Client A and Client B on the same board; verify live two-client vote sync and private viewer choice.
+    await signInViaEmail(pageA, "voter-a@example.test");
+    await pageB.goto(`${fixture.url}xenon?sort=top`);
+    await signInViaEmail(pageB, "voter-b@example.test");
+
+    const featureGroupA = pageA.getByRole("group", {
+      name: `Vote on ${featureTitle}`,
+      exact: true,
+    });
+    const featureGroupB = pageB.getByRole("group", {
+      name: `Vote on ${featureTitle}`,
+      exact: true,
+    });
+    await expect(featureGroupA).toContainText("84");
+    await expect(featureGroupB).toContainText("84");
+
+    // Client A upvotes (84 -> 85); Client B sees 85 live while its own button stays unpressed.
+    await featureGroupA
+      .getByRole("button", { name: `Upvote ${featureTitle}`, exact: true })
+      .click();
+    await expect(
+      featureGroupA.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(featureGroupA).toContainText("85");
+    await expect(featureGroupB).toContainText("85");
+    await expect(
+      featureGroupB.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    // Client B downvotes (85 -> 84); Client A switches up -> down (84 -> 82), then removes down (82 -> 83).
+    await featureGroupB
+      .getByRole("button", { name: `Downvote ${featureTitle}`, exact: true })
+      .click();
+    await expect(featureGroupA).toContainText("84");
+    await expect(
+      featureGroupB.getByRole("button", { name: `Downvote ${featureTitle}`, exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await featureGroupA
+      .getByRole("button", { name: `Downvote ${featureTitle}`, exact: true })
+      .click();
+    await expect(featureGroupA).toContainText("82");
+    await expect(featureGroupB).toContainText("82");
+
+    await featureGroupA
+      .getByRole("button", { name: `Downvote ${featureTitle}`, exact: true })
+      .click();
+    await expect(featureGroupA).toContainText("83");
+    await expect(featureGroupB).toContainText("83");
+    await expect(
+      featureGroupA.getByRole("button", { name: `Downvote ${featureTitle}`, exact: true }),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    // 3. Bug "I'm affected too" counts affected people uniquely on list and detail page.
+    const bugButtonA = pageA.getByRole("button", {
+      name: `I'm affected too: ${bugTitle}`,
+      exact: true,
+    });
+    const bugButtonB = pageB.getByRole("button", {
+      name: `I'm affected too: ${bugTitle}`,
+      exact: true,
+    });
+    await expect(bugButtonA).toContainText("96");
+    await bugButtonA.click();
+    await expect(bugButtonA).toHaveAttribute("aria-pressed", "true");
+    await expect(bugButtonA).toContainText("97");
+    await expect(bugButtonB).toContainText("97");
+    await bugButtonB.click();
+    await expect(bugButtonA).toContainText("98");
+
+    // Open bug detail page and verify Affected sidebar metadata + reversible toggle.
+    await pageA.getByRole("link", { name: new RegExp(bugTitle) }).click();
+    await expect(pageA).toHaveURL(/\/xenon\/p\/hardware-accelerated-smooth-scroll$/);
+    await expect(pageA.getByText("Affected", { exact: true })).toBeVisible();
+    await expect(
+      pageA.getByRole("button", { name: `I'm affected too: ${bugTitle}`, exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await pageA.goBack();
+
+    // 4. Switch URL sort to Trending via the keyboard-accessible Sort menu, reload, and verify 7-day expiry!
+    const sortButton = pageA.getByRole("button", { name: "Sort feedback", exact: true });
+    await sortButton.focus();
+    await pageA.keyboard.press("Enter");
+    await pageA.getByRole("menuitemradio", { name: "Trending", exact: true }).click();
+    await expect(pageA).toHaveURL(/\/xenon\?sort=trending$/);
+    await pageA.reload();
+    await expect(pageA).toHaveURL(/\/xenon\?sort=trending$/);
+
+    // Seed an item just below the current Trending leader (26 vs 27), cast fresh votes from both clients
+    // so it overtakes #1 (28 vs 27), then advance the controlled clock past 7 days so those votes expire and #1 flips back!
+    const burst = fixture.seedFeedbackItem({
+      boardSlug: "xenon",
+      slug: "trending-burst-item",
+      title: "Live trending burst request",
+      summary: "Receives fresh votes inside the rolling 7-day window.",
+      kind: "feature",
+      category: "Sync",
+      upvotes: 26,
+      trendingUpvotes: 26,
+    });
+    await expect(pageA.locator("main ul li h2").first()).toHaveText(featureTitle);
+    await pageA.getByRole("button", { name: `Upvote ${burst.title}`, exact: true }).click();
+    await pageB.getByRole("button", { name: `Upvote ${burst.title}`, exact: true }).click();
+    await expect(pageA.locator("main ul li h2").first()).toHaveText(burst.title);
+
+    // Advance clock past the 7-day rolling cutoff: fresh votes expire from trendingScore and leader flips back!
+    fixture.advanceClock(7 * 24 * 60 * 60 * 1000 + 60_000);
+    await expect(pageA.locator("main ul li h2").first()).toHaveText(featureTitle);
+
+    // 5. Policy change: up_down -> positive suppresses Client B's downvote on featureTitle (83 -> 84)
+    // and hides downvote buttons; switching back to up_down does NOT resurrect Client B's old downvote!
+    fixture.setBoardVotingMode("xenon", "positive");
+    await expect(
+      pageA.getByRole("button", { name: `Downvote ${featureTitle}`, exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      pageA.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }),
+    ).toContainText("84");
+    await expect(
+      pageB.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }),
+    ).toContainText("84");
+
+    fixture.setBoardVotingMode("xenon", "up_down");
+    await expect(featureGroupA).toContainText("84");
+    await expect(featureGroupB).toContainText("84");
+    await expect(
+      featureGroupB.getByRole("button", { name: `Downvote ${featureTitle}`, exact: true }),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    // Verify light and dark modes across desktop, 390px phone, and foldable-web matrix in up_down mode.
+    for (const mode of ["light", "dark"] as const) {
+      await pageA.getByRole("button", { name: "Appearance", exact: true }).click();
+      await pageA
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await pageA.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(pageA)).toBe(true);
+      }
+    }
+
+    // 6. Disabling voting hides vote controls and shows Voting disabled badge.
+    fixture.setBoardVotingMode("xenon", "disabled");
+    await expect(pageA.getByText("Voting disabled", { exact: true })).toBeVisible();
+    await expect(
+      pageA.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await contextA.close();
+    await contextB.close();
+    await fixture.close();
+  }
+});
