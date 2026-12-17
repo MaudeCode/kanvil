@@ -3,15 +3,21 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Eye,
+  EyeOff,
+  Flag,
   Inbox,
   Link2,
+  Lock,
   MessageSquare,
   Pencil,
   Trash2,
+  Unlock,
   X,
 } from "lucide-react";
 import { formatDate, formatNumber, formatRelativeTime, t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
+import { Badge } from "@kanvil/ui/badge";
 import { Button } from "@kanvil/ui/button";
 import {
   Dialog,
@@ -32,9 +38,12 @@ import type {
   BoardVotingMode,
   FeedbackComment,
   FeedbackItem,
+  ModerationTargetKind,
   PortalBoard,
+  ReportReasonCategory,
   ViewerVote,
 } from "../../convex/exampleContent.ts";
+import type { DirectContentModerationAction } from "../../convex/moderation.ts";
 import { COMMUNITY_ATTACHMENT_LIMITS, COMMUNITY_INPUT_LIMITS } from "../../convex/policy.ts";
 import {
   extractReadyAttachmentBindings,
@@ -46,6 +55,12 @@ import { extractCommunityError, formatCommunityError } from "../lib/auth-client.
 import { boardPath, commentAnchorId, commentPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import type { PortalViewer } from "./auth-dialog.tsx";
+import {
+  ModerationReasonDialog,
+  ReportAbuseDialog,
+  type ModerationActionRequest,
+  type ReportTarget,
+} from "./moderation-dialogs.tsx";
 import { ScreenshotGallery } from "./screenshot-gallery.tsx";
 import { ScreenshotUploader } from "./screenshot-uploader.tsx";
 import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
@@ -55,6 +70,7 @@ export interface DiscussionController {
   readonly comments: readonly PublicComment[];
   readonly commentCount: number;
   readonly discussionsEnabled: boolean;
+  readonly discussionLocked: boolean;
   readonly canComment: boolean;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
@@ -113,15 +129,21 @@ function CommentRow({
   comment,
   convexSiteUrl,
   highlighted,
+  canReport,
+  canModerate,
   onSelectPermalink,
   onEdit,
   onRequestWithdraw,
+  onRequestReport,
+  onRequestModerate,
 }: {
   boardSlug: string;
   itemSlug: string;
   comment: PublicComment;
   convexSiteUrl?: string | null | undefined;
   highlighted: boolean;
+  canReport?: boolean;
+  canModerate?: boolean;
   onSelectPermalink: (href: string) => void;
   onEdit?:
     | ((input: {
@@ -131,6 +153,8 @@ function CommentRow({
       }) => Promise<PublicComment>)
     | undefined;
   onRequestWithdraw?: ((comment: PublicComment) => void) | undefined;
+  onRequestReport?: ((comment: PublicComment) => void) | undefined;
+  onRequestModerate?: ((comment: PublicComment, action: "hide" | "restore") => void) | undefined;
 }) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -294,6 +318,9 @@ function CommentRow({
                 <span>{t("community.discussion.edited")}</span>
               </>
             )}
+            {comment.visibility === "hidden" && (
+              <Badge variant="destructive">{t("community.moderation.hiddenBadge")}</Badge>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -304,6 +331,30 @@ function CommentRow({
             >
               {copied ? <Check className="text-primary" /> : <Link2 />}
             </IconButton>
+            {canReport && comment.visibility === "public" && onRequestReport && !editing && (
+              <IconButton
+                size="icon-xs"
+                label={t("community.moderation.reportComment")}
+                onClick={() => onRequestReport(comment)}
+              >
+                <Flag />
+              </IconButton>
+            )}
+            {canModerate && comment.visibility !== "removed" && onRequestModerate && !editing && (
+              <IconButton
+                size="icon-xs"
+                label={
+                  comment.visibility === "hidden"
+                    ? t("community.moderation.actions.restore")
+                    : t("community.moderation.actions.hide")
+                }
+                onClick={() =>
+                  onRequestModerate(comment, comment.visibility === "hidden" ? "restore" : "hide")
+                }
+              >
+                {comment.visibility === "hidden" ? <Eye /> : <EyeOff />}
+              </IconButton>
+            )}
             {comment.canEdit && onEdit && !editing && (
               <IconButton
                 size="icon-xs"
@@ -408,6 +459,11 @@ export function FeedbackDetailPage({
   discussion,
   convexSiteUrl,
   attachmentUploader,
+  boardId,
+  canModerate = false,
+  boardSuspended = false,
+  onReportContent,
+  onModerateContent,
 }: {
   board: PortalBoard;
   item: FeedbackItem | null;
@@ -424,6 +480,28 @@ export function FeedbackDetailPage({
   discussion?: DiscussionController | undefined;
   convexSiteUrl?: string | null | undefined;
   attachmentUploader?: AttachmentUploadController | undefined;
+  boardId?: string | null | undefined;
+  canModerate?: boolean;
+  boardSuspended?: boolean;
+  onReportContent?:
+    | ((input: {
+        boardId: string;
+        targetKind: ModerationTargetKind;
+        targetId: string;
+        reasonCategory: ReportReasonCategory;
+        reason: string;
+      }) => Promise<{ status: "submitted" | "duplicate_suppressed"; suppressed: boolean }>)
+    | undefined;
+  onModerateContent?:
+    | ((input: {
+        boardId: string;
+        targetKind: ModerationTargetKind;
+        targetId: string;
+        action: DirectContentModerationAction;
+        expectedVersion: number;
+        reason: string;
+      }) => Promise<unknown>)
+    | undefined;
 }) {
   const feedbackUrl = boardPath(board.slug);
   const [replyDraft, setReplyDraft] = useState("");
@@ -446,6 +524,8 @@ export function FeedbackDetailPage({
   } | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [moderationAction, setModerationAction] = useState<ModerationActionRequest | null>(null);
   const scrolledTargetRef = useRef<string | null>(null);
 
   const visibleComments: readonly PublicComment[] = discussion
@@ -571,6 +651,64 @@ export function FeedbackDetailPage({
   };
 
   const isSuspended = Boolean(viewer?.authenticated && viewer.access?.suspended);
+  const isSuspendedOnThisBoard = isSuspended || boardSuspended;
+  const resolvedBoardId = boardId ?? item.boardId ?? null;
+  const canMemberReport = Boolean(
+    viewer?.authenticated && !isSuspendedOnThisBoard && resolvedBoardId && onReportContent,
+  );
+  const isDiscussionLocked = Boolean(item.discussionLocked || discussion?.discussionLocked);
+  const isItemHidden = item.visibility === "hidden";
+
+  const openItemModeration = (action: DirectContentModerationAction) => {
+    if (!resolvedBoardId || !onModerateContent) return;
+    const targetVersion = item.version;
+    const title =
+      action === "hide"
+        ? t("community.moderation.actions.hide")
+        : action === "restore"
+          ? t("community.moderation.actions.restore")
+          : action === "lock_discussion"
+            ? t("community.moderation.actions.lockDiscussion")
+            : t("community.moderation.actions.unlockDiscussion");
+    setModerationAction({
+      title,
+      targetSummary: item.title,
+      destructive: action === "hide" || action === "lock_discussion",
+      onConfirm: async (reason) => {
+        await onModerateContent({
+          boardId: resolvedBoardId,
+          targetKind: "submission",
+          targetId: item.id,
+          action,
+          expectedVersion: targetVersion,
+          reason,
+        });
+      },
+    });
+  };
+
+  const openCommentModeration = (comment: PublicComment, action: "hide" | "restore") => {
+    if (!resolvedBoardId || !onModerateContent) return;
+    const targetVersion = comment.version;
+    setModerationAction({
+      title:
+        action === "hide"
+          ? t("community.moderation.actions.hide")
+          : t("community.moderation.actions.restore"),
+      targetSummary: comment.body?.slice(0, 120) ?? item.title,
+      destructive: action === "hide",
+      onConfirm: async (reason) => {
+        await onModerateContent({
+          boardId: resolvedBoardId,
+          targetKind: "comment",
+          targetId: comment.id,
+          action,
+          expectedVersion: targetVersion,
+          reason,
+        });
+      },
+    });
+  };
 
   return (
     <article className="flex flex-1 flex-col animate-in fade-in-0">
@@ -640,12 +778,64 @@ export function FeedbackDetailPage({
               />
             )}
             <div className="min-w-0 flex-1">
-              <h1
-                dir="auto"
-                className="text-xl font-semibold leading-snug tracking-[-0.02em] sm:text-2xl"
-              >
-                {item.title}
-              </h1>
+              <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
+                <h1
+                  dir="auto"
+                  className="min-w-0 flex-1 text-xl font-semibold leading-snug tracking-[-0.02em] sm:text-2xl"
+                >
+                  {item.title}
+                </h1>
+                {(canMemberReport || (canModerate && resolvedBoardId && onModerateContent)) && (
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {canMemberReport && !isItemHidden && resolvedBoardId && (
+                      <IconButton
+                        size="icon-xs"
+                        label={t("community.moderation.reportRequest")}
+                        onClick={() =>
+                          setReportTarget({
+                            boardId: resolvedBoardId,
+                            targetKind: "submission",
+                            targetId: item.id,
+                            label: item.title,
+                          })
+                        }
+                      >
+                        <Flag />
+                      </IconButton>
+                    )}
+                    {canModerate && resolvedBoardId && onModerateContent && (
+                      <>
+                        <IconButton
+                          size="icon-xs"
+                          label={
+                            isItemHidden
+                              ? t("community.moderation.actions.restore")
+                              : t("community.moderation.actions.hide")
+                          }
+                          onClick={() => openItemModeration(isItemHidden ? "restore" : "hide")}
+                        >
+                          {isItemHidden ? <Eye /> : <EyeOff />}
+                        </IconButton>
+                        <IconButton
+                          size="icon-xs"
+                          label={
+                            isDiscussionLocked
+                              ? t("community.moderation.actions.unlockDiscussion")
+                              : t("community.moderation.actions.lockDiscussion")
+                          }
+                          onClick={() =>
+                            openItemModeration(
+                              isDiscussionLocked ? "unlock_discussion" : "lock_discussion",
+                            )
+                          }
+                        >
+                          {isDiscussionLocked ? <Unlock /> : <Lock />}
+                        </IconButton>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
                 <AuthorMark name={item.authorName} />
                 <span aria-hidden="true" className="text-border">
@@ -654,6 +844,15 @@ export function FeedbackDetailPage({
                 <time dateTime={new Date(item.createdAt).toISOString()}>
                   {formatRelativeTime(item.createdAt)}
                 </time>
+                {isItemHidden && (
+                  <Badge variant="destructive">{t("community.moderation.hiddenBadge")}</Badge>
+                )}
+                {isDiscussionLocked && (
+                  <Badge variant="outline" className="gap-1">
+                    <Lock className="size-3" aria-hidden="true" />
+                    <span>{t("community.discussion.lockedBadge")}</span>
+                  </Badge>
+                )}
               </div>
             </div>
           </div>
@@ -729,6 +928,8 @@ export function FeedbackDetailPage({
                     comment={comment}
                     convexSiteUrl={convexSiteUrl}
                     highlighted={highlightedCommentId === comment.id}
+                    canReport={canMemberReport}
+                    canModerate={Boolean(canModerate && resolvedBoardId && onModerateContent)}
                     onSelectPermalink={onNavigate}
                     onEdit={discussion?.onEditComment}
                     onRequestWithdraw={
@@ -737,6 +938,22 @@ export function FeedbackDetailPage({
                             setWithdrawError(null);
                             setWithdrawTarget({ id: target.id, version: target.version });
                           }
+                        : undefined
+                    }
+                    onRequestReport={
+                      canMemberReport && resolvedBoardId
+                        ? (target) =>
+                            setReportTarget({
+                              boardId: resolvedBoardId,
+                              targetKind: "comment",
+                              targetId: target.id,
+                              label: target.body?.slice(0, 120) ?? item.title,
+                            })
+                        : undefined
+                    }
+                    onRequestModerate={
+                      canModerate && resolvedBoardId && onModerateContent
+                        ? openCommentModeration
                         : undefined
                     }
                   />
@@ -778,7 +995,12 @@ export function FeedbackDetailPage({
 
             {discussion && !discussion.loading && (
               <div className="mt-6 border-t border-border/60 pt-6">
-                {!discussion.discussionsEnabled ? (
+                {isDiscussionLocked ? (
+                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("community.discussion.locked")}</span>
+                  </p>
+                ) : !discussion.discussionsEnabled ? (
                   <p className="text-sm text-muted-foreground">
                     {t("community.discussion.closed")}
                   </p>
@@ -788,6 +1010,11 @@ export function FeedbackDetailPage({
                     <AlertDescription>
                       {t("community.manage.error.accountSuspended")}
                     </AlertDescription>
+                  </Alert>
+                ) : boardSuspended ? (
+                  <Alert variant="destructive">
+                    <AlertCircle aria-hidden="true" />
+                    <AlertDescription>{t("community.discussion.boardSuspended")}</AlertDescription>
                   </Alert>
                 ) : !viewer?.authenticated ? (
                   canSignIn &&
@@ -1029,6 +1256,22 @@ export function FeedbackDetailPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {onReportContent && (
+        <ReportAbuseDialog
+          target={reportTarget}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setReportTarget(null);
+          }}
+          onSubmitReport={onReportContent}
+        />
+      )}
+
+      <ModerationReasonDialog
+        request={moderationAction}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setModerationAction(null);
+        }}
+      />
     </article>
   );
 }

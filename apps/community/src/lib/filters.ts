@@ -1,11 +1,15 @@
 import {
   feedbackKinds,
   feedbackSorts,
+  moderationDispositions,
+  moderationQueueFilterTypes,
   type BoardVotingMode,
   type FeedbackItem,
   type FeedbackKind,
   type FeedbackSort,
   type FeedbackStatus,
+  type ModerationDisposition,
+  type ModerationQueueFilterType,
   type PortalBoard,
   type ViewerVote,
 } from "../../convex/exampleContent.ts";
@@ -17,7 +21,15 @@ import {
   type CommunityAuditAction,
 } from "../../convex/policy.ts";
 
-export { feedbackKinds, feedbackSorts, type FeedbackSort };
+export {
+  feedbackKinds,
+  feedbackSorts,
+  moderationDispositions,
+  moderationQueueFilterTypes,
+  type FeedbackSort,
+  type ModerationDisposition,
+  type ModerationQueueFilterType,
+};
 
 export const feedbackStatuses: readonly FeedbackStatus[] = [
   "under_review",
@@ -41,6 +53,8 @@ export interface ManageFilterState {
   q: string;
   board: string | null;
   action: CommunityAuditAction | null;
+  type: ModerationQueueFilterType | null;
+  disposition: ModerationDisposition | null;
 }
 
 export type PortalRouteState =
@@ -60,6 +74,12 @@ const isFeedbackSort = (value: string | null): value is FeedbackSort =>
 
 const isAuditAction = (value: string | null): value is CommunityAuditAction =>
   communityAuditActions.some((candidate) => candidate === value);
+
+const isModerationFilterType = (value: string | null): value is ModerationQueueFilterType =>
+  moderationQueueFilterTypes.some((candidate) => candidate === value);
+
+const isModerationDisposition = (value: string | null): value is ModerationDisposition =>
+  moderationDispositions.some((candidate) => candidate === value);
 
 export const managePath = "/manage";
 
@@ -137,11 +157,15 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
   if (segments[0] === "manage") {
     const rawBoard = params.get("board")?.trim() ?? "";
     const rawAction = params.get("action");
+    const rawType = params.get("type");
+    const rawDisposition = params.get("disposition");
     return {
       kind: "manage",
       q,
       board: rawBoard.length > 0 ? rawBoard : null,
       action: isAuditAction(rawAction) ? rawAction : null,
+      type: isModerationFilterType(rawType) ? rawType : null,
+      disposition: isModerationDisposition(rawDisposition) ? rawDisposition : null,
     };
   }
 
@@ -182,6 +206,8 @@ export function serializePortalLocation(state: PortalRouteState): string {
     if (state.q.trim()) params.set("q", state.q.trim());
     if (state.board) params.set("board", state.board);
     if (state.action) params.set("action", state.action);
+    if (state.type) params.set("type", state.type);
+    if (state.disposition) params.set("disposition", state.disposition);
     const query = params.toString();
     return query ? `${managePath}?${query}` : managePath;
   }

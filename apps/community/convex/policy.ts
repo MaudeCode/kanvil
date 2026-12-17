@@ -20,6 +20,7 @@ export type CommunityErrorCode =
   | "conflict"
   | "version_conflict"
   | "participation_disabled"
+  | "discussion_locked"
   | "board_capacity_reached"
   | "rate_limited"
   | "file_too_large"
@@ -165,6 +166,28 @@ export const COMMUNITY_ATTACHMENT_LIMITS = {
   cleanupCronIntervalMinutes: 15,
 } as const;
 
+export const COMMUNITY_MODERATION_LIMITS = {
+  reportAccountMax: 5,
+  reportAccountWindowMs: 10 * 60 * 1000,
+  reportBoardMax: 30,
+  reportBoardWindowMs: 10 * 60 * 1000,
+  submissionBurstMax: 6,
+  submissionBurstWindowMs: 5 * 60 * 1000,
+  submissionSpamBurstThreshold: 4,
+  submissionSpamBurstWindowMs: 2 * 60 * 1000,
+  commentBurstMax: 10,
+  commentBurstWindowMs: 5 * 60 * 1000,
+  commentSpamBurstThreshold: 5,
+  commentSpamBurstWindowMs: 60 * 1000,
+  excessiveLinksThreshold: 4,
+  reasonMin: 3,
+  reasonMax: 240,
+  defaultQueueLimit: 25,
+  maxQueueLimit: 100,
+  maxReportsPerQueueItemPreview: 10,
+  maxBoardSuspensionsLimit: 100,
+} as const;
+
 export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([
   "admin",
   "api",
@@ -190,6 +213,13 @@ export const communityAuditActions = [
   "board.create",
   "board.update_policy",
   "feedback.delete",
+  "moderation.report_dismiss",
+  "moderation.content_hide",
+  "moderation.content_restore",
+  "moderation.discussion_lock",
+  "moderation.discussion_unlock",
+  "moderation.board_suspend",
+  "moderation.board_reinstate",
 ] as const;
 
 export type CommunityAuditAction = (typeof communityAuditActions)[number];
@@ -207,6 +237,13 @@ export const communityAuditActionValidator = v.union(
   v.literal("board.create"),
   v.literal("board.update_policy"),
   v.literal("feedback.delete"),
+  v.literal("moderation.report_dismiss"),
+  v.literal("moderation.content_hide"),
+  v.literal("moderation.content_restore"),
+  v.literal("moderation.discussion_lock"),
+  v.literal("moderation.discussion_unlock"),
+  v.literal("moderation.board_suspend"),
+  v.literal("moderation.board_reinstate"),
 );
 
 export type ParticipationKind = "submission" | "discussion" | "vote";
@@ -361,6 +398,7 @@ export function getEffectiveVoteDirection(
 export interface VisibilityItemLike {
   readonly published?: boolean | undefined;
   readonly visibility?: FeedbackVisibility | undefined;
+  readonly discussionLocked?: boolean | undefined;
 }
 
 export interface VisibilityCommentLike {
@@ -374,6 +412,20 @@ export interface PolicyActorLike {
   readonly suspended: boolean;
   readonly isOwner: boolean;
   readonly maintainerBoardIds: ReadonlySet<string>;
+  readonly suspendedBoardIds?: ReadonlySet<string> | undefined;
+}
+
+export function isActorSuspendedOnBoard(actor: PolicyActorLike, boardId: string): boolean {
+  if (!actor.authenticated) return false;
+  if (actor.suspended) return true;
+  if (actor.isOwner) return false;
+  return Boolean(actor.suspendedBoardIds?.has(boardId));
+}
+
+export function isDiscussionLocked(item: {
+  readonly discussionLocked?: boolean | undefined;
+}): boolean {
+  return item.discussionLocked === true;
 }
 
 export function isBoardPublished(board: VisibilityBoardLike): boolean {
@@ -403,7 +455,9 @@ export function canAdministerInstallation(actor: PolicyActorLike): boolean {
 
 export function canManageBoard(actor: PolicyActorLike, boardId: string): boolean {
   if (!actor.authenticated || actor.suspended) return false;
-  return actor.isOwner || actor.maintainerBoardIds.has(boardId);
+  if (actor.isOwner) return true;
+  if (actor.suspendedBoardIds?.has(boardId)) return false;
+  return actor.maintainerBoardIds.has(boardId);
 }
 
 export function canReadBoard(
@@ -478,10 +532,23 @@ export function isParticipationEnabled(
 
 export function canParticipateOnBoard(
   actor: PolicyActorLike,
-  board: VisibilityBoardLike,
+  board: VisibilityBoardLike & { readonly _id?: string | undefined },
   kind: ParticipationKind,
 ): boolean {
-  return actor.authenticated && !actor.suspended && isParticipationEnabled(board, kind);
+  if (!actor.authenticated || actor.suspended) return false;
+  const { _id: boardId } = board;
+  if (boardId && isActorSuspendedOnBoard(actor, boardId)) return false;
+  return isParticipationEnabled(board, kind);
+}
+
+export function canDiscussOnFeedbackItem(
+  actor: PolicyActorLike,
+  board: VisibilityBoardLike & { readonly _id?: string | undefined },
+  item: VisibilityItemLike,
+): boolean {
+  if (!isFeedbackItemPublished(board, item)) return false;
+  if (isDiscussionLocked(item)) return false;
+  return canParticipateOnBoard(actor, board, "discussion");
 }
 
 function hasControlChars(value: string, allowNewlines: boolean): boolean {
@@ -713,6 +780,55 @@ export function assertCommentVersion(
     );
   }
   return currentVersion;
+}
+
+export function assertModerationQueueVersion(
+  queueItem: { readonly version?: number | undefined },
+  expectedVersion: number,
+): number {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw communityError("invalid_input", "expectedVersion must be a positive integer.", {
+      field: "expectedVersion",
+    });
+  }
+  const currentVersion = queueItem.version ?? 1;
+  if (currentVersion !== expectedVersion) {
+    throw communityError(
+      "version_conflict",
+      "This moderation item was updated by another moderator. Reload and try again.",
+      { field: "expectedVersion" },
+    );
+  }
+  return currentVersion;
+}
+
+export function validateModerationReason(raw: string | undefined, field = "reason"): string {
+  if (typeof raw !== "string") {
+    throw communityError(
+      "invalid_input",
+      `Reason must be between ${COMMUNITY_MODERATION_LIMITS.reasonMin} and ${COMMUNITY_MODERATION_LIMITS.reasonMax} characters.`,
+      { field },
+    );
+  }
+  const normalized = validateBoundedText(raw, {
+    field,
+    min: COMMUNITY_MODERATION_LIMITS.reasonMin,
+    max: COMMUNITY_MODERATION_LIMITS.reasonMax,
+    collapseSpaces: true,
+  });
+  assertNoUnsupportedMarkup(normalized, field);
+  return normalized;
+}
+
+const externalUrlPattern = /https?:\/\/[^\s)]+/gi;
+
+export function countExternalUrls(value: string): number {
+  const matches = value.match(externalUrlPattern);
+  return matches ? matches.length : 0;
+}
+
+export function normalizeSpamFingerprint(value: string): string {
+  return tokenizeSearchText(value).join(" ").slice(0, 300);
 }
 
 const htmlTagPattern = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/;

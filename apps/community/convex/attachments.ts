@@ -6,12 +6,13 @@ import { httpAction, internalMutation, internalQuery, mutation } from "./_genera
 import { createAuth } from "./auth";
 import { readCommunityAuthConfig } from "./authEnv";
 import {
+  assertNotSuspendedOnBoard,
   enforceWriteRateLimit,
   requireAuthenticatedActor,
   requireBoardParticipation,
+  resolveActorByAuthUserId,
   type AuthenticatedActor,
   type CommunityDbCtx,
-  type ResolvedActor,
 } from "./authz";
 import {
   attachmentContentTypeValidator,
@@ -25,6 +26,7 @@ import {
   COMMUNITY_ATTACHMENT_LIMITS,
   attachmentDeliveryPath,
   communityError,
+  isActorSuspendedOnBoard,
   isAttachmentParentReadable,
   isParticipationEnabled,
   sanitizeAttachmentFilename,
@@ -413,6 +415,7 @@ export const prepareFinalization = internalMutation({
         field: "attachments",
       });
     }
+    assertNotSuspendedOnBoard(actor, staged.boardId);
     if (staged.status !== "pending_upload") {
       throw communityError(
         "conflict",
@@ -588,6 +591,7 @@ export const completeFinalization = internalMutation({
         field: "attachments",
       });
     }
+    assertNotSuspendedOnBoard(actor, staged.boardId);
     if (staged.status !== "pending_upload" || staged.expiresAt <= now) {
       throw communityError("conflict", "This screenshot upload expired or was already processed.", {
         field: "attachments",
@@ -661,6 +665,7 @@ export const updateStagedAltText = mutation({
     if (staged.ownerAuthUserId !== actor.authUserId) {
       throw communityError("forbidden", "You can only edit your own screenshot uploads.");
     }
+    assertNotSuspendedOnBoard(actor, staged.boardId);
     if (staged.status !== "ready" || staged.expiresAt <= now) {
       throw communityError("conflict", "This staged upload is no longer editable.");
     }
@@ -1147,56 +1152,6 @@ export const reclaimExpiredAndOrphaned = internalMutation({
   },
 });
 
-async function resolveActorByAuthUserId(
-  ctx: CommunityDbCtx,
-  authUserId: string | null | undefined,
-): Promise<ResolvedActor> {
-  if (!authUserId) {
-    return {
-      authenticated: false,
-      suspended: false,
-      emailVerified: false,
-      isOwner: false,
-      rawIsOwner: false,
-      maintainerBoardIds: new Set<string>(),
-      rawMaintainerBoardIds: new Set<string>(),
-      participant: null,
-    };
-  }
-  const [participant, ownerRoles, grants] = await Promise.all([
-    ctx.db
-      .query("participants")
-      .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
-      .unique(),
-    ctx.db
-      .query("installationRoles")
-      .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
-      .collect(),
-    ctx.db
-      .query("boardGrants")
-      .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
-      .collect(),
-  ]);
-  const suspended = participant?.suspendedAt !== undefined;
-  const rawIsOwner = ownerRoles.some((entry) => entry.role === "owner");
-  const rawMaintainerBoardIds = new Set<string>(
-    grants.filter((entry) => entry.role === "maintainer").map((entry) => entry.boardId),
-  );
-  return {
-    authenticated: true,
-    authUserId,
-    emailVerified: true,
-    authName: participant?.displayName ?? null,
-    authImage: participant?.avatarUrl ?? null,
-    suspended,
-    isOwner: suspended ? false : rawIsOwner,
-    rawIsOwner,
-    maintainerBoardIds: suspended ? new Set<string>() : rawMaintainerBoardIds,
-    rawMaintainerBoardIds,
-    participant,
-  };
-}
-
 // Re-checks live parent visibility (board, feedback item, and comment) on every attachment read.
 export const resolveAttachmentDelivery = internalQuery({
   args: {
@@ -1271,6 +1226,7 @@ export const resolveStagedDelivery = internalQuery({
     if (!stagedId) return null;
     const staged = await ctx.db.get(stagedId);
     if (!staged) return null;
+    if (isActorSuspendedOnBoard(actor, staged.boardId)) return null;
     if (
       staged.ownerAuthUserId !== actor.authUserId ||
       staged.status !== "ready" ||

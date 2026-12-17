@@ -8,6 +8,11 @@ import {
   feedbackKindValidator,
   feedbackStatusValidator,
   feedbackVisibilityValidator,
+  moderationDispositionValidator,
+  moderationOutcomeValidator,
+  moderationQueueSourceValidator,
+  moderationTargetKindValidator,
+  reportReasonCategoryValidator,
   voteDirectionValidator,
 } from "./exampleContent";
 
@@ -45,6 +50,13 @@ export default defineSchema({
     category: v.string(),
     categoryKey: v.optional(v.string()),
     visibility: v.optional(feedbackVisibilityValidator),
+    discussionLocked: v.optional(v.boolean()),
+    discussionLockedAt: v.optional(v.number()),
+    discussionLockedByAuthUserId: v.optional(v.string()),
+    discussionLockReason: v.optional(v.string()),
+    moderatedAt: v.optional(v.number()),
+    moderatedByAuthUserId: v.optional(v.string()),
+    moderationReason: v.optional(v.string()),
     version: v.optional(v.number()),
     votes: v.number(),
     upvotes: v.optional(v.number()),
@@ -123,6 +135,9 @@ export default defineSchema({
     visibility: feedbackVisibilityValidator,
     withdrawnAt: v.optional(v.number()),
     retainPlaceholder: v.optional(v.boolean()),
+    moderatedAt: v.optional(v.number()),
+    moderatedByAuthUserId: v.optional(v.string()),
+    moderationReason: v.optional(v.string()),
     version: v.number(),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -266,6 +281,91 @@ export default defineSchema({
     .index("by_board_and_user", ["boardId", "authUserId"])
     .index("by_auth_user_id", ["authUserId"])
     .index("by_board", ["boardId"]),
+  // Board-scoped participant suspensions managed by board maintainers or installation owners.
+  // Never exposed in public payloads; enforced live on every board participation and visibility check.
+  boardSuspensions: defineTable({
+    boardId: v.id("boards"),
+    authUserId: v.string(),
+    reason: v.string(),
+    suspendedAt: v.number(),
+    suspendedByAuthUserId: v.string(),
+    updatedAt: v.number(),
+  })
+    .index("by_board_and_user", ["boardId", "authUserId"])
+    .index("by_auth_user_id", ["authUserId"])
+    .index("by_board_and_suspended_at", ["boardId", "suspendedAt"]),
+  // Private indexed moderation queue combining member abuse reports and automated suspected-spam reviews.
+  moderationQueueItems: defineTable({
+    boardId: v.id("boards"),
+    boardSlug: v.string(),
+    boardName: v.string(),
+    targetKind: moderationTargetKindValidator,
+    sourceKind: moderationQueueSourceValidator,
+    disposition: moderationDispositionValidator,
+    outcome: v.optional(moderationOutcomeValidator),
+    feedbackItemId: v.id("feedbackItems"),
+    commentId: v.optional(v.id("feedbackComments")),
+    targetSlug: v.string(),
+    targetTitle: v.string(),
+    targetExcerpt: v.string(),
+    targetAuthorAuthUserId: v.optional(v.string()),
+    targetAuthorHandle: v.optional(v.string()),
+    targetAuthorDisplayName: v.string(),
+    reportCount: v.number(),
+    spamSignals: v.array(v.string()),
+    latestReasonCategory: v.optional(reportReasonCategoryValidator),
+    latestReason: v.string(),
+    resolutionReason: v.optional(v.string()),
+    resolvedByAuthUserId: v.optional(v.string()),
+    resolvedByHandle: v.optional(v.string()),
+    resolvedByDisplayName: v.optional(v.string()),
+    resolvedAt: v.optional(v.number()),
+    version: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_created_at", ["createdAt"])
+    .index("by_disposition_and_created_at", ["disposition", "createdAt"])
+    .index("by_target_kind_and_created_at", ["targetKind", "createdAt"])
+    .index("by_disposition_target_kind_and_created_at", ["disposition", "targetKind", "createdAt"])
+    .index("by_source_and_created_at", ["sourceKind", "createdAt"])
+    .index("by_disposition_source_and_created_at", ["disposition", "sourceKind", "createdAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"])
+    .index("by_board_disposition_and_created_at", ["boardId", "disposition", "createdAt"])
+    .index("by_board_target_kind_and_created_at", ["boardId", "targetKind", "createdAt"])
+    .index("by_board_disposition_target_kind_and_created_at", [
+      "boardId",
+      "disposition",
+      "targetKind",
+      "createdAt",
+    ])
+    .index("by_board_source_and_created_at", ["boardId", "sourceKind", "createdAt"])
+    .index("by_board_disposition_source_and_created_at", [
+      "boardId",
+      "disposition",
+      "sourceKind",
+      "createdAt",
+    ])
+    .index("by_feedback_item_and_disposition", ["feedbackItemId", "disposition"])
+    .index("by_comment_and_disposition", ["commentId", "disposition"]),
+  // Individual private abuse reports associated with a moderation queue item.
+  moderationReports: defineTable({
+    boardId: v.id("boards"),
+    queueItemId: v.id("moderationQueueItems"),
+    targetKind: moderationTargetKindValidator,
+    feedbackItemId: v.id("feedbackItems"),
+    commentId: v.optional(v.id("feedbackComments")),
+    reporterAuthUserId: v.string(),
+    reporterHandle: v.string(),
+    reporterDisplayName: v.string(),
+    reasonCategory: reportReasonCategoryValidator,
+    reason: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_queue_item_and_created_at", ["queueItemId", "createdAt"])
+    .index("by_queue_item_and_reporter", ["queueItemId", "reporterAuthUserId"])
+    .index("by_feedback_item", ["feedbackItemId"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"]),
   // Sliding-window rate-limit buckets keyed by SHA-256 hashes (never raw emails or tokens).
   authRateLimits: defineTable({
     bucketKey: v.string(),

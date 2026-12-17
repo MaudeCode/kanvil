@@ -4,6 +4,7 @@ import {
   Clock,
   Flame,
   Inbox,
+  Lock,
   MessageSquare,
   Plus,
   X,
@@ -212,6 +213,17 @@ export function FeedbackListView({
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
                         <StatusPill status={item.status} />
                         <KindBadge kind={item.kind} />
+                        {item.visibility === "hidden" && (
+                          <Badge variant="destructive">
+                            {t("community.moderation.hiddenBadge")}
+                          </Badge>
+                        )}
+                        {item.discussionLocked && (
+                          <Badge variant="outline" className="gap-1">
+                            <Lock className="size-3" aria-hidden="true" />
+                            <span>{t("community.discussion.lockedBadge")}</span>
+                          </Badge>
+                        )}
                         <span aria-hidden="true" className="text-border">
                           /
                         </span>

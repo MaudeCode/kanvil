@@ -26,7 +26,12 @@ import {
   type FeedbackSort,
   type FeedbackStatus,
   type FeedbackVisibility,
+  type ModerationDisposition,
+  type ModerationOutcome,
+  type ModerationQueueSource,
+  type ModerationTargetKind,
   type PublicAttachment,
+  type ReportReasonCategory,
   type ViewerVote,
   type VoteDirection,
 } from "../apps/community/convex/exampleContent.ts";
@@ -34,12 +39,15 @@ import { sanitizeUploadedImageBytes } from "../apps/community/convex/imageSaniti
 import {
   assertBoardVersion,
   assertCommentVersion,
+  assertFeedbackItemVersion,
+  assertModerationQueueVersion,
   assertNoUnsupportedMarkup,
   attachmentDeliveryPath,
   canReadComment,
   COMMUNITY_ATTACHMENT_LIMITS,
   COMMUNITY_ATTACHMENTS_BASE_PATH,
   COMMUNITY_INPUT_LIMITS,
+  COMMUNITY_MODERATION_LIMITS,
   COMMUNITY_QUERY_LIMITS,
   COMMUNITY_VOTING_LIMITS,
   computeEffectiveVoteCounts,
@@ -48,7 +56,10 @@ import {
   getCommentVisibility,
   getEffectiveVoteDirection,
   isAttachmentParentReadable,
+  isCommentPublished,
   isCommentWithdrawn,
+  isDiscussionLocked,
+  isFeedbackItemPublished,
   matchesSearchTokens,
   normalizeSearchQuery,
   resolveNextVotingPolicy,
@@ -65,6 +76,7 @@ import {
   validateBoardSlug,
   validateBoundedText,
   validateFeedbackCategoryForBoard,
+  validateModerationReason,
   validateRequestId,
   validateSafeBrandMarkUrl,
 } from "../apps/community/convex/policy.ts";
@@ -275,8 +287,61 @@ interface FixtureBoard {
 }
 
 interface FixtureItem extends FeedbackItem {
+  authorUserId?: string;
   trendingUpvotes: number;
   trendingDownvotes: number;
+}
+
+interface FixtureBoardSuspension {
+  id: string;
+  boardId: string;
+  userId: string;
+  reason: string;
+  suspendedAt: number;
+  suspendedByUserId: string;
+}
+
+interface FixtureModerationReport {
+  id: string;
+  queueItemId: string;
+  boardId: string;
+  targetKind: ModerationTargetKind;
+  feedbackItemId: string;
+  commentId?: string;
+  reporterUserId: string;
+  reporterHandle: string;
+  reporterDisplayName: string;
+  reasonCategory: ReportReasonCategory;
+  reason: string;
+  createdAt: number;
+}
+
+interface FixtureModerationQueueItem {
+  id: string;
+  boardId: string;
+  targetKind: ModerationTargetKind;
+  sourceKind: ModerationQueueSource;
+  disposition: ModerationDisposition;
+  outcome?: ModerationOutcome;
+  feedbackItemId: string;
+  commentId?: string;
+  targetSlug: string;
+  targetTitle: string;
+  targetExcerpt: string;
+  targetAuthorUserId?: string;
+  targetAuthorHandle?: string;
+  targetAuthorDisplayName: string;
+  reportCount: number;
+  spamSignals: string[];
+  latestReasonCategory?: ReportReasonCategory;
+  latestReason: string;
+  resolutionReason?: string;
+  resolvedByHandle?: string;
+  resolvedByDisplayName?: string;
+  resolvedAt?: number;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 interface FixtureVote {
@@ -363,6 +428,12 @@ function compareCommentsAsc(a: FixtureComment, b: FixtureComment): number {
   if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
   if (a.id === b.id) return 0;
   return a.id < b.id ? -1 : 1;
+}
+
+function excerptFixtureText(value: string, maxLen = 180): string {
+  const collapsed = value.trim().replace(/\s+/g, " ");
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 interface FixtureSession {
@@ -633,6 +704,12 @@ export async function startCommunityFixture(
   const ownerIds = new Set<string>();
   const ownerGrantedAt = new Map<string, number>();
   const boardGrants = new Map<string, Map<string, number>>();
+  const boardSuspensions = new Map<string, Map<string, FixtureBoardSuspension>>();
+  const moderationQueueItems: FixtureModerationQueueItem[] = [];
+  const moderationReports: FixtureModerationReport[] = [];
+  let boardSuspensionSeq = 0;
+  let queueSeq = 0;
+  let reportSeq = 0;
   const auditLogs: FixtureAuditLog[] = [];
   let auditSeq = 0;
   let bootstrapToken: string | null = null;
@@ -900,17 +977,39 @@ export async function startCommunityFixture(
     return undefined;
   }
 
+  function suspendedBoardIdsFor(user: FixtureUser): string[] {
+    const result: string[] = [];
+    for (const [boardId, entries] of boardSuspensions.entries()) {
+      if (entries.has(user.id)) result.push(boardId);
+    }
+    return result;
+  }
+
+  function isUserSuspendedOnBoard(user: FixtureUser, boardId: string): boolean {
+    return boardSuspensions.get(boardId)?.has(user.id) ?? false;
+  }
+
   function maintainerBoardIdsFor(user: FixtureUser): string[] {
     if (user.suspended) return [];
     const result: string[] = [];
     for (const [boardId, grants] of boardGrants.entries()) {
-      if (grants.has(user.id)) result.push(boardId);
+      if (grants.has(user.id) && !isUserSuspendedOnBoard(user, boardId)) result.push(boardId);
     }
     return result;
   }
 
   function isUserOwner(user: FixtureUser): boolean {
     return !user.suspended && ownerIds.has(user.id);
+  }
+
+  function actorForUser(user: FixtureUser | null) {
+    return {
+      authenticated: user !== null,
+      suspended: user?.suspended ?? false,
+      isOwner: user ? isUserOwner(user) : false,
+      maintainerBoardIds: new Set(user ? maintainerBoardIdsFor(user) : []),
+      suspendedBoardIds: new Set(user ? suspendedBoardIdsFor(user) : []),
+    };
   }
 
   function recordAudit(entry: Omit<FixtureAuditLog, "id" | "createdAt">) {
@@ -1161,6 +1260,7 @@ export async function startCommunityFixture(
       status: item.status,
       category: item.category,
       visibility: item.visibility,
+      ...(item.discussionLocked ? { discussionLocked: true } : {}),
       version: item.version,
       votes: counts.netScore,
       upvotes: counts.upvotes,
@@ -1509,12 +1609,7 @@ export async function startCommunityFixture(
       const itemSlug = parsed.data.itemSlug.trim();
       const target = boards.find((board) => board.slug === boardSlug);
       const resolved = resolveSessionByToken(wsSession.sessionToken);
-      const actor = {
-        authenticated: resolved !== null,
-        suspended: resolved?.user.suspended ?? false,
-        isOwner: resolved ? isUserOwner(resolved.user) : false,
-        maintainerBoardIds: new Set(resolved ? maintainerBoardIdsFor(resolved.user) : []),
-      };
+      const actor = actorForUser(resolved?.user ?? null);
       const isManager =
         actor.authenticated &&
         !actor.suspended &&
@@ -1538,12 +1633,18 @@ export async function startCommunityFixture(
         )
         .toSorted(compareCommentsAsc);
       const limit = parsed.data.limit ?? COMMUNITY_QUERY_LIMITS.defaultCommentsLimit;
+      const locked = isDiscussionLocked(item);
       const discussionsEnabled =
         target.published &&
         !target.archived &&
         target.discussionsEnabled &&
-        item.visibility === "public";
-      const canComment = actor.authenticated && !actor.suspended && discussionsEnabled;
+        item.visibility === "public" &&
+        !locked;
+      const canComment =
+        actor.authenticated &&
+        !actor.suspended &&
+        !(resolved && isUserSuspendedOnBoard(resolved.user, target.id)) &&
+        discussionsEnabled;
 
       let page: FixtureComment[] = [];
       let hasOlder = false;
@@ -1609,6 +1710,7 @@ export async function startCommunityFixture(
           boardId: target.id,
           feedbackItemId: item.id,
           discussionsEnabled,
+          discussionLocked: locked,
           canComment,
           commentCount: item.commentCount,
           comments: page.map((comment) =>
@@ -1637,12 +1739,7 @@ export async function startCommunityFixture(
       const target = boards.find((b) => b.id === comment.boardId);
       const item = items.find((i) => i.id === comment.feedbackItemId);
       const resolved = resolveSessionByToken(wsSession.sessionToken);
-      const actor = {
-        authenticated: resolved !== null,
-        suspended: resolved?.user.suspended ?? false,
-        isOwner: resolved ? isUserOwner(resolved.user) : false,
-        maintainerBoardIds: new Set(resolved ? maintainerBoardIdsFor(resolved.user) : []),
-      };
+      const actor = actorForUser(resolved?.user ?? null);
       if (
         !target ||
         !item ||
@@ -1653,10 +1750,12 @@ export async function startCommunityFixture(
       const canComment =
         actor.authenticated &&
         !actor.suspended &&
+        !(resolved && isUserSuspendedOnBoard(resolved.user, target.id)) &&
         target.published &&
         !target.archived &&
         target.discussionsEnabled &&
-        item.visibility === "public";
+        item.visibility === "public" &&
+        !isDiscussionLocked(item);
       return {
         ok: true as const,
         value: projectFixtureComment(comment, target, resolved?.user ?? null, canComment),
@@ -1700,6 +1799,7 @@ export async function startCommunityFixture(
             suspended: resolved.user.suspended,
             isOwner: isUserOwner(resolved.user),
             maintainerBoardIds: maintainerBoardIdsFor(resolved.user),
+            suspendedBoardIds: suspendedBoardIdsFor(resolved.user),
             hasOwner,
             canClaimBootstrap: !resolved.user.suspended && !hasOwner && bootstrapToken !== null,
           },
@@ -1953,6 +2053,282 @@ export async function startCommunityFixture(
       };
     }
 
+    if (udfPath === "moderation:listQueue") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Sign in to manage boards and access.",
+          errorData: { code: "unauthenticated", message: "Sign in to manage boards and access." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "This account is suspended.",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      const isOwner = isUserOwner(resolved.user);
+      const maintainerIds = new Set(maintainerBoardIdsFor(resolved.user));
+      if (!isOwner && maintainerIds.size === 0) {
+        return {
+          ok: false as const,
+          errorMessage: "Management access is required.",
+          errorData: { code: "forbidden", message: "Management access is required." },
+        };
+      }
+      const arg = z
+        .object({
+          boardId: z.string().optional(),
+          boardSlug: z.string().optional(),
+          type: z.enum(["submission", "comment", "report", "suspected_spam"]).optional(),
+          disposition: z.enum(["open", "dismissed", "actioned"]).optional(),
+          limit: z.number().optional(),
+          beforeCreatedAt: z.number().optional(),
+          beforeId: z.string().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      const boardId = arg.success ? arg.data.boardId : undefined;
+      const boardSlug = arg.success ? arg.data.boardSlug?.trim().toLowerCase() : undefined;
+      const typeFilter = arg.success ? arg.data.type : undefined;
+      const dispositionFilter = arg.success ? arg.data.disposition : undefined;
+      const limit =
+        arg.success && arg.data.limit
+          ? arg.data.limit
+          : COMMUNITY_MODERATION_LIMITS.defaultQueueLimit;
+      const beforeCreatedAt = arg.success ? arg.data.beforeCreatedAt : undefined;
+      const beforeId = arg.success ? arg.data.beforeId : undefined;
+
+      let targetBoardId = boardId;
+      if (!targetBoardId && boardSlug) {
+        const board = boards.find((b) => b.slug === boardSlug);
+        if (!board) {
+          return {
+            ok: false as const,
+            errorMessage: isOwner ? "Board not found." : "Forbidden",
+            errorData: {
+              code: isOwner ? "not_found" : "forbidden",
+              message: isOwner ? "Board not found." : "Forbidden",
+            },
+          };
+        }
+        targetBoardId = board.id;
+      }
+      if (targetBoardId && !isOwner && !maintainerIds.has(targetBoardId)) {
+        return {
+          ok: false as const,
+          errorMessage: "Forbidden",
+          errorData: { code: "forbidden", message: "Forbidden" },
+        };
+      }
+
+      const matched = moderationQueueItems
+        .filter((entry) => {
+          if (!isOwner && !maintainerIds.has(entry.boardId)) return false;
+          if (targetBoardId && entry.boardId !== targetBoardId) return false;
+          if (typeFilter === "suspected_spam" && entry.sourceKind !== "suspected_spam")
+            return false;
+          if (typeFilter === "report" && entry.sourceKind !== "report") return false;
+          if (
+            (typeFilter === "submission" || typeFilter === "comment") &&
+            entry.targetKind !== typeFilter
+          ) {
+            return false;
+          }
+          if (dispositionFilter && entry.disposition !== dispositionFilter) return false;
+          if (beforeCreatedAt !== undefined) {
+            if (entry.createdAt > beforeCreatedAt) return false;
+            if (entry.createdAt === beforeCreatedAt && (!beforeId || entry.id >= beforeId)) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .toSorted((a, b) =>
+          b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : b.id.localeCompare(a.id),
+        );
+
+      const page = matched.slice(0, limit);
+      const hasMore = matched.length > limit;
+      const last = page.at(-1);
+      const entries = page.map((entry) => {
+        const board = boards.find((b) => b.id === entry.boardId);
+        const item = items.find((i) => i.id === entry.feedbackItemId);
+        const comment = entry.commentId
+          ? fixtureComments.find((c) => c.id === entry.commentId)
+          : undefined;
+        const targetAuthor = entry.targetAuthorUserId
+          ? usersById.get(entry.targetAuthorUserId)
+          : undefined;
+        const reports = moderationReports
+          .filter((r) => r.queueItemId === entry.id)
+          .toSorted((a, b) => b.createdAt - a.createdAt)
+          .slice(0, 10)
+          .map((r) => ({
+            id: r.id,
+            reporterHandle: r.reporterHandle,
+            reporterDisplayName: r.reporterDisplayName,
+            reasonCategory: r.reasonCategory,
+            reason: r.reason,
+            createdAt: r.createdAt,
+          }));
+        const parentVisibility: FeedbackVisibility = item?.visibility ?? "removed";
+        const targetVisibility: FeedbackVisibility =
+          entry.targetKind === "comment" ? (comment?.visibility ?? "removed") : parentVisibility;
+        return {
+          id: entry.id,
+          boardId: entry.boardId,
+          boardSlug: board?.slug ?? "",
+          boardName: board?.name ?? "",
+          boardArchived: board?.archived ?? false,
+          targetKind: entry.targetKind,
+          sourceKind: entry.sourceKind,
+          disposition: entry.disposition,
+          ...(entry.outcome !== undefined ? { outcome: entry.outcome } : {}),
+          feedbackItemId: entry.feedbackItemId,
+          ...(entry.commentId !== undefined ? { commentId: entry.commentId } : {}),
+          targetSlug: entry.targetSlug,
+          targetTitle: entry.targetTitle,
+          targetExcerpt: entry.targetExcerpt,
+          targetVisibility,
+          targetWithdrawn:
+            entry.targetKind === "comment" && comment ? isCommentWithdrawn(comment) : false,
+          parentVisibility,
+          discussionLocked: item ? isDiscussionLocked(item) : false,
+          ...(entry.targetAuthorHandle !== undefined
+            ? { targetAuthorHandle: entry.targetAuthorHandle }
+            : {}),
+          targetAuthorDisplayName: entry.targetAuthorDisplayName,
+          authorSuspendedOnBoard: targetAuthor
+            ? isUserSuspendedOnBoard(targetAuthor, entry.boardId)
+            : false,
+          authorSuspendedInstallation: targetAuthor?.suspended ?? false,
+          authorIsOwner: targetAuthor ? ownerIds.has(targetAuthor.id) : false,
+          reportCount: entry.reportCount,
+          spamSignals: [...entry.spamSignals],
+          ...(entry.latestReasonCategory !== undefined
+            ? { latestReasonCategory: entry.latestReasonCategory }
+            : {}),
+          latestReason: entry.latestReason,
+          reports,
+          ...(entry.resolutionReason !== undefined
+            ? { resolutionReason: entry.resolutionReason }
+            : {}),
+          ...(entry.resolvedByHandle !== undefined
+            ? { resolvedByHandle: entry.resolvedByHandle }
+            : {}),
+          ...(entry.resolvedByDisplayName !== undefined
+            ? { resolvedByDisplayName: entry.resolvedByDisplayName }
+            : {}),
+          ...(entry.resolvedAt !== undefined ? { resolvedAt: entry.resolvedAt } : {}),
+          version: entry.version,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        };
+      });
+      return {
+        ok: true as const,
+        value: {
+          entries,
+          hasMore,
+          ...(hasMore && last
+            ? { nextBeforeCreatedAt: last.createdAt, nextBeforeId: last.id }
+            : {}),
+        },
+      };
+    }
+
+    if (udfPath === "moderation:listBoardSuspensions") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Sign in to manage boards and access.",
+          errorData: { code: "unauthenticated", message: "Sign in to manage boards and access." },
+        };
+      }
+      if (resolved.user.suspended) {
+        return {
+          ok: false as const,
+          errorMessage: "This account is suspended.",
+          errorData: { code: "account_suspended", message: "This account is suspended." },
+        };
+      }
+      const isOwner = isUserOwner(resolved.user);
+      const maintainerIds = new Set(maintainerBoardIdsFor(resolved.user));
+      if (!isOwner && maintainerIds.size === 0) {
+        return {
+          ok: false as const,
+          errorMessage: "Management access is required.",
+          errorData: { code: "forbidden", message: "Management access is required." },
+        };
+      }
+      const arg = z
+        .object({
+          boardId: z.string().optional(),
+          boardSlug: z.string().optional(),
+          limit: z.number().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      const boardId = arg.success ? arg.data.boardId : undefined;
+      const boardSlug = arg.success ? arg.data.boardSlug?.trim().toLowerCase() : undefined;
+      const limit =
+        arg.success && arg.data.limit
+          ? arg.data.limit
+          : COMMUNITY_MODERATION_LIMITS.maxBoardSuspensionsLimit;
+
+      let targetBoardId = boardId;
+      if (!targetBoardId && boardSlug) {
+        const board = boards.find((b) => b.slug === boardSlug);
+        if (!board) {
+          return {
+            ok: false as const,
+            errorMessage: isOwner ? "Board not found." : "Forbidden",
+            errorData: {
+              code: isOwner ? "not_found" : "forbidden",
+              message: isOwner ? "Board not found." : "Forbidden",
+            },
+          };
+        }
+        targetBoardId = board.id;
+      }
+      if (targetBoardId && !isOwner && !maintainerIds.has(targetBoardId)) {
+        return {
+          ok: false as const,
+          errorMessage: "Forbidden",
+          errorData: { code: "forbidden", message: "Forbidden" },
+        };
+      }
+
+      const list: FixtureBoardSuspension[] = [];
+      for (const [bId, map] of boardSuspensions.entries()) {
+        if (!isOwner && !maintainerIds.has(bId)) continue;
+        if (targetBoardId && bId !== targetBoardId) continue;
+        for (const entry of map.values()) list.push(entry);
+      }
+      list.sort((a, b) => b.suspendedAt - a.suspendedAt);
+      return {
+        ok: true as const,
+        value: list.slice(0, limit).map((entry) => {
+          const board = boards.find((b) => b.id === entry.boardId);
+          const targetUser = usersById.get(entry.userId);
+          const moderator = usersById.get(entry.suspendedByUserId);
+          return {
+            id: entry.id,
+            boardId: entry.boardId,
+            boardSlug: board?.slug ?? "",
+            boardName: board?.name ?? "",
+            participantHandle: targetUser?.handle ?? "unknown",
+            participantDisplayName: targetUser?.displayName ?? "Community member",
+            reason: entry.reason,
+            suspendedAt: entry.suspendedAt,
+            ...(moderator?.displayName ? { suspendedByDisplayName: moderator.displayName } : {}),
+          };
+        }),
+      };
+    }
+
     return { ok: false as const, errorMessage: `Unknown query ${udfPath}` };
   }
 
@@ -2087,6 +2463,7 @@ export async function startCommunityFixture(
         const blob =
           staged &&
           !resolvedAuth.user.suspended &&
+          !isUserSuspendedOnBoard(resolvedAuth.user, staged.boardId) &&
           staged.ownerUserId === resolvedAuth.user.id &&
           staged.status === "ready" &&
           staged.expiresAt > fixtureNow() &&
@@ -2115,12 +2492,7 @@ export async function startCommunityFixture(
         att && att.parentKind === "comment"
           ? (fixtureComments.find((c) => c.id === att.commentId) ?? null)
           : undefined;
-      const actor = {
-        authenticated: resolvedAuth !== null,
-        suspended: resolvedAuth?.user.suspended ?? false,
-        isOwner: resolvedAuth ? isUserOwner(resolvedAuth.user) : false,
-        maintainerBoardIds: new Set(resolvedAuth ? maintainerBoardIdsFor(resolvedAuth.user) : []),
-      };
+      const actor = actorForUser(resolvedAuth?.user ?? null);
       const blob =
         att &&
         board &&
@@ -2677,6 +3049,15 @@ export async function startCommunityFixture(
               );
               return;
             }
+            if (isUserSuspendedOnBoard(resolved.user, targetBoard.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
+              );
+              return;
+            }
             try {
               const title = validateBoundedText(arg.data.title, {
                 field: "title",
@@ -2762,6 +3143,7 @@ export async function startCommunityFixture(
                 trendingScore: initialVote ? 1 : 0,
                 viewerVote: initialVote ? "up" : null,
                 commentCount: 0,
+                authorUserId: resolved.user.id,
                 authorName: resolved.user.displayName,
                 createdAt: now,
                 updatedAt: now,
@@ -2861,6 +3243,15 @@ export async function startCommunityFixture(
                 message.requestId,
                 "participation_disabled",
                 "Voting is disabled on this board.",
+              );
+              return;
+            }
+            if (isUserSuspendedOnBoard(resolved.user, targetBoard.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
               );
               return;
             }
@@ -3466,6 +3857,24 @@ export async function startCommunityFixture(
               );
               return;
             }
+            if (isUserSuspendedOnBoard(resolved.user, targetBoard.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
+              );
+              return;
+            }
+            if (isDiscussionLocked(targetItem)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "discussion_locked",
+                "This discussion is locked.",
+              );
+              return;
+            }
             try {
               const body = validateBoundedText(arg.data.body, {
                 field: "body",
@@ -3642,6 +4051,24 @@ export async function startCommunityFixture(
               );
               return;
             }
+            if (isUserSuspendedOnBoard(resolved.user, board.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
+              );
+              return;
+            }
+            if (isDiscussionLocked(item)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "discussion_locked",
+                "This discussion is locked.",
+              );
+              return;
+            }
             if (target.authorUserId !== resolved.user.id) {
               mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
               return;
@@ -3736,6 +4163,24 @@ export async function startCommunityFixture(
                 message.requestId,
                 "participation_disabled",
                 "Discussions are disabled.",
+              );
+              return;
+            }
+            if (isUserSuspendedOnBoard(resolved.user, board.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
+              );
+              return;
+            }
+            if (isDiscussionLocked(item)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "discussion_locked",
+                "This discussion is locked.",
               );
               return;
             }
@@ -3845,6 +4290,15 @@ export async function startCommunityFixture(
               );
               return;
             }
+            if (isUserSuspendedOnBoard(resolved.user, board.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
+              );
+              return;
+            }
             try {
               const contentType = validateAttachmentContentType(arg.data.contentType);
               validateAttachmentByteSize(arg.data.sizeBytes);
@@ -3922,10 +4376,260 @@ export async function startCommunityFixture(
             return;
           }
 
+          const applyFixtureInstallationSuspension = (
+            actor: FixtureUser,
+            target: FixtureUser,
+            suspended: boolean,
+            reason: string,
+          ) => {
+            if (suspended && ownerIds.has(target.id)) {
+              const remainingActive = [...ownerIds].filter((id) => {
+                if (id === target.id) return false;
+                const u = usersById.get(id);
+                return Boolean(u && !u.suspended);
+              }).length;
+              if (remainingActive < 1) {
+                throw {
+                  data: {
+                    code: "last_owner_required",
+                    message: "Cannot suspend last active owner.",
+                  },
+                };
+              }
+            }
+            target.suspended = suspended;
+            if (suspended) {
+              target.suspendedReason = reason;
+            } else {
+              delete target.suspendedReason;
+            }
+            recordAudit({
+              action: suspended ? "participant.suspend" : "participant.unsuspend",
+              actorHandle: actor.handle,
+              actorDisplayName: actor.displayName,
+              targetHandle: target.handle,
+              targetDisplayName: target.displayName,
+              summary: `${suspended ? "Suspended" : "Restored"} account ${target.displayName}`,
+            });
+            return { participantHandle: target.handle, suspended: target.suspended };
+          };
+
+          const applyFixtureBoardSuspension = (
+            actor: FixtureUser,
+            board: FixtureBoard,
+            target: FixtureUser,
+            suspended: boolean,
+            reason: string,
+          ) => {
+            if (suspended && ownerIds.has(target.id)) {
+              throw {
+                data: {
+                  code: "forbidden",
+                  message: "Installation owners cannot be suspended on an individual board.",
+                },
+              };
+            }
+            let map = boardSuspensions.get(board.id);
+            if (!map) {
+              map = new Map<string, FixtureBoardSuspension>();
+              boardSuspensions.set(board.id, map);
+            }
+            if (suspended) {
+              boardSuspensionSeq += 1;
+              map.set(target.id, {
+                id: `bsusp_${boardSuspensionSeq}`,
+                boardId: board.id,
+                userId: target.id,
+                reason,
+                suspendedAt: fixtureNow(),
+                suspendedByUserId: actor.id,
+              });
+              recordAudit({
+                action: "moderation.board_suspend",
+                actorHandle: actor.handle,
+                actorDisplayName: actor.displayName,
+                targetHandle: target.handle,
+                targetDisplayName: target.displayName,
+                boardId: board.id,
+                boardSlug: board.slug,
+                boardName: board.name,
+                summary: `Suspended ${target.displayName} on ${board.name}`,
+              });
+            } else {
+              map.delete(target.id);
+              recordAudit({
+                action: "moderation.board_reinstate",
+                actorHandle: actor.handle,
+                actorDisplayName: actor.displayName,
+                targetHandle: target.handle,
+                targetDisplayName: target.displayName,
+                boardId: board.id,
+                boardSlug: board.slug,
+                boardName: board.name,
+                summary: `Reinstated ${target.displayName} on ${board.name}`,
+              });
+            }
+            return { boardId: board.id, participantHandle: target.handle, suspended };
+          };
+
+          const applyFixtureContentModeration = (
+            actor: FixtureUser,
+            board: FixtureBoard,
+            targetKind: ModerationTargetKind,
+            feedbackItemId: string,
+            commentId: string | undefined,
+            action: "hide" | "restore" | "lock_discussion" | "unlock_discussion",
+            expectedVersion: number | undefined,
+          ) => {
+            const now = fixtureNow();
+            const item = items.find((i) => i.id === feedbackItemId && i.projectSlug === board.slug);
+            if (!item) {
+              throw { data: { code: "not_found", message: "Request not found on this board." } };
+            }
+            if (action === "lock_discussion" || action === "unlock_discussion") {
+              if (item.visibility === "removed") {
+                throw {
+                  data: { code: "conflict", message: "Removed requests cannot be moderated." },
+                };
+              }
+              const currentVersion =
+                expectedVersion !== undefined
+                  ? assertFeedbackItemVersion(item, expectedVersion)
+                  : item.version;
+              const nextLocked = action === "lock_discussion";
+              item.discussionLocked = nextLocked;
+              item.version = currentVersion + 1;
+              item.updatedAt = now;
+              const outcome: ModerationOutcome = nextLocked
+                ? "discussion_locked"
+                : "discussion_unlocked";
+              recordAudit({
+                action: nextLocked ? "moderation.discussion_lock" : "moderation.discussion_unlock",
+                actorHandle: actor.handle,
+                actorDisplayName: actor.displayName,
+                targetDisplayName: item.authorName,
+                boardId: board.id,
+                boardSlug: board.slug,
+                boardName: board.name,
+                summary: nextLocked
+                  ? `Locked discussion on ${item.slug} in ${board.name}`
+                  : `Unlocked discussion on ${item.slug} in ${board.name}`,
+              });
+              return {
+                visibility: item.visibility,
+                discussionLocked: nextLocked,
+                version: item.version,
+                effectivePublic: isFeedbackItemPublished(board, item),
+                outcome,
+              };
+            }
+            if (targetKind === "comment") {
+              const comment = fixtureComments.find(
+                (c) => c.id === commentId && c.feedbackItemId === item.id && c.boardId === board.id,
+              );
+              if (!comment) {
+                throw { data: { code: "not_found", message: "Comment not found on this board." } };
+              }
+              const prevVisibility = comment.visibility;
+              if (prevVisibility === "removed" || isCommentWithdrawn(comment)) {
+                throw {
+                  data: {
+                    code: "conflict",
+                    message: "Withdrawn or removed comments cannot be moderated.",
+                  },
+                };
+              }
+              const currentVersion =
+                expectedVersion !== undefined
+                  ? assertCommentVersion(comment, expectedVersion)
+                  : comment.version;
+              const nextVisibility: FeedbackVisibility = action === "hide" ? "hidden" : "public";
+              comment.visibility = nextVisibility;
+              comment.version = currentVersion + 1;
+              comment.updatedAt = now;
+              if (prevVisibility === "public" && nextVisibility === "hidden") {
+                item.commentCount = Math.max(0, item.commentCount - 1);
+                item.updatedAt = now;
+              } else if (prevVisibility === "hidden" && nextVisibility === "public") {
+                item.commentCount += 1;
+                item.updatedAt = now;
+              }
+              const effectivePublic = isCommentPublished(board, item, comment);
+              const outcome: ModerationOutcome =
+                nextVisibility === "hidden" ? "content_hidden" : "content_restored";
+              recordAudit({
+                action:
+                  nextVisibility === "hidden"
+                    ? "moderation.content_hide"
+                    : "moderation.content_restore",
+                actorHandle: actor.handle,
+                actorDisplayName: actor.displayName,
+                targetDisplayName: comment.authorName,
+                boardId: board.id,
+                boardSlug: board.slug,
+                boardName: board.name,
+                summary:
+                  nextVisibility === "hidden"
+                    ? `Hidden comment on ${item.slug} in ${board.name}`
+                    : `Restored comment on ${item.slug} in ${board.name}`,
+              });
+              return {
+                visibility: nextVisibility,
+                discussionLocked: isDiscussionLocked(item),
+                version: comment.version,
+                effectivePublic,
+                outcome,
+              };
+            }
+            if (item.visibility === "removed") {
+              throw {
+                data: { code: "conflict", message: "Removed requests cannot be moderated." },
+              };
+            }
+            const currentVersion =
+              expectedVersion !== undefined
+                ? assertFeedbackItemVersion(item, expectedVersion)
+                : item.version;
+            const nextVisibility: FeedbackVisibility = action === "hide" ? "hidden" : "public";
+            item.visibility = nextVisibility;
+            item.version = currentVersion + 1;
+            item.updatedAt = now;
+            const effectivePublic = isFeedbackItemPublished(board, item);
+            const outcome: ModerationOutcome =
+              nextVisibility === "hidden" ? "content_hidden" : "content_restored";
+            recordAudit({
+              action:
+                nextVisibility === "hidden"
+                  ? "moderation.content_hide"
+                  : "moderation.content_restore",
+              actorHandle: actor.handle,
+              actorDisplayName: actor.displayName,
+              targetDisplayName: item.authorName,
+              boardId: board.id,
+              boardSlug: board.slug,
+              boardName: board.name,
+              summary:
+                nextVisibility === "hidden"
+                  ? `Hidden request ${item.slug} in ${board.name}`
+                  : `Restored request ${item.slug} in ${board.name}`,
+            });
+            return {
+              visibility: nextVisibility,
+              discussionLocked: isDiscussionLocked(item),
+              version: item.version,
+              effectivePublic,
+              outcome,
+            };
+          };
+
           if (message.udfPath === "access:setParticipantSuspension") {
             const resolved = resolveSessionByToken(session.sessionToken);
             const arg = z
-              .object({ participantHandle: z.string(), suspended: z.boolean() })
+              .object({
+                participantHandle: z.string(),
+                suspended: z.boolean(),
+                reason: z.string(),
+              })
               .safeParse(message.args?.[0]);
             if (!resolved || !isUserOwner(resolved.user)) {
               mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
@@ -3940,33 +4644,583 @@ export async function startCommunityFixture(
               mutationFailure(socket, message.requestId, "not_found", "Not found.");
               return;
             }
-            if (arg.data.suspended && ownerIds.has(target.id)) {
-              const remainingActive = [...ownerIds].filter((id) => {
-                if (id === target.id) return false;
-                const u = usersById.get(id);
-                return Boolean(u && !u.suspended);
-              }).length;
-              if (remainingActive < 1) {
-                mutationFailure(
-                  socket,
-                  message.requestId,
-                  "last_owner_required",
-                  "Cannot suspend last active owner.",
+            try {
+              const reason = validateModerationReason(arg.data.reason);
+              const result = applyFixtureInstallationSuspension(
+                resolved.user,
+                target,
+                arg.data.suspended,
+                reason,
+              );
+              finishMutation(result);
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Invalid suspension request.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "moderation:reportContent") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                targetKind: z.enum(["submission", "comment"]),
+                targetId: z.string(),
+                reasonCategory: z
+                  .enum(["spam", "harassment", "off_topic", "inappropriate", "other"])
+                  .optional(),
+                reason: z.string(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid report input.");
+              return;
+            }
+            const board = boards.find((b) => b.id === arg.data.boardId);
+            if (!board) {
+              mutationFailure(socket, message.requestId, "not_found", "Board not found.");
+              return;
+            }
+            if (isUserSuspendedOnBoard(resolved.user, board.id)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended on this board.",
+              );
+              return;
+            }
+            if (!board.published || board.archived) {
+              const isManager =
+                isUserOwner(resolved.user) ||
+                maintainerBoardIdsFor(resolved.user).includes(board.id);
+              mutationFailure(
+                socket,
+                message.requestId,
+                isManager ? "participation_disabled" : "not_found",
+                isManager ? "Reporting is closed on this board." : "Board not found.",
+              );
+              return;
+            }
+            try {
+              const reason = validateModerationReason(arg.data.reason);
+              const reasonCategory: ReportReasonCategory = arg.data.reasonCategory ?? "other";
+              let item: FixtureItem | undefined;
+              let comment: FixtureComment | undefined;
+              if (arg.data.targetKind === "submission") {
+                item = items.find(
+                  (i) => i.id === arg.data.targetId && i.projectSlug === board.slug,
                 );
+                if (!item || item.visibility !== "public") {
+                  mutationFailure(socket, message.requestId, "not_found", "Request not found.");
+                  return;
+                }
+              } else {
+                const foundComment = fixtureComments.find(
+                  (c) => c.id === arg.data.targetId && c.boardId === board.id,
+                );
+                if (
+                  !foundComment ||
+                  foundComment.visibility !== "public" ||
+                  isCommentWithdrawn(foundComment)
+                ) {
+                  mutationFailure(socket, message.requestId, "not_found", "Comment not found.");
+                  return;
+                }
+                comment = foundComment;
+                item = items.find((i) => i.id === foundComment.feedbackItemId);
+                if (!item || item.visibility !== "public") {
+                  mutationFailure(socket, message.requestId, "not_found", "Comment not found.");
+                  return;
+                }
+              }
+              const now = fixtureNow();
+              const existingOpen = moderationQueueItems.find(
+                (q) =>
+                  q.disposition === "open" &&
+                  q.targetKind === arg.data.targetKind &&
+                  q.feedbackItemId === item.id &&
+                  (arg.data.targetKind === "comment" ? q.commentId === comment?.id : true),
+              );
+              if (existingOpen) {
+                const dup = moderationReports.some(
+                  (r) => r.queueItemId === existingOpen.id && r.reporterUserId === resolved.user.id,
+                );
+                if (dup) {
+                  finishMutation({
+                    queueItemId: existingOpen.id,
+                    status: "duplicate_suppressed",
+                    suppressed: true,
+                  });
+                  return;
+                }
+                reportSeq += 1;
+                moderationReports.push({
+                  id: `rep_${reportSeq}`,
+                  queueItemId: existingOpen.id,
+                  boardId: board.id,
+                  targetKind: arg.data.targetKind,
+                  feedbackItemId: item.id,
+                  ...(comment ? { commentId: comment.id } : {}),
+                  reporterUserId: resolved.user.id,
+                  reporterHandle: resolved.user.handle,
+                  reporterDisplayName: resolved.user.displayName,
+                  reasonCategory,
+                  reason,
+                  createdAt: now,
+                });
+                existingOpen.reportCount += 1;
+                existingOpen.latestReasonCategory = reasonCategory;
+                existingOpen.latestReason = reason;
+                existingOpen.updatedAt = now;
+                finishMutation({
+                  queueItemId: existingOpen.id,
+                  status: "submitted",
+                  suppressed: false,
+                });
                 return;
               }
+              const targetAuthorUser =
+                arg.data.targetKind === "comment"
+                  ? comment?.authorUserId
+                    ? usersById.get(comment.authorUserId)
+                    : undefined
+                  : item.authorUserId
+                    ? usersById.get(item.authorUserId)
+                    : undefined;
+              queueSeq += 1;
+              const queueItemId = `mq_${queueSeq}`;
+              moderationQueueItems.unshift({
+                id: queueItemId,
+                boardId: board.id,
+                targetKind: arg.data.targetKind,
+                sourceKind: "report",
+                disposition: "open",
+                feedbackItemId: item.id,
+                ...(comment ? { commentId: comment.id } : {}),
+                targetSlug: item.slug,
+                targetTitle: item.title,
+                targetExcerpt: excerptFixtureText(comment ? comment.body : item.summary),
+                ...(targetAuthorUser ? { targetAuthorUserId: targetAuthorUser.id } : {}),
+                ...(targetAuthorUser ? { targetAuthorHandle: targetAuthorUser.handle } : {}),
+                targetAuthorDisplayName: comment ? comment.authorName : item.authorName,
+                reportCount: 1,
+                spamSignals: [],
+                latestReasonCategory: reasonCategory,
+                latestReason: reason,
+                version: 1,
+                createdAt: now,
+                updatedAt: now,
+              });
+              reportSeq += 1;
+              moderationReports.push({
+                id: `rep_${reportSeq}`,
+                queueItemId,
+                boardId: board.id,
+                targetKind: arg.data.targetKind,
+                feedbackItemId: item.id,
+                ...(comment ? { commentId: comment.id } : {}),
+                reporterUserId: resolved.user.id,
+                reporterHandle: resolved.user.handle,
+                reporterDisplayName: resolved.user.displayName,
+                reasonCategory,
+                reason,
+                createdAt: now,
+              });
+              finishMutation({
+                queueItemId,
+                status: "submitted",
+                suppressed: false,
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Invalid report.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
             }
-            target.suspended = arg.data.suspended;
-            recordAudit({
-              action: arg.data.suspended ? "participant.suspend" : "participant.unsuspend",
-              actorHandle: resolved.user.handle,
-              actorDisplayName: resolved.user.displayName,
-              targetHandle: target.handle,
-              targetDisplayName: target.displayName,
-              summary: `${arg.data.suspended ? "Suspended" : "Restored"} account ${target.displayName}`,
-            });
-            finishMutation({ participantHandle: target.handle, suspended: target.suspended });
-            return;
+          }
+
+          if (message.udfPath === "moderation:decideQueueItem") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            const arg = z
+              .object({
+                queueItemId: z.string(),
+                expectedVersion: z.number(),
+                action: z.enum([
+                  "dismiss",
+                  "hide_content",
+                  "restore_content",
+                  "lock_discussion",
+                  "unlock_discussion",
+                  "suspend_board",
+                  "reinstate_board",
+                  "suspend_installation",
+                  "reinstate_installation",
+                ]),
+                reason: z.string(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid decision.");
+              return;
+            }
+            const queueItem = moderationQueueItems.find((q) => q.id === arg.data.queueItemId);
+            if (!queueItem) {
+              mutationFailure(socket, message.requestId, "not_found", "Queue item not found.");
+              return;
+            }
+            const board = boards.find((b) => b.id === queueItem.boardId);
+            if (
+              !board ||
+              resolved.user.suspended ||
+              (!isUserOwner(resolved.user) &&
+                !maintainerBoardIdsFor(resolved.user).includes(board.id))
+            ) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            if (
+              (arg.data.action === "suspend_installation" ||
+                arg.data.action === "reinstate_installation") &&
+              !isUserOwner(resolved.user)
+            ) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            try {
+              const currentVersion = assertModerationQueueVersion(
+                queueItem,
+                arg.data.expectedVersion,
+              );
+              const reason = validateModerationReason(arg.data.reason);
+              const now = fixtureNow();
+              let nextDisposition: ModerationDisposition = "actioned";
+              let outcome: ModerationOutcome;
+              let effectivePublic: boolean | undefined;
+
+              if (arg.data.action === "dismiss") {
+                if (queueItem.disposition !== "open") {
+                  mutationFailure(socket, message.requestId, "conflict", "Already resolved.");
+                  return;
+                }
+                nextDisposition = "dismissed";
+                outcome = "dismissed";
+                recordAudit({
+                  action: "moderation.report_dismiss",
+                  actorHandle: resolved.user.handle,
+                  actorDisplayName: resolved.user.displayName,
+                  ...(queueItem.targetAuthorHandle
+                    ? { targetHandle: queueItem.targetAuthorHandle }
+                    : {}),
+                  targetDisplayName: queueItem.targetAuthorDisplayName,
+                  boardId: board.id,
+                  boardSlug: board.slug,
+                  boardName: board.name,
+                  summary: `Dismissed report on ${queueItem.targetSlug} in ${board.name}`,
+                });
+              } else if (
+                arg.data.action === "hide_content" ||
+                arg.data.action === "restore_content" ||
+                arg.data.action === "lock_discussion" ||
+                arg.data.action === "unlock_discussion"
+              ) {
+                const contentAction =
+                  arg.data.action === "hide_content"
+                    ? "hide"
+                    : arg.data.action === "restore_content"
+                      ? "restore"
+                      : arg.data.action;
+                const result = applyFixtureContentModeration(
+                  resolved.user,
+                  board,
+                  queueItem.targetKind,
+                  queueItem.feedbackItemId,
+                  queueItem.commentId,
+                  contentAction,
+                  undefined,
+                );
+                outcome = result.outcome;
+                effectivePublic = result.effectivePublic;
+              } else {
+                const targetUser = queueItem.targetAuthorUserId
+                  ? usersById.get(queueItem.targetAuthorUserId)
+                  : undefined;
+                if (!targetUser) {
+                  mutationFailure(
+                    socket,
+                    message.requestId,
+                    "not_found",
+                    "Target participant not found.",
+                  );
+                  return;
+                }
+                const suspended =
+                  arg.data.action === "suspend_board" || arg.data.action === "suspend_installation";
+                if (arg.data.action === "suspend_board" || arg.data.action === "reinstate_board") {
+                  applyFixtureBoardSuspension(resolved.user, board, targetUser, suspended, reason);
+                } else {
+                  applyFixtureInstallationSuspension(resolved.user, targetUser, suspended, reason);
+                }
+                outcome = suspended ? "participant_suspended" : "participant_reinstated";
+              }
+
+              queueItem.disposition = nextDisposition;
+              queueItem.outcome = outcome;
+              queueItem.resolutionReason = reason;
+              queueItem.resolvedByHandle = resolved.user.handle;
+              queueItem.resolvedByDisplayName = resolved.user.displayName;
+              queueItem.resolvedAt = now;
+              queueItem.version = currentVersion + 1;
+              queueItem.updatedAt = now;
+
+              finishMutation({
+                queueItemId: queueItem.id,
+                disposition: queueItem.disposition,
+                outcome,
+                version: queueItem.version,
+                ...(effectivePublic !== undefined ? { effectivePublic } : {}),
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Could not apply moderation decision.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "moderation:moderateContent") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                targetKind: z.enum(["submission", "comment"]),
+                targetId: z.string(),
+                action: z.enum(["hide", "restore", "lock_discussion", "unlock_discussion"]),
+                expectedVersion: z.number(),
+                reason: z.string(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid moderation.");
+              return;
+            }
+            const board = boards.find((b) => b.id === arg.data.boardId);
+            if (
+              !board ||
+              resolved.user.suspended ||
+              (!isUserOwner(resolved.user) &&
+                !maintainerBoardIdsFor(resolved.user).includes(board.id))
+            ) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            try {
+              const reason = validateModerationReason(arg.data.reason);
+              let feedbackItemId: string;
+              let commentId: string | undefined;
+              if (arg.data.targetKind === "comment") {
+                const comment = fixtureComments.find(
+                  (c) => c.id === arg.data.targetId && c.boardId === board.id,
+                );
+                if (!comment) {
+                  mutationFailure(socket, message.requestId, "not_found", "Comment not found.");
+                  return;
+                }
+                feedbackItemId = comment.feedbackItemId;
+                commentId = comment.id;
+              } else {
+                feedbackItemId = arg.data.targetId;
+              }
+              const result = applyFixtureContentModeration(
+                resolved.user,
+                board,
+                arg.data.targetKind,
+                feedbackItemId,
+                commentId,
+                arg.data.action,
+                arg.data.expectedVersion,
+              );
+              const openQueue = moderationQueueItems.find(
+                (q) =>
+                  q.disposition === "open" &&
+                  q.targetKind === arg.data.targetKind &&
+                  q.feedbackItemId === feedbackItemId &&
+                  (arg.data.targetKind === "comment" ? q.commentId === commentId : true),
+              );
+              if (openQueue) {
+                const now = fixtureNow();
+                openQueue.disposition = "actioned";
+                openQueue.outcome = result.outcome;
+                openQueue.resolutionReason = reason;
+                openQueue.resolvedByHandle = resolved.user.handle;
+                openQueue.resolvedByDisplayName = resolved.user.displayName;
+                openQueue.resolvedAt = now;
+                openQueue.version += 1;
+                openQueue.updatedAt = now;
+              }
+              finishMutation({
+                targetKind: arg.data.targetKind,
+                targetId: arg.data.targetId,
+                visibility: result.visibility,
+                discussionLocked: result.discussionLocked,
+                version: result.version,
+                effectivePublic: result.effectivePublic,
+              });
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Could not moderate content.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "moderation:setBoardSuspension") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                participantHandle: z.string(),
+                suspended: z.boolean(),
+                reason: z.string(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid input.");
+              return;
+            }
+            const board = boards.find((b) => b.id === arg.data.boardId);
+            if (
+              !board ||
+              resolved.user.suspended ||
+              (!isUserOwner(resolved.user) &&
+                !maintainerBoardIdsFor(resolved.user).includes(board.id))
+            ) {
+              mutationFailure(socket, message.requestId, "forbidden", "Forbidden.");
+              return;
+            }
+            const target = findUserByHandle(arg.data.participantHandle);
+            if (!target) {
+              mutationFailure(socket, message.requestId, "not_found", "Account not found.");
+              return;
+            }
+            try {
+              const reason = validateModerationReason(arg.data.reason);
+              const result = applyFixtureBoardSuspension(
+                resolved.user,
+                board,
+                target,
+                arg.data.suspended,
+                reason,
+              );
+              finishMutation(result);
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Could not update board suspension.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+          }
+
+          if (message.udfPath === "moderation:setInstallationSuspension") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved || !isUserOwner(resolved.user)) {
+              mutationFailure(socket, message.requestId, "forbidden", "Owner access required.");
+              return;
+            }
+            const arg = z
+              .object({
+                participantHandle: z.string(),
+                suspended: z.boolean(),
+                reason: z.string(),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid input.");
+              return;
+            }
+            const target = findUserByHandle(arg.data.participantHandle);
+            if (!target) {
+              mutationFailure(socket, message.requestId, "not_found", "Account not found.");
+              return;
+            }
+            try {
+              const reason = validateModerationReason(arg.data.reason);
+              const result = applyFixtureInstallationSuspension(
+                resolved.user,
+                target,
+                arg.data.suspended,
+                reason,
+              );
+              finishMutation(result);
+              return;
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Could not update account suspension.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
           }
           sendWsText(socket, {
             type: "MutationResponse",
@@ -4023,6 +5277,12 @@ export async function startCommunityFixture(
             }
             if (staged.ownerUserId !== resolved.user.id) {
               failAction("forbidden", "You can only finalize your own screenshot uploads.", {
+                field: "attachments",
+              });
+              return;
+            }
+            if (isUserSuspendedOnBoard(resolved.user, staged.boardId)) {
+              failAction("account_suspended", "This account is suspended on this board.", {
                 field: "attachments",
               });
               return;

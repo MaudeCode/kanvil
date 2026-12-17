@@ -1750,3 +1750,314 @@ test("attaches sanitized screenshots in request and reply composers with preview
     await fixture.close();
   }
 });
+
+async function signOutCommunityAccount(page: Page) {
+  await page.getByRole("button", { name: "Account", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true }).first()).toBeVisible();
+}
+
+test("reports abuse with duplicate suppression, moderates queue across isolated boards with live hide/restore/screenshot/lock/suspension updates, and fits desktop, 390px, and foldable viewports", async ({
+  browser,
+}) => {
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const tinyPng = await sharp({
+    create: { width: 32, height: 24, channels: 4, background: { r: 79, g: 70, b: 229, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const xenonMaint = fixture.seedParticipant({
+    email: "xenon-mod@example.test",
+    displayName: "Xenon Moderator",
+  });
+  const talariaMaint = fixture.seedParticipant({
+    email: "talaria-mod@example.test",
+    displayName: "Talaria Moderator",
+  });
+
+  const memberCtx = await browser.newContext();
+  const modCtx = await browser.newContext();
+  const memberPage = await memberCtx.newPage();
+  const modPage = await modCtx.newPage();
+  await memberPage.emulateMedia({ reducedMotion: "reduce" });
+  await modPage.emulateMedia({ reducedMotion: "reduce" });
+
+  const privateRequests: string[] = [];
+  for (const p of [memberPage, modPage]) {
+    p.on("request", (req) => {
+      const url = req.url();
+      if (url.includes("/api/v1/") || url.includes("/api/auth/")) {
+        privateRequests.push(url);
+      }
+    });
+  }
+
+  async function signInEmail(page: Page, email: string) {
+    const alertSignIn = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Sign in", exact: true });
+    if ((await alertSignIn.count()) > 0) {
+      await alertSignIn.click();
+    } else {
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    }
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  try {
+    // 1. Owner claims installation and assigns separate maintainers on Xenon and Talaria.
+    await modPage.goto(`${fixture.url}manage`);
+    await signInEmail(modPage, "mod-owner@example.test");
+    const bootstrapToken = fixture.issueBootstrapToken();
+    await modPage.getByLabel("Bootstrap token").fill(bootstrapToken);
+    await modPage.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(modPage.getByText("Boards & grants", { exact: true })).toBeVisible();
+
+    await modPage.getByRole("button", { name: "Grant maintainer · Xenon", exact: true }).click();
+    await modPage
+      .getByRole("dialog")
+      .getByLabel("Existing account")
+      .selectOption(xenonMaint.handle);
+    await modPage.getByRole("dialog").getByRole("button", { name: "Grant", exact: true }).click();
+    await expect(modPage.getByRole("dialog")).toHaveCount(0);
+
+    await modPage.getByRole("button", { name: "Grant maintainer · Talaria", exact: true }).click();
+    await modPage
+      .getByRole("dialog")
+      .getByLabel("Existing account")
+      .selectOption(talariaMaint.handle);
+    await modPage.getByRole("dialog").getByRole("button", { name: "Grant", exact: true }).click();
+    await expect(modPage.getByRole("dialog")).toHaveCount(0);
+    await signOutCommunityAccount(modPage);
+
+    // 2. Author submits a Xenon post with a sanitized screenshot and posts a reply; unauthorized access to /manage is refused.
+    await memberPage.goto(`${fixture.url}xenon`);
+    await signInEmail(memberPage, "mod-author@example.test");
+    await memberPage.getByRole("button", { name: "Submit request", exact: true }).click();
+    const submitDialog = memberPage.getByRole("dialog");
+    await submitDialog.getByLabel("Title").fill("Spammy promo request");
+    await submitDialog
+      .getByLabel("Description")
+      .fill("Unsolicited promotional links posted on the Xenon board.");
+    await submitDialog.locator('input[type="file"]').setInputFiles({
+      name: "promo-proof.png",
+      mimeType: "image/png",
+      buffer: tinyPng,
+    });
+    const altInput = submitDialog.getByLabel("Alternative text for promo-proof.png", {
+      exact: true,
+    });
+    await expect(altInput).toBeVisible();
+    await altInput.fill("Promo capture");
+    await submitDialog.getByRole("button", { name: "Submit request", exact: true }).click();
+    await expect(submitDialog).toHaveCount(0);
+    await expect(memberPage).toHaveURL(/\/xenon\/p\/spammy-promo-request-/);
+    const itemUrl = memberPage.url();
+
+    const subImg = memberPage.getByRole("img", { name: "Promo capture", exact: true });
+    await expect(subImg).toBeVisible();
+    const subSrc = (await subImg.getAttribute("src")) ?? "";
+    expect(subSrc).toContain("/api/community-attachments/");
+    expect((await memberPage.request.get(subSrc)).status()).toBe(200);
+
+    await memberPage
+      .getByRole("textbox", { name: "Add a comment", exact: true })
+      .fill("Follow-up reply from the same author.");
+    await memberPage.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(memberPage.getByText("Follow-up reply from the same author.")).toBeVisible();
+
+    // Unauthorized regular member visiting /manage sees refusal and no moderation queue.
+    await memberPage.goto(`${fixture.url}manage`);
+    await expect(memberPage.getByRole("alert")).toContainText(
+      "You do not have permission to perform this management action.",
+    );
+    await expect(memberPage.getByText("Moderation queue", { exact: true })).toHaveCount(0);
+    await signOutCommunityAccount(memberPage);
+
+    // 3. Another member reports the post; duplicate report is suppressed and post stays public.
+    await memberPage.goto(itemUrl);
+    await signInEmail(memberPage, "mod-reporter@example.test");
+    await memberPage.getByRole("button", { name: "Report post", exact: true }).click();
+    const reportDialog = memberPage.getByRole("dialog");
+    await expect(reportDialog.getByText("Report content", { exact: true })).toBeVisible();
+    await reportDialog.getByRole("button", { name: "Spam", exact: true }).click();
+    await reportDialog.getByLabel("Details").fill("Contains unsolicited promotional content.");
+    await reportDialog.getByRole("button", { name: "Submit report", exact: true }).click();
+    await expect(reportDialog.getByRole("status")).toContainText("Report submitted for review.");
+    await memberPage.keyboard.press("Escape");
+    await expect(reportDialog).toHaveCount(0);
+
+    // Duplicate report from the same member is suppressed cleanly.
+    await memberPage.getByRole("button", { name: "Report post", exact: true }).click();
+    const dupReportDialog = memberPage.getByRole("dialog");
+    await dupReportDialog.getByLabel("Details").fill("Reporting the same post a second time.");
+    await dupReportDialog.getByRole("button", { name: "Submit report", exact: true }).click();
+    await expect(dupReportDialog.getByRole("status")).toContainText(
+      "You already reported this item.",
+    );
+    await dupReportDialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dupReportDialog).toHaveCount(0);
+
+    // Report alone never takes down the post.
+    await expect(memberPage.getByRole("heading", { name: "Spammy promo request" })).toBeVisible();
+
+    // 4. Talaria maintainer cannot see Xenon's report; Xenon maintainer sees it with URL filters and hides it with a required reason.
+    await modPage.goto(`${fixture.url}manage`);
+    await signInEmail(modPage, "talaria-mod@example.test");
+    await expect(modPage.getByText("Moderation queue", { exact: true })).toBeVisible();
+    await expect(modPage.getByText("Spammy promo request")).toHaveCount(0);
+    await signOutCommunityAccount(modPage);
+
+    await modPage.goto(`${fixture.url}manage?board=xenon&type=submission&disposition=open`);
+    await signInEmail(modPage, "xenon-mod@example.test");
+    await expect(modPage.getByText("Moderation queue", { exact: true })).toBeVisible();
+    await expect(modPage.getByText("Spammy promo request")).toBeVisible();
+    await expect(modPage.getByText("Contains unsolicited promotional content.")).toBeVisible();
+
+    // Hide content from the queue -> live disappearance on memberPage's open detail page and HTTP 404 on earlier screenshot URL.
+    await modPage.getByRole("button", { name: "Hide content", exact: true }).click();
+    const hideDialog = modPage.getByRole("dialog");
+    await hideDialog.getByLabel("Moderation reason").fill("Confirmed promotional spam");
+    await hideDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(hideDialog).toHaveCount(0);
+
+    await expect(memberPage.getByText("Post not found", { exact: true })).toBeVisible();
+    expect((await memberPage.request.get(subSrc)).status()).toBe(404);
+
+    // Also hidden from public board list.
+    await memberPage.goto(`${fixture.url}xenon`);
+    await expect(memberPage.getByText("Spammy promo request")).toHaveCount(0);
+
+    // 5. Xenon maintainer switches disposition URL filter to Actioned and restores content -> reappears publicly and screenshot returns 200.
+    await modPage.goto(`${fixture.url}manage?board=xenon&type=submission&disposition=actioned`);
+    await expect(modPage.getByText("Spammy promo request")).toBeVisible();
+    await modPage.getByRole("button", { name: "Restore content", exact: true }).click();
+    const restoreDialog = modPage.getByRole("dialog");
+    await restoreDialog.getByLabel("Moderation reason").fill("Cleared after moderator review");
+    await restoreDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(restoreDialog).toHaveCount(0);
+
+    await memberPage.goto(itemUrl);
+    await expect(memberPage.getByRole("heading", { name: "Spammy promo request" })).toBeVisible();
+    expect((await memberPage.request.get(subSrc)).status()).toBe(200);
+
+    // 6. Lock discussion directly on the detail page -> live lock notice and reply composer hides on memberPage, then unlock.
+    await modPage.goto(itemUrl);
+    await modPage.getByRole("button", { name: "Lock discussion", exact: true }).click();
+    const lockDialog = modPage.getByRole("dialog");
+    await lockDialog.getByLabel("Moderation reason").fill("Discussion derailed off topic");
+    await lockDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(lockDialog).toHaveCount(0);
+
+    await expect(memberPage.getByText("Discussion is locked.", { exact: true })).toBeVisible();
+    await expect(
+      memberPage.getByRole("textbox", { name: "Add a comment", exact: true }),
+    ).toHaveCount(0);
+
+    // Verify light/dark mode and desktop, 390px, and foldable-web viewports on detail page (with moderation + locked state).
+    for (const mode of ["light", "dark"] as const) {
+      await modPage.getByRole("button", { name: "Appearance", exact: true }).click();
+      await modPage
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await modPage.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(modPage)).toBe(true);
+      }
+    }
+    await modPage.setViewportSize({ width: 1280, height: 800 });
+
+    await modPage.getByRole("button", { name: "Unlock discussion", exact: true }).click();
+    const unlockDialog = modPage.getByRole("dialog");
+    await unlockDialog.getByLabel("Moderation reason").fill("Reopened after cleanup");
+    await unlockDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(unlockDialog).toHaveCount(0);
+    await expect(
+      memberPage.getByRole("textbox", { name: "Add a comment", exact: true }),
+    ).toBeVisible();
+
+    // 7. Board-scoped suspension applies immediately on Xenon while Talaria stays usable, then reinstates cleanly.
+    await signOutCommunityAccount(memberPage);
+    await memberPage.goto(itemUrl);
+    await signInEmail(memberPage, "mod-author@example.test");
+
+    await modPage.goto(`${fixture.url}manage?board=xenon&disposition=actioned`);
+    await modPage.getByRole("button", { name: "Suspend on board", exact: true }).first().click();
+    const suspendDialog = modPage.getByRole("dialog");
+    await suspendDialog.getByLabel("Moderation reason").fill("Repeated spam on Xenon");
+    await suspendDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(suspendDialog).toHaveCount(0);
+
+    await expect(modPage.getByText("Board suspensions", { exact: true })).toBeVisible();
+    await expect(modPage.getByText("Repeated spam on Xenon").first()).toBeVisible();
+
+    // Verify light/dark mode and desktop, 390px, and foldable-web viewports on /manage (with moderation queue + board suspensions).
+    for (const mode of ["light", "dark"] as const) {
+      await modPage.getByRole("button", { name: "Appearance", exact: true }).click();
+      await modPage
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 738, height: 884 },
+        { width: 385, height: 571 },
+      ]) {
+        await modPage.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(modPage)).toBe(true);
+      }
+    }
+    await modPage.setViewportSize({ width: 1280, height: 800 });
+
+    // Author's existing session immediately sees Xenon board suspension notice while Talaria remains writable.
+    await expect(
+      memberPage.getByText("Your account is suspended on this board.", { exact: true }),
+    ).toBeVisible();
+    await memberPage.goto(`${fixture.url}talaria`);
+    await expect(
+      memberPage.getByRole("button", { name: "Submit request", exact: true }),
+    ).toBeVisible();
+
+    // Reinstate author on Xenon -> notice clears immediately on Xenon.
+    await memberPage.goto(itemUrl);
+    await expect(
+      memberPage.getByText("Your account is suspended on this board.", { exact: true }),
+    ).toBeVisible();
+    await modPage.getByRole("button", { name: "Reinstate on board", exact: true }).first().click();
+    const reinstateDialog = modPage.getByRole("dialog");
+    await reinstateDialog.getByLabel("Moderation reason").fill("Suspension period completed");
+    await reinstateDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(reinstateDialog).toHaveCount(0);
+
+    await expect(
+      memberPage.getByText("Your account is suspended on this board.", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      memberPage.getByRole("textbox", { name: "Add a comment", exact: true }),
+    ).toBeVisible();
+
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await memberCtx.close();
+    await modCtx.close();
+    await fixture.close();
+  }
+});

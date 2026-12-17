@@ -329,6 +329,7 @@ const subscribedCommentsPageSchema = z.object({
   boardId: z.string(),
   feedbackItemId: z.string(),
   discussionsEnabled: z.boolean(),
+  discussionLocked: z.boolean().optional(),
   canComment: z.boolean(),
   commentCount: z.number(),
   comments: z.array(subscribedCommentSchema),
@@ -376,6 +377,7 @@ function readSubscribedCommentsPage(
     boardId: data.boardId,
     feedbackItemId: data.feedbackItemId,
     discussionsEnabled: data.discussionsEnabled,
+    discussionLocked: data.discussionLocked ?? false,
     canComment: data.canComment,
     commentCount: data.commentCount,
     comments: data.comments.map(toSubscribedComment),
@@ -443,6 +445,8 @@ function ItemRouteView({
   const createComment = useMutation(api.comments.create);
   const editComment = useMutation(api.comments.edit);
   const withdrawComment = useMutation(api.comments.withdraw);
+  const reportContent = useMutation(api.moderation.reportContent);
+  const moderateContent = useMutation(api.moderation.moderateContent);
   const attachmentUploader = useCommunityAttachmentUploader();
 
   const highlightedCommentId = parseCommentHash(hash);
@@ -803,6 +807,7 @@ function ItemRouteView({
           comments: mergedComments,
           commentCount: commentsPage?.commentCount ?? activeItem.commentCount,
           discussionsEnabled: commentsPage?.discussionsEnabled ?? false,
+          discussionLocked: commentsPage?.discussionLocked ?? Boolean(activeItem.discussionLocked),
           canComment: commentsPage?.canComment ?? false,
           hasOlder,
           loadingOlder,
@@ -845,6 +850,22 @@ function ItemRouteView({
         }
       : undefined;
 
+  const resolvedItemBoardId = boardPage?.id ?? activeItem?.boardId ?? null;
+  const canModerateBoard = Boolean(
+    configured &&
+    viewer?.authenticated &&
+    viewer.access &&
+    !viewer.access.suspended &&
+    resolvedItemBoardId &&
+    (viewer.access.isOwner || viewer.access.maintainerBoardIds.includes(resolvedItemBoardId)),
+  );
+  const boardSuspended = Boolean(
+    configured &&
+    viewer?.authenticated &&
+    resolvedItemBoardId &&
+    viewer.access?.suspendedBoardIds?.includes(resolvedItemBoardId),
+  );
+
   return (
     <PortalShell
       branding={boardBranding}
@@ -872,6 +893,13 @@ function ItemRouteView({
         discussion={discussion}
         convexSiteUrl={convexSiteUrl}
         attachmentUploader={attachmentUploader}
+        boardId={resolvedItemBoardId}
+        canModerate={canModerateBoard}
+        boardSuspended={boardSuspended}
+        onReportContent={configured ? (input) => reportContent(input) : undefined}
+        onModerateContent={
+          configured && canModerateBoard ? (input) => moderateContent(input) : undefined
+        }
       />
       {authDialogs}
     </PortalShell>

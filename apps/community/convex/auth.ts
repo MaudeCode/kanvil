@@ -893,6 +893,7 @@ export const viewer = query({
       ),
       access: v.object({
         suspended: v.boolean(),
+        suspendedBoardIds: v.array(v.string()),
         isOwner: v.boolean(),
         maintainerBoardIds: v.array(v.string()),
         hasOwner: v.boolean(),
@@ -947,6 +948,7 @@ export const viewer = query({
       linkedProviders,
       access: {
         suspended: actor.authenticated ? actor.suspended : false,
+        suspendedBoardIds: actor.authenticated ? [...actor.suspendedBoardIds] : [],
         isOwner: actor.authenticated ? actor.isOwner : false,
         maintainerBoardIds: actor.authenticated ? [...actor.maintainerBoardIds] : [],
         hasOwner: bootstrap.hasOwner,

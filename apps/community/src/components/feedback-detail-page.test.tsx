@@ -94,6 +94,7 @@ describe("community request detail discussion presentation", () => {
           comments: [],
           commentCount: 0,
           discussionsEnabled: true,
+          discussionLocked: false,
           canComment: true,
           hasOlder: false,
           loadingOlder: false,

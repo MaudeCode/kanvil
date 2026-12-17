@@ -24,6 +24,7 @@ import {
   type AuthenticatedActor,
 } from "./authz";
 import { boardVotingModeValidator } from "./exampleContent";
+import { applyInstallationSuspension } from "./moderation";
 import {
   COMMUNITY_BOOTSTRAP_TOKEN_TTL_BOUNDS,
   COMMUNITY_INPUT_LIMITS,
@@ -1629,7 +1630,7 @@ export const setParticipantSuspension = mutation({
   args: {
     participantHandle: v.string(),
     suspended: v.boolean(),
-    reason: v.optional(v.string()),
+    reason: v.string(),
   },
   returns: v.object({
     participantHandle: v.string(),
@@ -1653,68 +1654,13 @@ export const setParticipantSuspension = mutation({
       throw communityError("not_found", "Account not found.");
     }
 
-    const reason =
-      args.reason !== undefined && args.reason.trim().length > 0
-        ? validateBoundedText(args.reason, {
-            field: "reason",
-            min: 1,
-            max: COMMUNITY_INPUT_LIMITS.reasonMax,
-            collapseSpaces: true,
-          })
-        : undefined;
-
-    if (args.suspended) {
-      const targetOwnerRole = await ctx.db
-        .query("installationRoles")
-        .withIndex("by_auth_user_id", (q) => q.eq("authUserId", target.authUserId))
-        .unique();
-      if (targetOwnerRole) {
-        const remainingActiveOwners = await countActiveOwnersExcluding(ctx, target.authUserId);
-        if (remainingActiveOwners < 1) {
-          throw communityError(
-            "last_owner_required",
-            "Cannot suspend the last active installation owner.",
-          );
-        }
-      }
-      await ctx.db.patch(convexId(target), {
-        suspendedAt: now,
-        suspendedReason: reason,
-        suspendedByAuthUserId: actor.authUserId,
-        updatedAt: now,
-      });
-      await recordAuditLog(ctx, {
-        action: "participant.suspend",
-        actor,
-        targetAuthUserId: target.authUserId,
-        targetHandle: target.handle,
-        targetDisplayName: target.displayName,
-        summary: `Suspended account ${target.displayName}`,
-        ...(reason ? { metadata: { reason } } : {}),
-        nowMs: now,
-      });
-    } else {
-      await ctx.db.patch(convexId(target), {
-        suspendedAt: undefined,
-        suspendedReason: undefined,
-        suspendedByAuthUserId: undefined,
-        updatedAt: now,
-      });
-      await recordAuditLog(ctx, {
-        action: "participant.unsuspend",
-        actor,
-        targetAuthUserId: target.authUserId,
-        targetHandle: target.handle,
-        targetDisplayName: target.displayName,
-        summary: `Restored account ${target.displayName}`,
-        nowMs: now,
-      });
-    }
-
-    return {
-      participantHandle: target.handle,
+    return await applyInstallationSuspension(ctx, {
+      actor,
+      target,
       suspended: args.suspended,
-    };
+      reason: args.reason,
+      nowMs: now,
+    });
   },
 });
 

@@ -42,9 +42,16 @@ import { boardVotingModes, type BoardVotingMode } from "../../convex/exampleCont
 import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
 import { extractCommunityError, formatCommunityError } from "../lib/auth-client.ts";
 import { COMMUNITY_ACCENT_PRESETS, parseAccentColor } from "../lib/config.ts";
-import { boardPath, type ManageFilterState } from "../lib/filters.ts";
+import {
+  boardPath,
+  moderationDispositions,
+  moderationQueueFilterTypes,
+  type ManageFilterState,
+} from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
 import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
+import { ModerationReasonDialog, type ModerationActionRequest } from "./moderation-dialogs.tsx";
+import { ModerationQueueSection } from "./moderation-queue-section.tsx";
 import { BrandAvatar } from "./portal-shell.tsx";
 
 function labelAuditAction(action: string): string {
@@ -73,6 +80,20 @@ function labelAuditAction(action: string): string {
       return t("community.manage.auditAction.boardUpdatePolicy");
     case "feedback.delete":
       return t("community.manage.auditAction.feedbackDelete");
+    case "moderation.report_dismiss":
+      return t("community.manage.auditAction.moderationReportDismiss");
+    case "moderation.content_hide":
+      return t("community.manage.auditAction.moderationContentHide");
+    case "moderation.content_restore":
+      return t("community.manage.auditAction.moderationContentRestore");
+    case "moderation.discussion_lock":
+      return t("community.manage.auditAction.moderationDiscussionLock");
+    case "moderation.discussion_unlock":
+      return t("community.manage.auditAction.moderationDiscussionUnlock");
+    case "moderation.board_suspend":
+      return t("community.manage.auditAction.moderationBoardSuspend");
+    case "moderation.board_reinstate":
+      return t("community.manage.auditAction.moderationBoardReinstate");
     default:
       return action;
   }
@@ -113,6 +134,20 @@ function formatAuditSummary(entry: {
       return t("community.manage.auditSummary.boardUpdatePolicy", { board });
     case "feedback.delete":
       return t("community.manage.auditSummary.feedbackDelete", { board });
+    case "moderation.report_dismiss":
+      return t("community.manage.auditSummary.moderationReportDismiss", { board });
+    case "moderation.content_hide":
+      return t("community.manage.auditSummary.moderationContentHide", { board });
+    case "moderation.content_restore":
+      return t("community.manage.auditSummary.moderationContentRestore", { board });
+    case "moderation.discussion_lock":
+      return t("community.manage.auditSummary.moderationDiscussionLock", { board });
+    case "moderation.discussion_unlock":
+      return t("community.manage.auditSummary.moderationDiscussionUnlock", { board });
+    case "moderation.board_suspend":
+      return t("community.manage.auditSummary.moderationBoardSuspend", { board, target });
+    case "moderation.board_reinstate":
+      return t("community.manage.auditSummary.moderationBoardReinstate", { board, target });
     default:
       return entry.summary;
   }
@@ -535,6 +570,65 @@ function ManagementFilterPopover({
             </div>
           </div>
         )}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+            {t("community.moderation.typeFilterLabel")}
+          </span>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              size="xs"
+              variant={filter.type === null ? "secondary" : "ghost"}
+              onClick={() => onChange({ ...filter, type: null })}
+            >
+              {t("community.moderation.allTypes")}
+            </Button>
+            {moderationQueueFilterTypes.map((typeOption) => (
+              <Button
+                key={typeOption}
+                size="xs"
+                variant={filter.type === typeOption ? "secondary" : "ghost"}
+                onClick={() =>
+                  onChange({
+                    ...filter,
+                    type: filter.type === typeOption ? null : typeOption,
+                  })
+                }
+              >
+                {t(`community.moderation.types.${typeOption}`)}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+            {t("community.moderation.dispositionFilterLabel")}
+          </span>
+          <div className="flex flex-wrap gap-1">
+            <Button
+              size="xs"
+              variant={filter.disposition === null ? "secondary" : "ghost"}
+              onClick={() => onChange({ ...filter, disposition: null })}
+            >
+              {t("community.moderation.allDispositions")}
+            </Button>
+            {moderationDispositions.map((dispositionOption) => (
+              <Button
+                key={dispositionOption}
+                size="xs"
+                variant={filter.disposition === dispositionOption ? "secondary" : "ghost"}
+                onClick={() =>
+                  onChange({
+                    ...filter,
+                    disposition:
+                      filter.disposition === dispositionOption ? null : dispositionOption,
+                  })
+                }
+              >
+                {t(`community.moderation.dispositions.${dispositionOption}`)}
+              </Button>
+            ))}
+          </div>
+        </div>
         <div className="flex flex-col gap-1.5">
           <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
             {t("community.manage.actionFilterLabel")}
@@ -1294,6 +1388,7 @@ function AuthorizedManagementContent({
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
   const [editBoardId, setEditBoardId] = useState<string | null>(null);
   const [grantBoardId, setGrantBoardId] = useState<string | null>(null);
+  const [moderationAction, setModerationAction] = useState<ModerationActionRequest | null>(null);
   const [participantPages, setParticipantPages] = useState<{
     extra: {
       handle: string;
@@ -1342,7 +1437,9 @@ function AuthorizedManagementContent({
 
   const isOwner = overview.viewerRole === "owner";
   const needle = filter.q.trim().toLowerCase();
-  const hasActiveFilters = Boolean(filter.q || filter.board || filter.action);
+  const hasActiveFilters = Boolean(
+    filter.q || filter.board || filter.action || filter.type || filter.disposition,
+  );
 
   const filteredBoards = overview.boards.filter((board) => {
     if (filter.board && board.slug !== filter.board) return false;
@@ -1506,6 +1603,36 @@ function AuthorizedManagementContent({
                 </button>
               </Badge>
             )}
+            {filter.type && (
+              <Badge variant="secondary" className="gap-1 pr-1">
+                <span>{t(`community.moderation.types.${filter.type}`)}</span>
+                <button
+                  type="button"
+                  aria-label={t("community.feedback.removeFilter", {
+                    label: t("community.moderation.typeFilterLabel"),
+                  })}
+                  onClick={() => onChangeFilter({ ...filter, type: null })}
+                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </Badge>
+            )}
+            {filter.disposition && (
+              <Badge variant="secondary" className="gap-1 pr-1">
+                <span>{t(`community.moderation.dispositions.${filter.disposition}`)}</span>
+                <button
+                  type="button"
+                  aria-label={t("community.feedback.removeFilter", {
+                    label: t("community.moderation.dispositionFilterLabel"),
+                  })}
+                  onClick={() => onChangeFilter({ ...filter, disposition: null })}
+                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </Badge>
+            )}
             {filter.action && (
               <Badge variant="secondary" className="gap-1 pr-1">
                 <span>{labelAuditAction(filter.action)}</span>
@@ -1539,7 +1666,9 @@ function AuthorizedManagementContent({
             <IconButton
               size="icon-xs"
               label={t("community.feedback.clearFilters")}
-              onClick={() => onChangeFilter({ q: "", board: null, action: null })}
+              onClick={() =>
+                onChangeFilter({ q: "", board: null, action: null, type: null, disposition: null })
+              }
             >
               <X />
             </IconButton>
@@ -1558,6 +1687,19 @@ function AuthorizedManagementContent({
           </Alert>
         )}
       </div>
+
+      {/* Moderation Queue & Board Suspensions */}
+      <ModerationQueueSection
+        boardSlug={filter.board ?? undefined}
+        filterType={filter.type}
+        disposition={filter.disposition}
+        needle={needle}
+        isOwner={isOwner}
+        onNavigate={onNavigate}
+        onOpenModerationAction={setModerationAction}
+      />
+
+      <Separator />
 
       {/* Boards & Maintainer Grants */}
       <section className="flex flex-col gap-3">
@@ -1883,12 +2025,20 @@ function AuthorizedManagementContent({
                       }
                       disabled={busyKey !== null}
                       onClick={() =>
-                        void runAction(`suspend-${participant.handle}`, () =>
-                          setParticipantSuspension({
-                            participantHandle: participant.handle,
-                            suspended: !participant.suspended,
-                          }),
-                        )
+                        setModerationAction({
+                          title: participant.suspended
+                            ? t("community.moderation.actions.reinstateInstallation")
+                            : t("community.moderation.actions.suspendInstallation"),
+                          targetSummary: `${participant.displayName} (@${participant.handle})`,
+                          destructive: !participant.suspended,
+                          onConfirm: async (reason) => {
+                            await setParticipantSuspension({
+                              participantHandle: participant.handle,
+                              suspended: !participant.suspended,
+                              reason,
+                            });
+                          },
+                        })
                       }
                     >
                       {participant.suspended ? <UserCheck /> : <UserX />}
@@ -2045,6 +2195,13 @@ function AuthorizedManagementContent({
         action={filter.action ?? undefined}
         needle={needle}
         fallbackEntries={overview.auditLogs}
+      />
+
+      <ModerationReasonDialog
+        request={moderationAction}
+        onOpenChange={(open) => {
+          if (!open) setModerationAction(null);
+        }}
       />
 
       <EditBoardDialog

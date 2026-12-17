@@ -10,6 +10,7 @@ import {
   normalizeAttachmentBindings,
 } from "./attachments";
 import {
+  assertNotSuspendedOnBoard,
   enforceWriteRateLimit,
   ensureParticipantRecord,
   requireAuthenticatedActor,
@@ -19,6 +20,7 @@ import {
   type CommunityDbCtx,
   type ResolvedActor,
 } from "./authz";
+import { enforceContentBurstLimit, flagSuspectedSpamIfNeeded } from "./moderation";
 import {
   feedbackVisibilityValidator,
   publicAttachmentValidator,
@@ -31,6 +33,7 @@ import {
   COMMUNITY_QUERY_LIMITS,
   assertCommentVersion,
   assertNoUnsupportedMarkup,
+  canDiscussOnFeedbackItem,
   canManageBoard,
   canReadBoard,
   canReadComment,
@@ -38,6 +41,7 @@ import {
   communityError,
   getCommentVisibility,
   isCommentWithdrawn,
+  isDiscussionLocked,
   isFeedbackItemPublished,
   isParticipationEnabled,
   validateBoundedText,
@@ -89,6 +93,7 @@ export const listCommentsResultValidator = v.object({
   boardId: v.string(),
   feedbackItemId: v.string(),
   discussionsEnabled: v.boolean(),
+  discussionLocked: v.boolean(),
   canComment: v.boolean(),
   commentCount: v.number(),
   comments: v.array(publicCommentValidator),
@@ -105,6 +110,7 @@ export interface ListCommentsResult {
   readonly boardId: string;
   readonly feedbackItemId: string;
   readonly discussionsEnabled: boolean;
+  readonly discussionLocked: boolean;
   readonly canComment: boolean;
   readonly commentCount: number;
   readonly comments: PublicComment[];
@@ -131,7 +137,7 @@ export async function resolveBoardStaffUserIds(
   ctx: CommunityDbCtx,
   boardId: Id<"boards">,
 ): Promise<ReadonlySet<string>> {
-  const [owners, grants] = await Promise.all([
+  const [owners, grants, boardSuspensions] = await Promise.all([
     ctx.db
       .query("installationRoles")
       .withIndex("by_role", (q) => q.eq("role", "owner"))
@@ -140,14 +146,24 @@ export async function resolveBoardStaffUserIds(
       .query("boardGrants")
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .collect(),
+    ctx.db
+      .query("boardSuspensions")
+      .withIndex("by_board_and_suspended_at", (q) => q.eq("boardId", boardId))
+      .collect(),
   ]);
 
+  const ownerSet = new Set<string>();
   const candidateIds = new Set<string>();
   for (const owner of owners) {
+    ownerSet.add(owner.authUserId);
     candidateIds.add(owner.authUserId);
   }
+  const boardSuspendedIds = new Set<string>();
+  for (const suspension of boardSuspensions) {
+    boardSuspendedIds.add(suspension.authUserId);
+  }
   for (const grant of grants) {
-    if (grant.role === "maintainer") {
+    if (grant.role === "maintainer" && !boardSuspendedIds.has(grant.authUserId)) {
       candidateIds.add(grant.authUserId);
     }
   }
@@ -160,7 +176,10 @@ export async function resolveBoardStaffUserIds(
         .query("participants")
         .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
         .unique();
-      if (participant?.suspendedAt === undefined) {
+      if (
+        participant?.suspendedAt === undefined &&
+        (ownerSet.has(authUserId) || !boardSuspendedIds.has(authUserId))
+      ) {
         staffIds.add(authUserId);
       }
     }),
@@ -483,9 +502,12 @@ export const list = query({
 
     const boardId = convexId(board);
     const itemId = convexId(item);
+    const discussionLocked = isDiscussionLocked(item);
     const discussionsEnabled =
-      isParticipationEnabled(board, "discussion") && isFeedbackItemPublished(board, item);
-    const canComment = actor.authenticated && !actor.suspended && discussionsEnabled;
+      isParticipationEnabled(board, "discussion") &&
+      isFeedbackItemPublished(board, item) &&
+      !discussionLocked;
+    const canComment = canDiscussOnFeedbackItem(actor, board, item);
 
     let page: Doc<"feedbackComments">[];
     let hasOlder = false;
@@ -589,6 +611,7 @@ export const list = query({
       boardId,
       feedbackItemId: itemId,
       discussionsEnabled,
+      discussionLocked,
       canComment,
       commentCount: item.commentCount,
       comments: projected,
@@ -618,13 +641,11 @@ export const get = query({
       loadParticipantDisplayNames(ctx, [loaded.comment]),
       loadAttachmentsForComments(ctx, [loaded.comment]),
     ]);
-    const discussionsEnabled =
-      isParticipationEnabled(loaded.board, "discussion") &&
-      isFeedbackItemPublished(loaded.board, loaded.item);
+    const canAuthorMutate = canDiscussOnFeedbackItem(actor, loaded.board, loaded.item);
     return toPublicComment(loaded.comment, {
       staffUserIds: loaded.staffUserIds,
       viewerAuthUserId: actor.authenticated ? actor.authUserId : null,
-      canAuthorMutate: actor.authenticated && !actor.suspended && discussionsEnabled,
+      canAuthorMutate,
       participantNames,
       attachmentsByComment,
     });
@@ -658,6 +679,9 @@ export const create = mutation({
         throw communityError("participation_disabled", "Discussions are closed on this request.");
       }
       throw communityError("not_found", "Request not found.");
+    }
+    if (isDiscussionLocked(item)) {
+      throw communityError("discussion_locked", "This discussion is locked.");
     }
 
     const body = validateBoundedText(args.body, {
@@ -724,6 +748,12 @@ export const create = mutation({
     }
 
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
+    const { recentBurstCount } = await enforceContentBurstLimit(ctx, {
+      actor,
+      board,
+      targetKind: "comment",
+      nowMs: now,
+    });
 
     const existingComments = await ctx.db
       .query("feedbackComments")
@@ -792,6 +822,16 @@ export const create = mutation({
     if (!created) {
       throw communityError("not_found", "Comment could not be loaded after creation.");
     }
+    await flagSuspectedSpamIfNeeded(ctx, {
+      actor,
+      participant,
+      board,
+      targetKind: "comment",
+      feedbackItem: item,
+      comment: created,
+      recentBurstCount,
+      nowMs: now,
+    });
     return toPublicComment(created, {
       staffUserIds,
       viewerAuthUserId: actor.authUserId,
@@ -827,6 +867,10 @@ export const edit = mutation({
         throw communityError("participation_disabled", "Discussions are closed on this request.");
       }
       throw communityError("not_found", "Comment not found.");
+    }
+    assertNotSuspendedOnBoard(actor, convexId(board));
+    if (isDiscussionLocked(item)) {
+      throw communityError("discussion_locked", "This discussion is locked.");
     }
     if (!isParticipationEnabled(board, "discussion")) {
       throw communityError("participation_disabled", "Discussions are disabled on this board.");
@@ -911,6 +955,10 @@ export const withdraw = mutation({
         throw communityError("participation_disabled", "Discussions are closed on this request.");
       }
       throw communityError("not_found", "Comment not found.");
+    }
+    assertNotSuspendedOnBoard(actor, convexId(board));
+    if (isDiscussionLocked(item)) {
+      throw communityError("discussion_locked", "This discussion is locked.");
     }
     if (!isParticipationEnabled(board, "discussion")) {
       throw communityError("participation_disabled", "Discussions are disabled on this board.");

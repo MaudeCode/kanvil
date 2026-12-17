@@ -12,6 +12,7 @@ import {
   COMMUNITY_RATE_LIMIT_DEFAULTS,
   canManageBoard,
   communityError,
+  isActorSuspendedOnBoard,
   isParticipationEnabled,
   type CommunityAuditAction,
   type CommunityRateLimitScope,
@@ -29,6 +30,7 @@ export interface GuestActor {
   readonly rawIsOwner: false;
   readonly maintainerBoardIds: ReadonlySet<string>;
   readonly rawMaintainerBoardIds: ReadonlySet<string>;
+  readonly suspendedBoardIds: ReadonlySet<string>;
   readonly participant: null;
 }
 
@@ -43,6 +45,7 @@ export interface AuthenticatedActor {
   readonly rawIsOwner: boolean;
   readonly maintainerBoardIds: ReadonlySet<string>;
   readonly rawMaintainerBoardIds: ReadonlySet<string>;
+  readonly suspendedBoardIds: ReadonlySet<string>;
   readonly participant: Doc<"participants"> | null;
 }
 
@@ -139,24 +142,30 @@ export async function getBootstrapAvailability(
   };
 }
 
-// Single authoritative actor resolver. Always reads live Convex identity, participant suspension,
-// installation owner roles, and board-scoped grants on every query and mutation.
-export async function resolveActor(ctx: CommunityDbCtx): Promise<ResolvedActor> {
-  const authUser = await authComponent.safeGetAuthUser(ctx);
-  if (!authUser) {
-    return {
-      authenticated: false,
-      suspended: false,
-      emailVerified: false,
-      isOwner: false,
-      rawIsOwner: false,
-      maintainerBoardIds: new Set<string>(),
-      rawMaintainerBoardIds: new Set<string>(),
-      participant: null,
-    };
-  }
-  const authUserId = convexId(authUser);
-  const [participant, ownerRoles, grants] = await Promise.all([
+function guestActor(): GuestActor {
+  return {
+    authenticated: false,
+    suspended: false,
+    emailVerified: false,
+    isOwner: false,
+    rawIsOwner: false,
+    maintainerBoardIds: new Set<string>(),
+    rawMaintainerBoardIds: new Set<string>(),
+    suspendedBoardIds: new Set<string>(),
+    participant: null,
+  };
+}
+
+async function loadAuthenticatedActorState(
+  ctx: CommunityDbCtx,
+  authUserId: string,
+  meta: {
+    readonly emailVerified: boolean;
+    readonly authName: string | null;
+    readonly authImage: string | null;
+  },
+): Promise<AuthenticatedActor> {
+  const [participant, ownerRoles, grants, boardSuspensions] = await Promise.all([
     ctx.db
       .query("participants")
       .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
@@ -169,27 +178,70 @@ export async function resolveActor(ctx: CommunityDbCtx): Promise<ResolvedActor> 
       .query("boardGrants")
       .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
       .collect(),
+    ctx.db
+      .query("boardSuspensions")
+      .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
+      .collect(),
   ]);
 
   const suspended = participant?.suspendedAt !== undefined;
   const rawIsOwner = ownerRoles.some((entry) => entry.role === "owner");
+  const isOwner = suspended ? false : rawIsOwner;
+  const suspendedBoardIds = isOwner
+    ? new Set<string>()
+    : new Set<string>(boardSuspensions.map((entry) => entry.boardId));
   const rawMaintainerBoardIds = new Set<string>(
     grants.filter((entry) => entry.role === "maintainer").map((entry) => entry.boardId),
   );
+  const maintainerBoardIds = suspended
+    ? new Set<string>()
+    : new Set<string>(
+        [...rawMaintainerBoardIds].filter((boardId) => !suspendedBoardIds.has(boardId)),
+      );
 
   return {
     authenticated: true,
     authUserId,
+    emailVerified: meta.emailVerified,
+    authName: meta.authName ?? participant?.displayName ?? null,
+    authImage: meta.authImage ?? participant?.avatarUrl ?? null,
+    suspended,
+    isOwner,
+    rawIsOwner,
+    maintainerBoardIds,
+    rawMaintainerBoardIds,
+    suspendedBoardIds,
+    participant,
+  };
+}
+
+// Single authoritative actor resolver. Always reads live Convex identity, participant suspension,
+// board-scoped suspensions, installation owner roles, and board-scoped grants on every query and mutation.
+export async function resolveActor(ctx: CommunityDbCtx): Promise<ResolvedActor> {
+  const authUser = await authComponent.safeGetAuthUser(ctx);
+  if (!authUser) {
+    return guestActor();
+  }
+  return await loadAuthenticatedActorState(ctx, convexId(authUser), {
     emailVerified: authUser.emailVerified,
     authName: authUser.name ?? null,
     authImage: authUser.image ?? null,
-    suspended,
-    isOwner: suspended ? false : rawIsOwner,
-    rawIsOwner,
-    maintainerBoardIds: suspended ? new Set<string>() : rawMaintainerBoardIds,
-    rawMaintainerBoardIds,
-    participant,
-  };
+  });
+}
+
+// Shared resolver for HTTP actions that already verified the session user ID.
+export async function resolveActorByAuthUserId(
+  ctx: CommunityDbCtx,
+  authUserId: string | null | undefined,
+): Promise<ResolvedActor> {
+  if (!authUserId) {
+    return guestActor();
+  }
+  return await loadAuthenticatedActorState(ctx, authUserId, {
+    emailVerified: true,
+    authName: null,
+    authImage: null,
+  });
 }
 
 export async function requireAuthenticatedActor(ctx: CommunityDbCtx): Promise<AuthenticatedActor> {
@@ -254,6 +306,12 @@ export async function requireBoardManager(
   return { actor, board };
 }
 
+export function assertNotSuspendedOnBoard(actor: AuthenticatedActor, boardId: string): void {
+  if (isActorSuspendedOnBoard(actor, boardId)) {
+    throw communityError("account_suspended", "This account is suspended on this board.");
+  }
+}
+
 export async function requireBoardParticipation(
   ctx: CommunityDbCtx,
   rawBoardId: string,
@@ -261,8 +319,10 @@ export async function requireBoardParticipation(
 ): Promise<{ readonly actor: AuthenticatedActor; readonly board: Doc<"boards"> }> {
   const actor = await requireAuthenticatedActor(ctx);
   const board = await resolveExistingBoard(ctx, rawBoardId);
+  const boardId = convexId(board);
+  assertNotSuspendedOnBoard(actor, boardId);
   if (board.published === false || board.archived === true) {
-    if (!canManageBoard(actor, convexId(board))) {
+    if (!canManageBoard(actor, boardId)) {
       throw communityError("not_found", "Board not found.");
     }
     throw communityError("participation_disabled", "Participation is closed on this board.");
@@ -318,43 +378,20 @@ export async function countActiveOwnersExcluding(
   return remaining;
 }
 
-interface WriteRateLimitBucket {
+export interface WriteRateLimitBucket {
   readonly scope: CommunityRateLimitScope;
   readonly bucketKey: string;
   readonly maxRequests: number;
   readonly windowMs: number;
 }
 
-// Single atomic sliding-window per-account and per-board write rate limiter.
-// Runs inside the mutation transaction and throws structured retry timing when exceeded.
-export async function enforceWriteRateLimit(
+// Single atomic sliding-window rate limiter shared by general writes, abuse reporting, and submission/comment bursts.
+export async function enforceSlidingRateLimits(
   ctx: MutationCtx,
-  options: {
-    readonly actor: AuthenticatedActor;
-    readonly board?: Doc<"boards"> | undefined;
-    readonly nowMs?: number;
-  },
-): Promise<void> {
+  buckets: readonly WriteRateLimitBucket[],
+  options: { readonly nowMs?: number; readonly message?: string } = {},
+): Promise<readonly number[]> {
   const nowMs = options.nowMs ?? Date.now();
-  const limits = await getEffectiveWriteLimits(ctx);
-
-  const buckets: WriteRateLimitBucket[] = [
-    {
-      scope: "account",
-      bucketKey: `write:account:${options.actor.authUserId}`,
-      maxRequests: limits.accountWriteLimitMax,
-      windowMs: limits.accountWriteLimitWindowMs,
-    },
-  ];
-  if (options.board) {
-    buckets.push({
-      scope: "board",
-      bucketKey: `write:board:${convexId(options.board)}`,
-      maxRequests: options.board.writeLimitMax ?? limits.boardWriteLimitMax,
-      windowMs: options.board.writeLimitWindowMs ?? limits.boardWriteLimitWindowMs,
-    });
-  }
-
   const expiredRows = await ctx.db
     .query("writeRateLimits")
     .withIndex("by_expires_at", (q) => q.lte("expiresAt", nowMs))
@@ -389,14 +426,20 @@ export async function enforceWriteRateLimit(
   }
 
   if (maxRetryAfterMs > 0) {
-    throw communityError("rate_limited", "Write limit reached. Wait before retrying.", {
-      retryAfterMs: maxRetryAfterMs,
-      scope: limitingScope,
-    });
+    throw communityError(
+      "rate_limited",
+      options.message ?? "Write limit reached. Wait before retrying.",
+      {
+        retryAfterMs: maxRetryAfterMs,
+        scope: limitingScope,
+      },
+    );
   }
 
+  const nextCounts: number[] = [];
   for (const { bucket, existing, active } of loaded) {
     const next = [...active, nowMs];
+    nextCounts.push(next.length);
     const expiresAt = nowMs + bucket.windowMs;
     if (existing) {
       await ctx.db.patch(convexId(existing), {
@@ -413,6 +456,40 @@ export async function enforceWriteRateLimit(
       });
     }
   }
+  return nextCounts;
+}
+
+// Single atomic sliding-window per-account and per-board write rate limiter.
+// Runs inside the mutation transaction and throws structured retry timing when exceeded.
+export async function enforceWriteRateLimit(
+  ctx: MutationCtx,
+  options: {
+    readonly actor: AuthenticatedActor;
+    readonly board?: Doc<"boards"> | undefined;
+    readonly nowMs?: number;
+  },
+): Promise<void> {
+  const nowMs = options.nowMs ?? Date.now();
+  const limits = await getEffectiveWriteLimits(ctx);
+
+  const buckets: WriteRateLimitBucket[] = [
+    {
+      scope: "account",
+      bucketKey: `write:account:${options.actor.authUserId}`,
+      maxRequests: limits.accountWriteLimitMax,
+      windowMs: limits.accountWriteLimitWindowMs,
+    },
+  ];
+  if (options.board) {
+    buckets.push({
+      scope: "board",
+      bucketKey: `write:board:${convexId(options.board)}`,
+      maxRequests: options.board.writeLimitMax ?? limits.boardWriteLimitMax,
+      windowMs: options.board.writeLimitWindowMs ?? limits.boardWriteLimitWindowMs,
+    });
+  }
+
+  await enforceSlidingRateLimits(ctx, buckets, { nowMs });
 }
 
 export async function recordAuditLog(

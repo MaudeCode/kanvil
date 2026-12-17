@@ -85,7 +85,7 @@ export function extractCommunityError(error: unknown): ExtractedCommunityError {
   return { code: "" };
 }
 
-export type CommunityErrorContext = "default" | "comment";
+export type CommunityErrorContext = "default" | "comment" | "moderation";
 
 export function mapCommunityAuthError(
   codeOrMessage: string | null | undefined,
@@ -167,6 +167,9 @@ export function mapCommunityAuthError(
     if (field === "direction") {
       return t("community.feedback.voteDirectionDisallowed");
     }
+    if (field === "reason") {
+      return t("community.moderation.error.reasonInvalid");
+    }
     return t("community.manage.error.invalidInput");
   }
   if (normalized === "file_too_large") {
@@ -206,9 +209,15 @@ export function mapCommunityAuthError(
     return t("community.manage.error.conflict");
   }
   if (normalized === "version_conflict") {
+    if (context === "moderation") {
+      return t("community.moderation.error.versionConflict");
+    }
     return context === "comment"
       ? t("community.discussion.error.versionConflict")
       : t("community.manage.error.versionConflict");
+  }
+  if (normalized === "discussion_locked") {
+    return t("community.moderation.error.discussionLocked");
   }
   if (normalized === "participation_disabled") {
     return t("community.manage.error.participationDisabled");

@@ -44,6 +44,74 @@ export const feedbackVisibilityValidator = v.union(
   v.literal("removed"),
 );
 
+export const moderationTargetKinds = ["submission", "comment"] as const;
+export type ModerationTargetKind = (typeof moderationTargetKinds)[number];
+
+export const moderationTargetKindValidator = v.union(v.literal("submission"), v.literal("comment"));
+
+export const moderationQueueSources = ["report", "suspected_spam"] as const;
+export type ModerationQueueSource = (typeof moderationQueueSources)[number];
+
+export const moderationQueueSourceValidator = v.union(
+  v.literal("report"),
+  v.literal("suspected_spam"),
+);
+
+export const moderationQueueFilterTypes = [
+  "submission",
+  "comment",
+  "report",
+  "suspected_spam",
+] as const;
+export type ModerationQueueFilterType = (typeof moderationQueueFilterTypes)[number];
+
+export const moderationDispositions = ["open", "dismissed", "actioned"] as const;
+export type ModerationDisposition = (typeof moderationDispositions)[number];
+
+export const moderationDispositionValidator = v.union(
+  v.literal("open"),
+  v.literal("dismissed"),
+  v.literal("actioned"),
+);
+
+export const moderationOutcomes = [
+  "dismissed",
+  "content_hidden",
+  "content_restored",
+  "discussion_locked",
+  "discussion_unlocked",
+  "participant_suspended",
+  "participant_reinstated",
+] as const;
+export type ModerationOutcome = (typeof moderationOutcomes)[number];
+
+export const moderationOutcomeValidator = v.union(
+  v.literal("dismissed"),
+  v.literal("content_hidden"),
+  v.literal("content_restored"),
+  v.literal("discussion_locked"),
+  v.literal("discussion_unlocked"),
+  v.literal("participant_suspended"),
+  v.literal("participant_reinstated"),
+);
+
+export const reportReasonCategories = [
+  "spam",
+  "harassment",
+  "off_topic",
+  "inappropriate",
+  "other",
+] as const;
+export type ReportReasonCategory = (typeof reportReasonCategories)[number];
+
+export const reportReasonCategoryValidator = v.union(
+  v.literal("spam"),
+  v.literal("harassment"),
+  v.literal("off_topic"),
+  v.literal("inappropriate"),
+  v.literal("other"),
+);
+
 export const feedbackStatusValidator = v.union(
   v.literal("under_review"),
   v.literal("planned"),
@@ -142,6 +210,7 @@ export const feedbackItemValidator = v.object({
   status: feedbackStatusValidator,
   category: v.string(),
   visibility: feedbackVisibilityValidator,
+  discussionLocked: v.optional(v.boolean()),
   version: v.number(),
   votes: v.number(),
   upvotes: v.number(),
@@ -170,6 +239,7 @@ export interface FeedbackItem {
   status: FeedbackStatus;
   category: string;
   visibility: FeedbackVisibility;
+  discussionLocked?: boolean;
   version: number;
   votes: number;
   upvotes: number;

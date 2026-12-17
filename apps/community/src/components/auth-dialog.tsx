@@ -29,6 +29,7 @@ import {
 
 export interface ViewerAccess {
   suspended: boolean;
+  suspendedBoardIds?: readonly string[];
   isOwner: boolean;
   maintainerBoardIds: readonly string[];
   hasOwner: boolean;
