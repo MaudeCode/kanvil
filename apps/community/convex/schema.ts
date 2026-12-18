@@ -78,6 +78,11 @@ export default defineSchema({
     updatedAt: v.optional(v.number()),
     releaseTag: v.optional(v.string()),
     searchText: v.optional(v.string()),
+    mergedIntoFeedbackItemId: v.optional(v.id("feedbackItems")),
+    mergedAt: v.optional(v.number()),
+    mergedByAuthUserId: v.optional(v.string()),
+    mergeOperationId: v.optional(v.id("feedbackMergeOperations")),
+    mergedSourceCount: v.optional(v.number()),
     comments: v.array(feedbackCommentValidator),
   })
     .index("by_project", ["projectSlug"])
@@ -96,6 +101,7 @@ export default defineSchema({
     .index("by_project_category_and_created_at", ["projectSlug", "categoryKey", "createdAt"])
     .index("by_project_and_author", ["projectSlug", "authorHandle"])
     .index("by_project_and_slug", ["projectSlug", "slug"])
+    .index("by_merged_into", ["mergedIntoFeedbackItemId"])
     .searchIndex("search_board_items", {
       searchField: "searchText",
       filterFields: ["projectSlug", "visibility", "status", "kind", "categoryKey"],
@@ -146,10 +152,15 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
     editedAt: v.optional(v.number()),
+    originFeedbackItemId: v.optional(v.id("feedbackItems")),
+    mergedFromFeedbackItemId: v.optional(v.id("feedbackItems")),
+    mergedFromSlug: v.optional(v.string()),
+    mergedFromTitle: v.optional(v.string()),
   })
     .index("by_item_and_created_at", ["feedbackItemId", "createdAt"])
     .index("by_board_and_created_at", ["boardId", "createdAt"])
-    .index("by_item_and_author", ["feedbackItemId", "authorAuthUserId"]),
+    .index("by_item_and_author", ["feedbackItemId", "authorAuthUserId"])
+    .index("by_merged_from_item", ["mergedFromFeedbackItemId"]),
   // Idempotency receipts for deduplicating retried or concurrent replies per request and actor.
   commentReceipts: defineTable({
     feedbackItemId: v.id("feedbackItems"),
@@ -521,4 +532,61 @@ export default defineSchema({
     .index("by_token_hash", ["tokenHash"])
     .index("by_expires_at", ["expiresAt"])
     .index("by_feedback_item", ["feedbackItemId"]),
+  // Explicit per-request unfollow/unsubscribe opt-outs so duplicate merges never resubscribe opted-out users.
+  feedbackSubscriptionOptOuts: defineTable({
+    boardId: v.id("boards"),
+    feedbackItemId: v.id("feedbackItems"),
+    authUserId: v.string(),
+    optedOutAt: v.number(),
+  })
+    .index("by_item_and_user", ["feedbackItemId", "authUserId"])
+    .index("by_board_and_user", ["boardId", "authUserId"]),
+  // Bounded resumable duplicate-consolidation operations within a board.
+  feedbackMergeOperations: defineTable({
+    boardId: v.id("boards"),
+    boardSlug: v.string(),
+    sourceItemId: v.id("feedbackItems"),
+    sourceSlug: v.string(),
+    sourceTitle: v.string(),
+    destinationItemId: v.id("feedbackItems"),
+    destinationSlug: v.string(),
+    destinationTitle: v.string(),
+    requestId: v.string(),
+    requestHash: v.string(),
+    reason: v.optional(v.string()),
+    status: v.union(v.literal("in_progress"), v.literal("completed")),
+    phase: v.union(
+      v.literal("chains"),
+      v.literal("source_post"),
+      v.literal("comments"),
+      v.literal("votes"),
+      v.literal("followers"),
+      v.literal("finalize"),
+      v.literal("done"),
+    ),
+    batchSize: v.number(),
+    batchesProcessed: v.number(),
+    preservedSourceCommentId: v.optional(v.id("feedbackComments")),
+    chainsCollapsed: v.number(),
+    commentsMoved: v.number(),
+    hiddenCommentsMoved: v.number(),
+    attachmentsMoved: v.number(),
+    votesMigrated: v.number(),
+    votesDeduplicated: v.number(),
+    votesConflicted: v.number(),
+    followersMigrated: v.number(),
+    followersDeduplicated: v.number(),
+    followersOptedOut: v.number(),
+    createdByAuthUserId: v.string(),
+    createdByHandle: v.optional(v.string()),
+    createdByDisplayName: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    completedAt: v.optional(v.number()),
+  })
+    .index("by_board_and_request_id", ["boardId", "requestId"])
+    .index("by_source_item", ["sourceItemId"])
+    .index("by_destination_and_status", ["destinationItemId", "status"])
+    .index("by_status_and_updated_at", ["status", "updatedAt"])
+    .index("by_board_and_created_at", ["boardId", "createdAt"]),
 });

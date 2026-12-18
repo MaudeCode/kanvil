@@ -19,6 +19,13 @@ import {
   type CommunityDbCtx,
 } from "./authz";
 import {
+  getActiveMergeSourceIds,
+  hasActiveIncomingMerge,
+  resolveCanonicalFeedbackItemById,
+  resolveCanonicalFeedbackItemBySlug,
+  resolveCanonicalFeedbackItemForBoard,
+} from "./canonical";
+import {
   feedbackKindValidator,
   feedbackStatusValidator,
   notificationDeliveryStatusValidator,
@@ -570,6 +577,14 @@ export async function deleteNotificationsForFeedbackItem(
     await ctx.db.delete(convexId(token));
   }
 
+  const optOuts = await ctx.db
+    .query("feedbackSubscriptionOptOuts")
+    .withIndex("by_item_and_user", (q) => q.eq("feedbackItemId", feedbackItemId))
+    .take(COMMUNITY_NOTIFICATION_LIMITS.cleanupBatchSize + 1);
+  for (const optOut of optOuts.slice(0, COMMUNITY_NOTIFICATION_LIMITS.cleanupBatchSize)) {
+    await ctx.db.delete(convexId(optOut));
+  }
+
   const now = Date.now();
   const deliveries = await ctx.db
     .query("notificationDeliveries")
@@ -590,7 +605,8 @@ export async function deleteNotificationsForFeedbackItem(
 
   if (
     subs.length > COMMUNITY_NOTIFICATION_LIMITS.cleanupBatchSize ||
-    tokens.length > COMMUNITY_NOTIFICATION_LIMITS.cleanupBatchSize
+    tokens.length > COMMUNITY_NOTIFICATION_LIMITS.cleanupBatchSize ||
+    optOuts.length > COMMUNITY_NOTIFICATION_LIMITS.cleanupBatchSize
   ) {
     await ctx.scheduler.runAfter(0, internal.notifications.cleanupDeletedItemSubscriptions, {
       feedbackItemId,
@@ -620,16 +636,24 @@ export const processEventFanoutBatch = internalMutation({
       return { queuedCount: 0, completed: true };
     }
 
-    const [board, item] = await Promise.all([
+    const [board, resolvedItem] = await Promise.all([
       ctx.db.get(event.boardId),
-      ctx.db.get(event.feedbackItemId),
+      resolveCanonicalFeedbackItemById(ctx, event.feedbackItemId),
     ]);
+    const item = resolvedItem?.canonicalItem ?? null;
     if (!board || !item || !isFeedbackItemPublished(board, item)) {
       await ctx.db.patch(args.eventId, {
         fanoutStatus: "completed",
         updatedAt: now,
       });
       return { queuedCount: 0, completed: true };
+    }
+
+    const canonicalItemId = convexId(item);
+    // Defer fanout while an incoming duplicate merge is still unioning followers onto the canonical item
+    // so every current follower receives exactly one notification and concurrent opt-outs are honored.
+    if (await hasActiveIncomingMerge(ctx, canonicalItemId)) {
+      return { queuedCount: 0, completed: false };
     }
 
     if (event.eventKind === "comment_created") {
@@ -647,7 +671,7 @@ export const processEventFanoutBatch = internalMutation({
     const stream = ctx.db
       .query("feedbackSubscriptions")
       .withIndex("by_item_and_created_at", (q) => {
-        const scoped = q.eq("feedbackItemId", event.feedbackItemId);
+        const scoped = q.eq("feedbackItemId", canonicalItemId);
         if (event.fanoutCursorCreatedAt === undefined) return scoped;
         return scoped.gte("createdAt", event.fanoutCursorCreatedAt);
       })
@@ -887,11 +911,12 @@ export const claimNextDelivery = internalMutation({
         continue;
       }
 
-      const [board, item, comment] = await Promise.all([
+      const [board, resolvedItem, comment] = await Promise.all([
         ctx.db.get(delivery.boardId),
-        ctx.db.get(delivery.feedbackItemId),
+        resolveCanonicalFeedbackItemById(ctx, delivery.feedbackItemId),
         event.commentId ? ctx.db.get(event.commentId) : Promise.resolve(null),
       ]);
+      const item = resolvedItem?.canonicalItem ?? null;
 
       if (!board || !item || !isFeedbackItemPublished(board, item)) {
         await suppressDelivery(ctx, deliveryId, "content_unavailable", now);
@@ -905,7 +930,8 @@ export const claimNextDelivery = internalMutation({
         }
       }
 
-      const [participant, ownerRoles, boardSuspension, subscription, preferences] =
+      const canonicalItemId = convexId(item);
+      const [participant, ownerRoles, boardSuspension, subscription, optOut, preferences] =
         await Promise.all([
           ctx.db
             .query("participants")
@@ -925,12 +951,37 @@ export const claimNextDelivery = internalMutation({
             .query("feedbackSubscriptions")
             .withIndex("by_item_and_user", (q) =>
               q
-                .eq("feedbackItemId", delivery.feedbackItemId)
+                .eq("feedbackItemId", canonicalItemId)
+                .eq("authUserId", delivery.recipientAuthUserId),
+            )
+            .unique(),
+          ctx.db
+            .query("feedbackSubscriptionOptOuts")
+            .withIndex("by_item_and_user", (q) =>
+              q
+                .eq("feedbackItemId", canonicalItemId)
                 .eq("authUserId", delivery.recipientAuthUserId),
             )
             .unique(),
           loadEffectivePreferences(ctx, delivery.recipientAuthUserId),
         ]);
+
+      let hasActiveSubscription = subscription !== null && optOut === null;
+      if (!hasActiveSubscription && optOut === null) {
+        const activeSourceIds = await getActiveMergeSourceIds(ctx, canonicalItemId);
+        for (const sourceId of activeSourceIds) {
+          const srcSub = await ctx.db
+            .query("feedbackSubscriptions")
+            .withIndex("by_item_and_user", (q) =>
+              q.eq("feedbackItemId", sourceId).eq("authUserId", delivery.recipientAuthUserId),
+            )
+            .unique();
+          if (srcSub) {
+            hasActiveSubscription = true;
+            break;
+          }
+        }
+      }
 
       if (participant?.suspendedAt !== undefined) {
         await suppressDelivery(ctx, deliveryId, "account_suspended", now);
@@ -941,7 +992,7 @@ export const claimNextDelivery = internalMutation({
         await suppressDelivery(ctx, deliveryId, "board_suspended", now);
         continue;
       }
-      if (!subscription) {
+      if (!hasActiveSubscription) {
         await suppressDelivery(ctx, deliveryId, "unsubscribed", now);
         continue;
       }
@@ -999,10 +1050,10 @@ export const claimNextDelivery = internalMutation({
         idempotencyKey: delivery.idempotencyKey,
         eventKind: event.eventKind,
         recipientEmail: parsedUser.data.email.trim(),
-        boardSlug: delivery.boardSlug,
-        boardName: delivery.boardName,
-        itemSlug: delivery.itemSlug,
-        itemTitle: delivery.itemTitle,
+        boardSlug: board.slug,
+        boardName: board.name,
+        itemSlug: item.slug,
+        itemTitle: item.title,
         ...(event.commentId !== undefined ? { commentId: event.commentId } : {}),
         actorDisplayName: event.actorDisplayName,
         summaryExcerpt: frozenSummary,
@@ -1196,32 +1247,52 @@ export const getItemSubscription = query({
     if (!board) {
       return { following: false, canFollow: false };
     }
-    const item = await ctx.db
-      .query("feedbackItems")
-      .withIndex("by_project_and_slug", (q) =>
-        q.eq("projectSlug", board.slug).eq("slug", normalizedItemSlug),
-      )
-      .unique();
-    if (!item || !canReadFeedbackItem(actor, board, item)) {
+    const resolved = await resolveCanonicalFeedbackItemBySlug(ctx, board, normalizedItemSlug);
+    if (!resolved || !canReadFeedbackItem(actor, board, resolved.canonicalItem)) {
       return { following: false, canFollow: false };
     }
+    const item = resolved.canonicalItem;
     if (!actor.authenticated) {
       return { following: false, canFollow: false };
     }
     const boardId = convexId(board);
-    const itemId = convexId(item);
-    const existing = await ctx.db
-      .query("feedbackSubscriptions")
-      .withIndex("by_item_and_user", (q) =>
-        q.eq("feedbackItemId", itemId).eq("authUserId", actor.authUserId),
-      )
-      .unique();
+    const itemId = resolved.canonicalItemId;
+    const [existing, optOut, activeSourceIds] = await Promise.all([
+      ctx.db
+        .query("feedbackSubscriptions")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", itemId).eq("authUserId", actor.authUserId),
+        )
+        .unique(),
+      ctx.db
+        .query("feedbackSubscriptionOptOuts")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", itemId).eq("authUserId", actor.authUserId),
+        )
+        .unique(),
+      getActiveMergeSourceIds(ctx, itemId),
+    ]);
+    let following = existing !== null && optOut === null;
+    if (!following && optOut === null && activeSourceIds.length > 0) {
+      for (const sourceId of activeSourceIds) {
+        const srcSub = await ctx.db
+          .query("feedbackSubscriptions")
+          .withIndex("by_item_and_user", (q) =>
+            q.eq("feedbackItemId", sourceId).eq("authUserId", actor.authUserId),
+          )
+          .unique();
+        if (srcSub) {
+          following = true;
+          break;
+        }
+      }
+    }
     const canFollow =
       !actor.suspended &&
       !isActorSuspendedOnBoard(actor, boardId) &&
       isFeedbackItemPublished(board, item);
     return {
-      following: existing !== null,
+      following,
       canFollow,
     };
   },
@@ -1246,38 +1317,72 @@ export const setFollowing = mutation({
     const board = await resolveExistingBoard(ctx, args.boardId);
     const boardId = convexId(board);
 
-    const itemId = ctx.db.normalizeId("feedbackItems", args.feedbackItemId);
-    const item = itemId ? await ctx.db.get(itemId) : null;
-    if (
-      !item ||
-      (item.boardId !== undefined ? item.boardId !== boardId : item.projectSlug !== board.slug)
-    ) {
+    const resolved = await resolveCanonicalFeedbackItemForBoard(ctx, board, args.feedbackItemId);
+    if (!resolved) {
       throw communityError("not_found", "Request not found.");
     }
+    const item = resolved.canonicalItem;
+    const canonicalItemId = resolved.canonicalItemId;
 
-    const existing = await ctx.db
-      .query("feedbackSubscriptions")
-      .withIndex("by_item_and_user", (q) =>
-        q.eq("feedbackItemId", convexId(item)).eq("authUserId", actor.authUserId),
-      )
-      .unique();
+    const [existing, existingOptOut, activeSourceIds] = await Promise.all([
+      ctx.db
+        .query("feedbackSubscriptions")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", canonicalItemId).eq("authUserId", actor.authUserId),
+        )
+        .unique(),
+      ctx.db
+        .query("feedbackSubscriptionOptOuts")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", canonicalItemId).eq("authUserId", actor.authUserId),
+        )
+        .unique(),
+      getActiveMergeSourceIds(ctx, canonicalItemId),
+    ]);
+
+    const sourceSubs: Doc<"feedbackSubscriptions">[] = [];
+    for (const sourceId of activeSourceIds) {
+      const srcSub = await ctx.db
+        .query("feedbackSubscriptions")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", sourceId).eq("authUserId", actor.authUserId),
+        )
+        .unique();
+      if (srcSub) sourceSubs.push(srcSub);
+    }
 
     if (!args.following) {
-      if (!existing) {
+      const hadAnySub = existing !== null || sourceSubs.length > 0;
+      if (!hadAnySub && existingOptOut) {
         return {
           boardId,
-          feedbackItemId: convexId(item),
+          feedbackItemId: canonicalItemId,
           following: false,
           changed: false,
         };
       }
       await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
-      await ctx.db.delete(convexId(existing));
+      if (existing) {
+        await ctx.db.delete(convexId(existing));
+      }
+      for (const srcSub of sourceSubs) {
+        await ctx.db.delete(convexId(srcSub));
+      }
+      if (existingOptOut) {
+        await ctx.db.patch(convexId(existingOptOut), { optedOutAt: now });
+      } else {
+        await ctx.db.insert("feedbackSubscriptionOptOuts", {
+          boardId,
+          feedbackItemId: canonicalItemId,
+          authUserId: actor.authUserId,
+          optedOutAt: now,
+        });
+      }
       return {
         boardId,
-        feedbackItemId: convexId(item),
+        feedbackItemId: canonicalItemId,
         following: false,
-        changed: true,
+        changed: hadAnySub,
       };
     }
 
@@ -1289,10 +1394,10 @@ export const setFollowing = mutation({
       throw communityError("not_found", "Request not found.");
     }
 
-    if (existing) {
+    if (existing && !existingOptOut && sourceSubs.length === 0) {
       return {
         boardId,
-        feedbackItemId: convexId(item),
+        feedbackItemId: canonicalItemId,
         following: true,
         changed: false,
       };
@@ -1301,25 +1406,34 @@ export const setFollowing = mutation({
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
     await ensureParticipantRecord(ctx, actor, now);
 
-    const currentSubs = await ctx.db
-      .query("feedbackSubscriptions")
-      .withIndex("by_user_and_created_at", (q) => q.eq("authUserId", actor.authUserId))
-      .take(COMMUNITY_NOTIFICATION_LIMITS.maxSubscriptionsPerAccount);
-    if (currentSubs.length >= COMMUNITY_NOTIFICATION_LIMITS.maxSubscriptionsPerAccount) {
-      throw communityError(
-        "subscription_limit_reached",
-        "Your account has reached the maximum number of followed requests.",
-        { scope: "account" },
-      );
+    if (existingOptOut) {
+      await ctx.db.delete(convexId(existingOptOut));
+    }
+    for (const srcSub of sourceSubs) {
+      await ctx.db.delete(convexId(srcSub));
     }
 
-    await ctx.db.insert("feedbackSubscriptions", {
-      boardId,
-      feedbackItemId: convexId(item),
-      authUserId: actor.authUserId,
-      createdAt: now,
-      updatedAt: now,
-    });
+    if (!existing) {
+      const currentSubs = await ctx.db
+        .query("feedbackSubscriptions")
+        .withIndex("by_user_and_created_at", (q) => q.eq("authUserId", actor.authUserId))
+        .take(COMMUNITY_NOTIFICATION_LIMITS.maxSubscriptionsPerAccount);
+      if (currentSubs.length >= COMMUNITY_NOTIFICATION_LIMITS.maxSubscriptionsPerAccount) {
+        throw communityError(
+          "subscription_limit_reached",
+          "Your account has reached the maximum number of followed requests.",
+          { scope: "account" },
+        );
+      }
+
+      await ctx.db.insert("feedbackSubscriptions", {
+        boardId,
+        feedbackItemId: canonicalItemId,
+        authUserId: actor.authUserId,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
 
     const existingPrefs = await ctx.db
       .query("notificationPreferences")
@@ -1335,9 +1449,9 @@ export const setFollowing = mutation({
 
     return {
       boardId,
-      feedbackItemId: convexId(item),
+      feedbackItemId: canonicalItemId,
       following: true,
-      changed: true,
+      changed: !existing,
     };
   },
 });
@@ -1393,11 +1507,23 @@ export const listMySubscriptions = query({
       readonly item: Doc<"feedbackItems">;
     }[] = [];
 
+    const seenCanonicalIds = new Set<string>();
     for (const sub of allUserSubs) {
       const board = boardMap.get(sub.boardId);
       if (!board) continue;
-      const item = await ctx.db.get(sub.feedbackItemId);
+      const resolved = await resolveCanonicalFeedbackItemById(ctx, sub.feedbackItemId);
+      const item = resolved?.canonicalItem ?? null;
       if (!item || !canReadFeedbackItem(actor, board, item)) continue;
+      const canonicalId = convexId(item);
+      if (seenCanonicalIds.has(canonicalId)) continue;
+      const optOut = await ctx.db
+        .query("feedbackSubscriptionOptOuts")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", canonicalId).eq("authUserId", actor.authUserId),
+        )
+        .unique();
+      if (optOut) continue;
+      seenCanonicalIds.add(canonicalId);
       const bId = convexId(board);
       if (!availableBoards.has(bId)) {
         availableBoards.set(bId, { id: bId, slug: board.slug, name: board.name });
@@ -1567,11 +1693,16 @@ export const inspectUnsubscribeToken = query({
     let itemSlug: string | undefined;
     let itemTitle: string | undefined;
 
+    let canonicalItemId: Id<"feedbackItems"> | undefined;
     if (record.scope === "request" && record.boardId && record.feedbackItemId) {
-      const [board, item] = await Promise.all([
+      const [board, resolved] = await Promise.all([
         ctx.db.get(record.boardId),
-        ctx.db.get(record.feedbackItemId),
+        resolveCanonicalFeedbackItemById(ctx, record.feedbackItemId),
       ]);
+      const item = resolved?.canonicalItem ?? null;
+      if (item) {
+        canonicalItemId = convexId(item);
+      }
       if (board && item && isFeedbackItemPublished(board, item)) {
         boardSlug = board.slug;
         boardName = board.name;
@@ -1582,13 +1713,22 @@ export const inspectUnsubscribeToken = query({
 
     let stillActiveConsent = false;
     if (record.scope === "request" && record.feedbackItemId) {
-      const existingSub = await ctx.db
-        .query("feedbackSubscriptions")
-        .withIndex("by_item_and_user", (q) =>
-          q.eq("feedbackItemId", record.feedbackItemId!).eq("authUserId", record.authUserId),
-        )
-        .unique();
-      stillActiveConsent = existingSub !== null;
+      const targetItemId = canonicalItemId ?? record.feedbackItemId;
+      const [existingSub, optOut] = await Promise.all([
+        ctx.db
+          .query("feedbackSubscriptions")
+          .withIndex("by_item_and_user", (q) =>
+            q.eq("feedbackItemId", targetItemId).eq("authUserId", record.authUserId),
+          )
+          .unique(),
+        ctx.db
+          .query("feedbackSubscriptionOptOuts")
+          .withIndex("by_item_and_user", (q) =>
+            q.eq("feedbackItemId", targetItemId).eq("authUserId", record.authUserId),
+          )
+          .unique(),
+      ]);
+      stillActiveConsent = existingSub !== null && optOut === null;
     } else if (record.scope === "all_activity") {
       const prefs = await loadEffectivePreferences(ctx, record.authUserId);
       stillActiveConsent = prefs.emailEnabled;
@@ -1648,28 +1788,55 @@ async function redeemUnsubscribeTokenCore(ctx: MutationCtx, rawToken: string) {
   let itemTitle: string | undefined;
 
   if (record.scope === "request" && record.feedbackItemId) {
-    const existingSub = await ctx.db
-      .query("feedbackSubscriptions")
-      .withIndex("by_item_and_user", (q) =>
-        q.eq("feedbackItemId", record.feedbackItemId!).eq("authUserId", record.authUserId),
-      )
-      .unique();
-    if (existingSub) {
-      await ctx.db.delete(convexId(existingSub));
-      alreadyUnsubscribed = false;
-    } else {
-      alreadyUnsubscribed = true;
+    const resolved = await resolveCanonicalFeedbackItemById(ctx, record.feedbackItemId);
+    const canonicalItem = resolved?.canonicalItem ?? null;
+    const targetItemId = resolved?.canonicalItemId ?? record.feedbackItemId;
+    const activeSourceIds = await getActiveMergeSourceIds(ctx, targetItemId);
+    const candidateItemIds = [
+      ...new Set([targetItemId, record.feedbackItemId, ...activeSourceIds]),
+    ];
+
+    let deletedAny = false;
+    for (const candidateId of candidateItemIds) {
+      const existingSub = await ctx.db
+        .query("feedbackSubscriptions")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", candidateId).eq("authUserId", record.authUserId),
+        )
+        .unique();
+      if (existingSub) {
+        await ctx.db.delete(convexId(existingSub));
+        deletedAny = true;
+      }
     }
+
     if (record.boardId) {
-      const [board, item] = await Promise.all([
-        ctx.db.get(record.boardId),
-        ctx.db.get(record.feedbackItemId),
-      ]);
-      if (board && item && isFeedbackItemPublished(board, item)) {
+      const existingOptOut = await ctx.db
+        .query("feedbackSubscriptionOptOuts")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", targetItemId).eq("authUserId", record.authUserId),
+        )
+        .unique();
+      if (existingOptOut) {
+        await ctx.db.patch(convexId(existingOptOut), { optedOutAt: now });
+      } else {
+        await ctx.db.insert("feedbackSubscriptionOptOuts", {
+          boardId: record.boardId,
+          feedbackItemId: targetItemId,
+          authUserId: record.authUserId,
+          optedOutAt: now,
+        });
+      }
+    }
+
+    alreadyUnsubscribed = !deletedAny;
+    if (record.boardId) {
+      const board = await ctx.db.get(record.boardId);
+      if (board && canonicalItem && isFeedbackItemPublished(board, canonicalItem)) {
         boardSlug = board.slug;
         boardName = board.name;
-        itemSlug = item.slug;
-        itemTitle = item.title;
+        itemSlug = canonicalItem.slug;
+        itemTitle = canonicalItem.title;
       }
     }
   } else if (record.scope === "all_activity") {

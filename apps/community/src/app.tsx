@@ -52,6 +52,7 @@ import {
 import { FeedbackListView } from "./components/feedback-list.tsx";
 import { FollowingView } from "./components/following-view.tsx";
 import { ManagementView } from "./components/management-view.tsx";
+import { MergeDuplicateDialog } from "./components/merge-duplicate-dialog.tsx";
 import { PortalShell, type PortalBranding } from "./components/portal-shell.tsx";
 import { RoadmapView } from "./components/roadmap-view.tsx";
 import { SubmitRequestDialog } from "./components/submit-request-dialog.tsx";
@@ -224,10 +225,11 @@ function usePortalNavigation() {
     }
   };
 
-  const replaceRoute = (next: PortalRouteState) => {
+  const replaceRoute = (next: PortalRouteState, options?: { preserveHash?: boolean }) => {
+    const nextHash = options?.preserveHash ? window.location.hash : "";
     setRoute(next);
-    setHash("");
-    window.history.replaceState(null, "", serializePortalLocation(next));
+    setHash(nextHash);
+    window.history.replaceState(null, "", `${serializePortalLocation(next)}${nextHash}`);
   };
 
   return { route, hash, navigate, replaceRoute };
@@ -414,6 +416,9 @@ function ItemRouteView({
   onDemoVote,
   onOpenSignIn,
   onNavigate,
+  redirectedFromSlug,
+  onCanonicalRedirect,
+  onDismissRedirectNotice,
   authControls,
   inlineAuthBanner,
   authDialogs,
@@ -433,6 +438,9 @@ function ItemRouteView({
   onDemoVote: (itemKey: string, direction: ViewerVote) => void;
   onOpenSignIn: () => void;
   onNavigate: (href: string) => void;
+  redirectedFromSlug: string | null;
+  onCanonicalRedirect: (canonicalSlug: string, fromSlug: string) => void;
+  onDismissRedirectNotice: () => void;
   authControls: ReactNode;
   inlineAuthBanner: ReactNode;
   authDialogs: ReactNode;
@@ -451,6 +459,7 @@ function ItemRouteView({
   const [busyVote, setBusyVote] = useState(false);
   const [busyFollow, setBusyFollow] = useState(false);
   const [voteError, setVoteError] = useState<string | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const createComment = useMutation(api.comments.create);
   const editComment = useMutation(api.comments.edit);
   const withdrawComment = useMutation(api.comments.withdraw);
@@ -482,6 +491,13 @@ function ItemRouteView({
       ? queriedItem
       : fallbackItem
     : fallbackItem;
+
+  useEffect(() => {
+    if (!configured || !queriedItem) return;
+    if (queriedItem.slug !== itemSlug) {
+      onCanonicalRedirect(queriedItem.slug, queriedItem.redirectedFromSlug ?? itemSlug);
+    }
+  }, [configured, queriedItem, itemSlug, onCanonicalRedirect]);
 
   const commentsPage = useQuery(
     api.comments.list,
@@ -940,7 +956,23 @@ function ItemRouteView({
         onModerateContent={
           configured && canModerateBoard ? (input) => moderateContent(input) : undefined
         }
+        onRequestMerge={
+          configured && canModerateBoard && resolvedItemBoardId && activeItem
+            ? () => setMergeOpen(true)
+            : undefined
+        }
+        redirectedFromSlug={redirectedFromSlug ?? activeItem?.redirectedFromSlug ?? null}
+        onDismissRedirectNotice={onDismissRedirectNotice}
       />
+      {configured && canModerateBoard && resolvedItemBoardId && activeItem && (
+        <MergeDuplicateDialog
+          open={mergeOpen}
+          boardId={resolvedItemBoardId}
+          sourceItem={activeItem}
+          onOpenChange={setMergeOpen}
+          onMerged={(destinationSlug) => onNavigate(itemPath(boardSlug, destinationSlug))}
+        />
+      )}
       {authDialogs}
     </PortalShell>
   );
@@ -1451,6 +1483,11 @@ function PortalStatusView({
   const [demoVotes, setDemoVotes] = useState<ReadonlyMap<string, ViewerVote>>(() => new Map());
   const [signInOpen, setSignInOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [redirectNotice, setRedirectNotice] = useState<{
+    readonly boardSlug: string;
+    readonly canonicalSlug: string;
+    readonly fromSlug: string;
+  } | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [pendingSubmitBoard, setPendingSubmitBoard] = useState<string | null>(() =>
     readPendingSubmitBoard(),
@@ -1666,6 +1703,12 @@ function PortalStatusView({
   if (route.kind === "item") {
     const fallbackItem =
       fallbackItems.find((candidate) => candidate.slug === route.itemSlug) ?? null;
+    const activeRedirectFrom =
+      redirectNotice &&
+      redirectNotice.boardSlug === route.boardSlug &&
+      redirectNotice.canonicalSlug === route.itemSlug
+        ? redirectNotice.fromSlug
+        : null;
     return (
       <ItemRouteView
         key={`${route.boardSlug}/${route.itemSlug}`}
@@ -1683,7 +1726,19 @@ function PortalStatusView({
         demoVotes={demoVotes}
         onDemoVote={setDemoVote}
         onOpenSignIn={() => setSignInOpen(true)}
-        onNavigate={navigate}
+        onNavigate={(href) => {
+          setRedirectNotice(null);
+          navigate(href);
+        }}
+        redirectedFromSlug={activeRedirectFrom}
+        onCanonicalRedirect={(canonicalSlug, fromSlug) => {
+          setRedirectNotice({ boardSlug: route.boardSlug, canonicalSlug, fromSlug });
+          replaceRoute(
+            { kind: "item", boardSlug: route.boardSlug, itemSlug: canonicalSlug },
+            { preserveHash: true },
+          );
+        }}
+        onDismissRedirectNotice={() => setRedirectNotice(null)}
         authControls={authControls}
         inlineAuthBanner={inlineAuthBanner}
         authDialogs={authDialogs}

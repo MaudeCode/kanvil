@@ -41,6 +41,7 @@ import {
 } from "../apps/community/convex/exampleContent.ts";
 import { sanitizeUploadedImageBytes } from "../apps/community/convex/imageSanitizer.ts";
 import {
+  areFeedbackKindsMergeCompatible,
   assertBoardVersion,
   assertCommentVersion,
   assertFeedbackItemVersion,
@@ -52,6 +53,7 @@ import {
   COMMUNITY_ATTACHMENT_LIMITS,
   COMMUNITY_ATTACHMENTS_BASE_PATH,
   COMMUNITY_INPUT_LIMITS,
+  COMMUNITY_MERGE_LIMITS,
   COMMUNITY_MODERATION_LIMITS,
   COMMUNITY_NOTIFICATION_LIMITS,
   COMMUNITY_QUERY_LIMITS,
@@ -296,6 +298,8 @@ interface FixtureItem extends FeedbackItem {
   authorUserId?: string;
   trendingUpvotes: number;
   trendingDownvotes: number;
+  mergedIntoFeedbackItemId?: string;
+  mergedSourceCount?: number;
 }
 
 interface FixtureBoardSuspension {
@@ -389,6 +393,9 @@ interface FixtureComment {
   createdAt: number;
   updatedAt: number;
   editedAt?: number;
+  mergedFromFeedbackItemId?: string;
+  mergedFromSlug?: string;
+  mergedFromTitle?: string;
 }
 
 interface FixtureStagedUpload {
@@ -763,6 +770,41 @@ export async function startCommunityFixture(
     userId: string;
     createdAt: number;
   }[] = [];
+  const fixtureSubscriptionOptOuts = new Set<string>();
+  const fixtureMergeOps = new Map<
+    string,
+    {
+      operationId: string;
+      boardId: string;
+      boardSlug: string;
+      sourceItemId: string;
+      sourceSlug: string;
+      sourceTitle: string;
+      destinationItemId: string;
+      destinationSlug: string;
+      destinationTitle: string;
+      requestId: string;
+      requestHash: string;
+      status: "completed";
+      phase: "done";
+      batchesProcessed: number;
+      preservedSourceCommentId?: string;
+      chainsCollapsed: number;
+      commentsMoved: number;
+      hiddenCommentsMoved: number;
+      attachmentsMoved: number;
+      votesMigrated: number;
+      votesDeduplicated: number;
+      votesConflicted: number;
+      followersMigrated: number;
+      followersDeduplicated: number;
+      followersOptedOut: number;
+      createdAt: number;
+      updatedAt: number;
+      completedAt: number;
+    }
+  >();
+  let mergeOpSeq = 0;
   const fixturePreferences = new Map<
     string,
     {
@@ -1492,10 +1534,46 @@ export async function startCommunityFixture(
       .map(toPublicFixtureAttachment);
   }
 
+  function resolveCanonicalFixtureItem(itemId: string): {
+    requested: FixtureItem;
+    canonical: FixtureItem;
+    redirected: boolean;
+  } | null {
+    const requested = items.find((candidate) => candidate.id === itemId);
+    if (!requested) return null;
+    const visited = new Set<string>([requested.id]);
+    let current = requested;
+    let hops = 0;
+    while (current.mergedIntoFeedbackItemId !== undefined) {
+      if (hops >= COMMUNITY_MERGE_LIMITS.maxCanonicalHops) return null;
+      const nextId = current.mergedIntoFeedbackItemId;
+      if (visited.has(nextId)) return null;
+      const next = items.find((candidate) => candidate.id === nextId);
+      if (!next) return null;
+      visited.add(nextId);
+      current = next;
+      hops += 1;
+    }
+    return {
+      requested,
+      canonical: current,
+      redirected: current.id !== requested.id,
+    };
+  }
+
+  function resolveCanonicalFixtureItemBySlug(boardSlug: string, itemSlug: string) {
+    const requested = items.find(
+      (candidate) => candidate.projectSlug === boardSlug && candidate.slug === itemSlug,
+    );
+    if (!requested) return null;
+    return resolveCanonicalFixtureItem(requested.id);
+  }
+
   function projectItemForViewer(
     item: FixtureItem,
     board: FixtureBoard,
     viewerUserId: string | null,
+    redirectedFromSlug?: string,
   ): FeedbackItem {
     const counts = computeEffectiveVoteCounts(item, board);
     const vote = viewerUserId !== null ? votesByKey.get(`${item.id}:${viewerUserId}`) : undefined;
@@ -1526,6 +1604,10 @@ export async function startCommunityFixture(
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       ...(item.releaseTag !== undefined ? { releaseTag: item.releaseTag } : {}),
+      ...(redirectedFromSlug !== undefined ? { redirectedFromSlug } : {}),
+      ...(item.mergedSourceCount !== undefined && item.mergedSourceCount > 0
+        ? { mergedSourceCount: item.mergedSourceCount }
+        : {}),
       ...(itemAttachments.length > 0 ? { attachments: itemAttachments } : {}),
       comments: item.comments.map((comment) => ({ ...comment })),
     };
@@ -1559,7 +1641,11 @@ export async function startCommunityFixture(
         (isUserOwner(authorUser) || maintainerBoardIdsFor(authorUser).includes(board.id))
       : Boolean(comment.staticTeam);
     const isAuthor = Boolean(viewer && comment.authorUserId && viewer.id === comment.authorUserId);
-    const canAct = isAuthor && canAuthorMutate && visibility === "public";
+    const canAct =
+      comment.mergedFromFeedbackItemId === undefined &&
+      isAuthor &&
+      canAuthorMutate &&
+      visibility === "public";
     const commentAttachments = listFixtureAttachmentsForComment(comment.id);
     return {
       id: comment.id,
@@ -1575,6 +1661,10 @@ export async function startCommunityFixture(
       updatedAt: comment.updatedAt,
       ...(comment.editedAt !== undefined ? { editedAt: comment.editedAt } : {}),
       ...(commentAttachments.length > 0 ? { attachments: commentAttachments } : {}),
+      ...(comment.mergedFromSlug !== undefined ? { mergedFromSlug: comment.mergedFromSlug } : {}),
+      ...(comment.mergedFromTitle !== undefined
+        ? { mergedFromTitle: comment.mergedFromTitle }
+        : {}),
       canEdit: canAct,
       canWithdraw: canAct,
     };
@@ -1617,7 +1707,12 @@ export async function startCommunityFixture(
           configured: true,
           boards: publishedBoards,
           items: items
-            .filter((item) => boardBySlug.has(item.projectSlug) && item.visibility === "public")
+            .filter(
+              (item) =>
+                boardBySlug.has(item.projectSlug) &&
+                item.visibility === "public" &&
+                item.mergedIntoFeedbackItemId === undefined,
+            )
             .map((item) =>
               projectItemForViewer(item, boardBySlug.get(item.projectSlug)!, viewerId),
             ),
@@ -1672,6 +1767,7 @@ export async function startCommunityFixture(
         .filter((item) => {
           if (item.projectSlug !== target.slug) return false;
           if (item.visibility === "removed") return false;
+          if (item.mergedIntoFeedbackItemId !== undefined) return false;
           if (rawSearch.length > 0) {
             if (!target.published || target.archived || item.visibility !== "public") return false;
             if (queryTokens.length === 0 || !matchesSearchTokens(item, queryTokens)) return false;
@@ -1771,7 +1867,12 @@ export async function startCommunityFixture(
       }
       const limit = parsed.data.limit ?? COMMUNITY_QUERY_LIMITS.defaultSimilarLimit;
       const scored = items
-        .filter((item) => item.projectSlug === target.slug && item.visibility === "public")
+        .filter(
+          (item) =>
+            item.projectSlug === target.slug &&
+            item.visibility === "public" &&
+            item.mergedIntoFeedbackItemId === undefined,
+        )
         .map((item) => ({ item, score: scoreSimilarFeedback(item, tokens) }))
         .filter((entry) => entry.score > 0)
         .toSorted((a, b) => {
@@ -1827,15 +1928,21 @@ export async function startCommunityFixture(
       if (!target || (!isManager && (!target.published || target.archived))) {
         return { ok: true as const, value: null };
       }
-      const item =
-        items.find(
-          (candidate) => candidate.projectSlug === target.slug && candidate.slug === itemSlug,
-        ) ?? null;
+      const canonicalLookup = resolveCanonicalFixtureItemBySlug(target.slug, itemSlug);
+      const item = canonicalLookup?.canonical ?? null;
       if (!item || item.visibility === "removed" || (!isManager && item.visibility !== "public")) {
         return { ok: true as const, value: null };
       }
       const viewerId = resolved && !resolved.user.suspended ? resolved.user.id : null;
-      return { ok: true as const, value: projectItemForViewer(item, target, viewerId) };
+      return {
+        ok: true as const,
+        value: projectItemForViewer(
+          item,
+          target,
+          viewerId,
+          canonicalLookup?.redirected ? canonicalLookup.requested.slug : undefined,
+        ),
+      };
     }
 
     if (udfPath === "comments:list") {
@@ -1869,10 +1976,8 @@ export async function startCommunityFixture(
       if (!target || (!isManager && (!target.published || target.archived))) {
         return { ok: true as const, value: null };
       }
-      const item =
-        items.find(
-          (candidate) => candidate.projectSlug === target.slug && candidate.slug === itemSlug,
-        ) ?? null;
+      const canonicalLookup = resolveCanonicalFixtureItemBySlug(target.slug, itemSlug);
+      const item = canonicalLookup?.canonical ?? null;
       if (!item || item.visibility === "removed" || (!isManager && item.visibility !== "public")) {
         return { ok: true as const, value: null };
       }
@@ -2587,16 +2692,19 @@ export async function startCommunityFixture(
         .safeParse(args[0] ?? {});
       if (!arg.success) return { ok: true as const, value: { following: false, canFollow: false } };
       const board = boards.find((b) => b.slug === arg.data.boardSlug.trim().toLowerCase());
-      const item = board
-        ? items.find((i) => i.projectSlug === board.slug && i.slug === arg.data.itemSlug.trim())
-        : undefined;
+      const canonicalLookup = board
+        ? resolveCanonicalFixtureItemBySlug(board.slug, arg.data.itemSlug.trim())
+        : null;
+      const item = canonicalLookup?.canonical;
       const resolved = resolveSessionByToken(wsSession.sessionToken);
       if (!board || !item || !resolved) {
         return { ok: true as const, value: { following: false, canFollow: false } };
       }
-      const following = fixtureSubscriptions.some(
-        (s) => s.feedbackItemId === item.id && s.userId === resolved.user.id,
-      );
+      const following =
+        !fixtureSubscriptionOptOuts.has(`${item.id}:${resolved.user.id}`) &&
+        fixtureSubscriptions.some(
+          (s) => s.feedbackItemId === item.id && s.userId === resolved.user.id,
+        );
       const canFollow =
         !resolved.user.suspended &&
         !isUserSuspendedOnBoard(resolved.user, board.id) &&
@@ -2678,10 +2786,15 @@ export async function startCommunityFixture(
         followedAt: number;
       }[] = [];
 
+      const seenCanonicalSubItems = new Set<string>();
       for (const sub of userSubs) {
         const board = boards.find((b) => b.id === sub.boardId);
-        const item = items.find((i) => i.id === sub.feedbackItemId);
+        const resolvedSubItem = resolveCanonicalFixtureItem(sub.feedbackItemId);
+        const item = resolvedSubItem?.canonical;
         if (!board || !item || !isFeedbackItemPublished(board, item)) continue;
+        if (seenCanonicalSubItems.has(item.id)) continue;
+        if (fixtureSubscriptionOptOuts.has(`${item.id}:${resolved.user.id}`)) continue;
+        seenCanonicalSubItems.add(item.id);
         if (!boardMap.has(board.id)) {
           boardMap.set(board.id, { id: board.id, slug: board.slug, name: board.name });
         }
@@ -2845,6 +2958,284 @@ export async function startCommunityFixture(
             updatedAt: entry.updatedAt,
           })),
           hasMore: filtered.length > limit,
+        },
+      };
+    }
+
+    if (udfPath === "merges:searchDestinations") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const arg = z
+        .object({
+          boardId: z.string(),
+          sourceItemId: z.string(),
+          q: z.string().optional(),
+          limit: z.number().optional(),
+        })
+        .safeParse(args[0] ?? {});
+      if (!resolved || !arg.success) {
+        return { ok: true as const, value: [] };
+      }
+      const board = boards.find((b) => b.id === arg.data.boardId);
+      const isManager =
+        board !== undefined &&
+        !resolved.user.suspended &&
+        (isUserOwner(resolved.user) || maintainerBoardIdsFor(resolved.user).includes(board.id));
+      if (!board || !isManager || board.archived) {
+        return { ok: true as const, value: [] };
+      }
+      const source = items.find((i) => i.id === arg.data.sourceItemId);
+      if (!source || source.projectSlug !== board.slug) return { ok: true as const, value: [] };
+      const queryTokens = arg.data.q ? tokenizeSearchText(normalizeSearchQuery(arg.data.q)) : [];
+      const limit = arg.data.limit ?? COMMUNITY_MERGE_LIMITS.defaultCandidatesLimit;
+      const matched = items
+        .filter((candidate) => {
+          if (candidate.id === source.id) return false;
+          if (candidate.projectSlug !== board.slug) return false;
+          if (candidate.visibility !== "public") return false;
+          if (candidate.mergedIntoFeedbackItemId !== undefined) return false;
+          if (!areFeedbackKindsMergeCompatible(source.kind, candidate.kind)) return false;
+          if (queryTokens.length > 0 && !matchesSearchTokens(candidate, queryTokens)) return false;
+          return true;
+        })
+        .toSorted((a, b) => b.createdAt - a.createdAt)
+        .slice(0, limit)
+        .map((candidate) => {
+          const counts = computeEffectiveVoteCounts(candidate, board);
+          return {
+            id: candidate.id,
+            slug: candidate.slug,
+            title: candidate.title,
+            kind: candidate.kind,
+            status: candidate.status,
+            category: candidate.category,
+            netScore: counts.netScore,
+            affectedCount: counts.affectedCount,
+            commentCount: candidate.commentCount,
+            version: candidate.version,
+            authorName: candidate.authorName,
+            createdAt: candidate.createdAt,
+          };
+        });
+      return { ok: true as const, value: matched };
+    }
+
+    if (udfPath === "merges:preview") {
+      const resolved = resolveSessionByToken(wsSession.sessionToken);
+      const arg = z
+        .object({
+          boardId: z.string(),
+          sourceItemId: z.string(),
+          destinationItemId: z.string(),
+        })
+        .safeParse(args[0] ?? {});
+      if (!resolved) {
+        return {
+          ok: false as const,
+          errorMessage: "Unauthenticated",
+          errorData: { code: "unauthenticated", message: "Sign in to perform this action." },
+        };
+      }
+      if (!arg.success) {
+        return {
+          ok: true as const,
+          value: { eligible: false, code: "invalid_input", message: "Invalid merge preview." },
+        };
+      }
+      const board = boards.find((b) => b.id === arg.data.boardId);
+      const isManager =
+        board !== undefined &&
+        !resolved.user.suspended &&
+        (isUserOwner(resolved.user) || maintainerBoardIdsFor(resolved.user).includes(board.id));
+      if (!board || !isManager) {
+        return {
+          ok: false as const,
+          errorMessage: "Forbidden",
+          errorData: { code: "forbidden", message: "Board manager access required." },
+        };
+      }
+      if (board.archived) {
+        return {
+          ok: true as const,
+          value: {
+            eligible: false,
+            code: "participation_disabled",
+            message: "Archived boards cannot merge duplicates.",
+          },
+        };
+      }
+      if (arg.data.sourceItemId === arg.data.destinationItemId) {
+        return {
+          ok: true as const,
+          value: {
+            eligible: false,
+            code: "merge_self",
+            message: "A request cannot be merged into itself.",
+          },
+        };
+      }
+      const source = items.find((i) => i.id === arg.data.sourceItemId);
+      const destination = items.find((i) => i.id === arg.data.destinationItemId);
+      if (!source || !destination) {
+        return {
+          ok: true as const,
+          value: { eligible: false, code: "not_found", message: "Request not found." },
+        };
+      }
+      if (source.projectSlug !== board.slug || destination.projectSlug !== board.slug) {
+        return {
+          ok: true as const,
+          value: {
+            eligible: false,
+            code: "merge_cross_board",
+            message: "Requests can only be merged within the same board.",
+          },
+        };
+      }
+      if (source.visibility !== "public" || destination.visibility !== "public") {
+        return {
+          ok: true as const,
+          value: {
+            eligible: false,
+            code: "merge_hidden",
+            message: "Hidden or removed requests cannot be merged.",
+          },
+        };
+      }
+      if (
+        source.mergedIntoFeedbackItemId !== undefined ||
+        destination.mergedIntoFeedbackItemId !== undefined
+      ) {
+        return {
+          ok: true as const,
+          value: {
+            eligible: false,
+            code: "merge_already_merged",
+            message: "One of these requests has already been merged.",
+          },
+        };
+      }
+      if (!areFeedbackKindsMergeCompatible(source.kind, destination.kind)) {
+        return {
+          ok: true as const,
+          value: {
+            eligible: false,
+            code: "merge_incompatible",
+            message: "Bug reports can only be merged with other bug reports.",
+          },
+        };
+      }
+
+      const srcComments = fixtureComments.filter((c) => c.feedbackItemId === source.id);
+      const sourceComments = srcComments.filter(
+        (c) => getCommentVisibility(c) === "public" && !isCommentWithdrawn(c),
+      ).length;
+      const sourceHiddenComments = srcComments.filter(
+        (c) => getCommentVisibility(c) === "hidden",
+      ).length;
+      const sourceAttachments = [...fixtureAttachments.values()].filter(
+        (a) => a.feedbackItemId === source.id,
+      ).length;
+
+      const destVoteCounts = computeEffectiveVoteCounts(destination, board);
+      let resultingUpvotes = destVoteCounts.upvotes;
+      let resultingDownvotes = destVoteCounts.downvotes;
+      let sourceVotes = 0;
+      let overlappingVotes = 0;
+      let conflictingVotes = 0;
+
+      for (const [key, vote] of votesByKey.entries()) {
+        if (!key.startsWith(`${source.id}:`)) continue;
+        const userId = key.slice(source.id.length + 1);
+        const srcEff = getEffectiveVoteDirection(vote, board, destination.kind);
+        if (srcEff === null) continue;
+        sourceVotes += 1;
+        const destVote = votesByKey.get(`${destination.id}:${userId}`);
+        const destEff = getEffectiveVoteDirection(destVote, board, destination.kind);
+        if (destEff !== null) {
+          overlappingVotes += 1;
+          if (destEff !== srcEff) conflictingVotes += 1;
+        } else if (srcEff === "up") {
+          resultingUpvotes += 1;
+        } else {
+          resultingDownvotes += 1;
+        }
+      }
+
+      const resultingNetScore = computeNetScoreForPolicy(
+        resultingUpvotes,
+        resultingDownvotes,
+        board.votingMode,
+        destination.kind,
+      );
+      const destFollowers = new Set(
+        fixtureSubscriptions
+          .filter((s) => s.feedbackItemId === destination.id)
+          .map((s) => s.userId),
+      );
+      const srcFollowers = fixtureSubscriptions.filter((s) => s.feedbackItemId === source.id);
+      let sharedFollowers = 0;
+      let optedOutFollowers = 0;
+      let newFollowers = 0;
+      for (const sub of srcFollowers) {
+        if (fixtureSubscriptionOptOuts.has(`${destination.id}:${sub.userId}`)) {
+          optedOutFollowers += 1;
+        } else if (destFollowers.has(sub.userId)) {
+          sharedFollowers += 1;
+        } else {
+          newFollowers += 1;
+        }
+      }
+      const chainedDuplicates = items.filter(
+        (candidate) => candidate.mergedIntoFeedbackItemId === source.id,
+      ).length;
+
+      return {
+        ok: true as const,
+        value: {
+          eligible: true,
+          boardId: board.id,
+          boardSlug: board.slug,
+          boardVersion: board.version,
+          source: {
+            id: source.id,
+            slug: source.slug,
+            title: source.title,
+            kind: source.kind,
+            status: source.status,
+            category: source.category,
+            version: source.version,
+            authorName: source.authorName,
+            createdAt: source.createdAt,
+          },
+          destination: {
+            id: destination.id,
+            slug: destination.slug,
+            title: destination.title,
+            kind: destination.kind,
+            status: destination.status,
+            category: destination.category,
+            version: destination.version,
+            authorName: destination.authorName,
+            createdAt: destination.createdAt,
+          },
+          counts: {
+            sourceComments,
+            sourceHiddenComments,
+            sourceAttachments,
+            sourceVotes,
+            overlappingVotes,
+            conflictingVotes,
+            resultingUpvotes,
+            resultingDownvotes,
+            resultingNetScore,
+            resultingAffectedCount: destination.kind === "bug" ? resultingUpvotes : 0,
+            sourceFollowers: srcFollowers.length,
+            sharedFollowers,
+            optedOutFollowers,
+            resultingFollowers: destFollowers.size + newFollowers,
+            chainedDuplicates,
+            resultingComments: destination.commentCount + sourceComments + 1,
+          },
         },
       };
     }
@@ -3775,12 +4166,13 @@ export async function startCommunityFixture(
               );
               return;
             }
-            const targetItem = items.find(
-              (candidate) =>
-                candidate.id === arg.data.itemId &&
-                candidate.projectSlug === targetBoard.slug &&
-                candidate.visibility === "public",
-            );
+            const resolvedVoteTarget = resolveCanonicalFixtureItem(arg.data.itemId);
+            const targetItem =
+              resolvedVoteTarget &&
+              resolvedVoteTarget.canonical.projectSlug === targetBoard.slug &&
+              resolvedVoteTarget.canonical.visibility === "public"
+                ? resolvedVoteTarget.canonical
+                : undefined;
             if (!targetItem) {
               mutationFailure(
                 socket,
@@ -4358,7 +4750,8 @@ export async function startCommunityFixture(
               return;
             }
             const targetBoard = boards.find((b) => b.id === arg.data.boardId);
-            const targetItem = items.find((i) => i.id === arg.data.feedbackItemId);
+            const resolvedCommentTarget = resolveCanonicalFixtureItem(arg.data.feedbackItemId);
+            const targetItem = resolvedCommentTarget?.canonical;
             if (
               !targetBoard ||
               !targetItem ||
@@ -5771,7 +6164,8 @@ export async function startCommunityFixture(
               return;
             }
             const targetBoard = boards.find((b) => b.id === arg.data.boardId);
-            const targetItem = items.find((i) => i.id === arg.data.feedbackItemId);
+            const resolvedFollowTarget = resolveCanonicalFixtureItem(arg.data.feedbackItemId);
+            const targetItem = resolvedFollowTarget?.canonical;
             if (!targetBoard || !targetItem) {
               mutationFailure(socket, message.requestId, "not_found", "Request not found.");
               return;
@@ -5785,6 +6179,7 @@ export async function startCommunityFixture(
                 mutationFailure(socket, message.requestId, "account_suspended", "Board suspended.");
                 return;
               }
+              fixtureSubscriptionOptOuts.delete(`${targetItem.id}:${resolved.user.id}`);
               if (idx === -1) {
                 subscriptionSeq += 1;
                 fixtureSubscriptions.push({
@@ -5796,9 +6191,12 @@ export async function startCommunityFixture(
                 });
                 changed = true;
               }
-            } else if (idx !== -1) {
-              fixtureSubscriptions.splice(idx, 1);
-              changed = true;
+            } else {
+              fixtureSubscriptionOptOuts.add(`${targetItem.id}:${resolved.user.id}`);
+              if (idx !== -1) {
+                fixtureSubscriptions.splice(idx, 1);
+                changed = true;
+              }
             }
             finishMutation({
               boardId: targetBoard.id,
@@ -5965,6 +6363,341 @@ export async function startCommunityFixture(
               attemptCount: delivery.attemptCount,
               maxAttempts: delivery.maxAttempts,
             });
+            return;
+          }
+
+          if (message.udfPath === "merges:commit") {
+            const now = fixtureNow();
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(socket, message.requestId, "account_suspended", "Account suspended.");
+              return;
+            }
+            const arg = z
+              .object({
+                boardId: z.string(),
+                sourceItemId: z.string(),
+                destinationItemId: z.string(),
+                confirmedDestinationId: z.string(),
+                expectedSourceVersion: z.number(),
+                expectedDestinationVersion: z.number(),
+                expectedBoardVersion: z.number().optional(),
+                requestId: z.string(),
+                reason: z.string().optional(),
+              })
+              .safeParse(message.args?.[0] ?? {});
+            if (!arg.success) {
+              mutationFailure(socket, message.requestId, "invalid_input", "Invalid merge request.");
+              return;
+            }
+            const board = boards.find((b) => b.id === arg.data.boardId);
+            const isManager =
+              board !== undefined &&
+              (isUserOwner(resolved.user) ||
+                maintainerBoardIdsFor(resolved.user).includes(board.id));
+            if (!board || !isManager) {
+              mutationFailure(socket, message.requestId, "forbidden", "Manager access required.");
+              return;
+            }
+            if (arg.data.confirmedDestinationId !== arg.data.destinationItemId) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "invalid_input",
+                "Destination must be confirmed.",
+              );
+              return;
+            }
+
+            const reqKey = `${board.id}:${arg.data.requestId}`;
+            const reqHash = createHash("sha256")
+              .update(
+                JSON.stringify({
+                  boardId: board.id,
+                  sourceItemId: arg.data.sourceItemId,
+                  destinationItemId: arg.data.destinationItemId,
+                }),
+              )
+              .digest("hex");
+            const existingOp = fixtureMergeOps.get(reqKey);
+            if (existingOp) {
+              if (existingOp.requestHash !== reqHash) {
+                mutationFailure(
+                  socket,
+                  message.requestId,
+                  "conflict",
+                  "Request ID already used for another merge.",
+                  { field: "requestId" },
+                );
+                return;
+              }
+              finishMutation(existingOp);
+              return;
+            }
+
+            if (arg.data.sourceItemId === arg.data.destinationItemId) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "merge_self",
+                "A request cannot be merged into itself.",
+              );
+              return;
+            }
+            const source = items.find((i) => i.id === arg.data.sourceItemId);
+            const destination = items.find((i) => i.id === arg.data.destinationItemId);
+            if (!source || !destination) {
+              mutationFailure(socket, message.requestId, "not_found", "Request not found.");
+              return;
+            }
+            if (source.projectSlug !== board.slug || destination.projectSlug !== board.slug) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "merge_cross_board",
+                "Cross-board merges are not allowed.",
+              );
+              return;
+            }
+            if (source.visibility !== "public" || destination.visibility !== "public") {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "merge_hidden",
+                "Hidden requests cannot be merged.",
+              );
+              return;
+            }
+            if (
+              source.mergedIntoFeedbackItemId !== undefined ||
+              destination.mergedIntoFeedbackItemId !== undefined
+            ) {
+              mutationFailure(socket, message.requestId, "merge_already_merged", "Already merged.");
+              return;
+            }
+            if (!areFeedbackKindsMergeCompatible(source.kind, destination.kind)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "merge_incompatible",
+                "Incompatible kinds.",
+              );
+              return;
+            }
+            try {
+              assertFeedbackItemVersion(source, arg.data.expectedSourceVersion);
+              assertFeedbackItemVersion(destination, arg.data.expectedDestinationVersion);
+              if (arg.data.expectedBoardVersion !== undefined) {
+                assertBoardVersion(board, arg.data.expectedBoardVersion);
+              }
+              if (arg.data.reason && arg.data.reason.trim().length > 0) {
+                validateModerationReason(arg.data.reason);
+              }
+            } catch (error) {
+              const parsedErr = parseFixtureError(error, "Version conflict.");
+              mutationFailure(
+                socket,
+                message.requestId,
+                parsedErr.code,
+                parsedErr.message,
+                parsedErr.field ? { field: parsedErr.field } : {},
+              );
+              return;
+            }
+
+            // 1. Collapse chains.
+            let chainsCollapsed = 0;
+            for (const candidate of items) {
+              if (candidate.mergedIntoFeedbackItemId === source.id) {
+                candidate.mergedIntoFeedbackItemId = destination.id;
+                candidate.updatedAt = now;
+                chainsCollapsed += 1;
+              }
+            }
+
+            // 2. Mark source merged & preserve destination status.
+            source.mergedIntoFeedbackItemId = destination.id;
+            source.version += 1;
+            source.updatedAt = now;
+            destination.version += 1;
+            destination.mergedSourceCount =
+              (destination.mergedSourceCount ?? 0) + 1 + (source.mergedSourceCount ?? 0);
+            destination.updatedAt = now;
+
+            // 3. Create preserved source post entry + rebind submission attachments.
+            commentSeq += 1;
+            const preservedCommentId = `cmt_${commentSeq}`;
+            fixtureComments.push({
+              id: preservedCommentId,
+              boardId: board.id,
+              feedbackItemId: destination.id,
+              ...(source.authorUserId ? { authorUserId: source.authorUserId } : {}),
+              authorName: source.authorName,
+              body: source.summary,
+              visibility: "public",
+              version: 1,
+              createdAt: source.createdAt,
+              updatedAt: source.updatedAt,
+              mergedFromFeedbackItemId: source.id,
+              mergedFromSlug: source.slug,
+              mergedFromTitle: source.title,
+            });
+            destination.commentCount += 1;
+
+            let attachmentsMoved = 0;
+            for (const att of fixtureAttachments.values()) {
+              if (att.feedbackItemId === source.id && att.parentKind === "submission") {
+                att.feedbackItemId = destination.id;
+                att.parentKind = "comment";
+                att.commentId = preservedCommentId;
+                attachmentsMoved += 1;
+              }
+            }
+
+            // 4. Move source comments & comment attachments (preserving IDs, hidden states, attribution).
+            let commentsMoved = 0;
+            let hiddenCommentsMoved = 0;
+            for (const comment of fixtureComments) {
+              if (comment.feedbackItemId !== source.id) continue;
+              comment.feedbackItemId = destination.id;
+              for (const att of fixtureAttachments.values()) {
+                if (att.commentId === comment.id && att.feedbackItemId !== destination.id) {
+                  att.feedbackItemId = destination.id;
+                  attachmentsMoved += 1;
+                }
+              }
+              const vis = getCommentVisibility(comment);
+              if (vis === "public" && !isCommentWithdrawn(comment)) {
+                commentsMoved += 1;
+                destination.commentCount += 1;
+                source.commentCount = Math.max(0, source.commentCount - 1);
+              } else if (vis === "hidden") {
+                hiddenCommentsMoved += 1;
+              }
+            }
+
+            // 5. Consolidate votes (destination wins on conflict).
+            let votesMigrated = 0;
+            let votesDeduplicated = 0;
+            let votesConflicted = 0;
+            const srcVoteEntries = [...votesByKey.entries()].filter(([voteKey]) =>
+              voteKey.startsWith(`${source.id}:`),
+            );
+            for (const [voteKey, srcVote] of srcVoteEntries) {
+              const userId = voteKey.slice(source.id.length + 1);
+              votesByKey.delete(voteKey);
+              const srcEff = getEffectiveVoteDirection(srcVote, board, destination.kind);
+              const destVote = votesByKey.get(`${destination.id}:${userId}`);
+              const destEff = getEffectiveVoteDirection(destVote, board, destination.kind);
+              if (destEff !== null) {
+                if (srcEff !== null) {
+                  votesDeduplicated += 1;
+                  if (srcEff !== destEff) votesConflicted += 1;
+                }
+              } else if (srcEff !== null) {
+                votesByKey.set(`${destination.id}:${userId}`, { ...srcVote });
+                if (srcEff === "up") {
+                  destination.upvotes += 1;
+                  if (srcVote.trendingExpiresAt && srcVote.trendingExpiresAt > now) {
+                    destination.trendingUpvotes += 1;
+                  }
+                } else {
+                  destination.downvotes += 1;
+                  if (srcVote.trendingExpiresAt && srcVote.trendingExpiresAt > now) {
+                    destination.trendingDownvotes += 1;
+                  }
+                }
+                votesMigrated += 1;
+              }
+            }
+            const nextNet = computeNetScoreForPolicy(
+              destination.upvotes,
+              destination.downvotes,
+              board.votingMode,
+              destination.kind,
+            );
+            const nextTrending = computeNetScoreForPolicy(
+              destination.trendingUpvotes,
+              destination.trendingDownvotes,
+              board.votingMode,
+              destination.kind,
+            );
+            destination.votes = nextNet;
+            destination.netScore = nextNet;
+            destination.trendingScore = nextTrending;
+            destination.affectedCount = destination.kind === "bug" ? destination.upvotes : 0;
+
+            // 6. Union followers once honoring opt-outs (zero historical notifications).
+            let followersMigrated = 0;
+            let followersDeduplicated = 0;
+            let followersOptedOut = 0;
+            for (let i = fixtureSubscriptions.length - 1; i >= 0; i -= 1) {
+              const sub = fixtureSubscriptions[i]!;
+              if (sub.feedbackItemId !== source.id) continue;
+              if (fixtureSubscriptionOptOuts.has(`${destination.id}:${sub.userId}`)) {
+                fixtureSubscriptions.splice(i, 1);
+                followersOptedOut += 1;
+              } else if (
+                fixtureSubscriptions.some(
+                  (other) => other.feedbackItemId === destination.id && other.userId === sub.userId,
+                )
+              ) {
+                fixtureSubscriptions.splice(i, 1);
+                followersDeduplicated += 1;
+              } else {
+                sub.feedbackItemId = destination.id;
+                followersMigrated += 1;
+              }
+            }
+
+            mergeOpSeq += 1;
+            const opRecord = {
+              operationId: `merge_${mergeOpSeq}`,
+              boardId: board.id,
+              boardSlug: board.slug,
+              sourceItemId: source.id,
+              sourceSlug: source.slug,
+              sourceTitle: source.title,
+              destinationItemId: destination.id,
+              destinationSlug: destination.slug,
+              destinationTitle: destination.title,
+              requestId: arg.data.requestId,
+              requestHash: reqHash,
+              status: "completed" as const,
+              phase: "done" as const,
+              batchesProcessed: 1,
+              preservedSourceCommentId: preservedCommentId,
+              chainsCollapsed,
+              commentsMoved,
+              hiddenCommentsMoved,
+              attachmentsMoved,
+              votesMigrated,
+              votesDeduplicated,
+              votesConflicted,
+              followersMigrated,
+              followersDeduplicated,
+              followersOptedOut,
+              createdAt: now,
+              updatedAt: now,
+              completedAt: now,
+            };
+            fixtureMergeOps.set(reqKey, opRecord);
+
+            recordAudit({
+              action: "feedback.merge",
+              actorHandle: resolved.user.handle,
+              actorDisplayName: resolved.user.displayName,
+              boardId: board.id,
+              boardSlug: board.slug,
+              boardName: board.name,
+              summary: `Merged duplicate ${source.slug} into ${destination.slug} in ${board.name}`,
+            });
+
+            finishMutation(opRecord);
             return;
           }
 

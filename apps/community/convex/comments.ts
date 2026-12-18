@@ -20,6 +20,12 @@ import {
   type CommunityDbCtx,
   type ResolvedActor,
 } from "./authz";
+import {
+  getActiveMergeSourceIds,
+  resolveCanonicalFeedbackItemById,
+  resolveCanonicalFeedbackItemBySlug,
+  resolveCanonicalFeedbackItemForBoard,
+} from "./canonical";
 import { enforceContentBurstLimit, flagSuspectedSpamIfNeeded } from "./moderation";
 import { enqueueNotificationEvent } from "./notifications";
 import {
@@ -67,6 +73,8 @@ export const publicCommentValidator = v.object({
   updatedAt: v.number(),
   editedAt: v.optional(v.number()),
   attachments: v.optional(v.array(publicAttachmentValidator)),
+  mergedFromSlug: v.optional(v.string()),
+  mergedFromTitle: v.optional(v.string()),
   canEdit: v.boolean(),
   canWithdraw: v.boolean(),
 });
@@ -86,6 +94,8 @@ export interface PublicComment {
   readonly updatedAt: number;
   readonly editedAt?: number;
   readonly attachments?: PublicAttachment[];
+  readonly mergedFromSlug?: string;
+  readonly mergedFromTitle?: string;
   readonly canEdit: boolean;
   readonly canWithdraw: boolean;
 }
@@ -128,6 +138,7 @@ export interface PublicCommentProjectionOptions {
   readonly staffUserIds: ReadonlySet<string>;
   readonly viewerAuthUserId?: string | null;
   readonly canAuthorMutate: boolean;
+  readonly canonicalFeedbackItemId?: string | undefined;
   readonly participantNames?: ReadonlyMap<string, string>;
   readonly attachmentsByComment?: ReadonlyMap<string, readonly PublicAttachment[]>;
 }
@@ -221,11 +232,12 @@ export function toPublicComment(
 ): PublicComment {
   const id = convexId(comment);
   const visibility = getCommentVisibility(comment);
+  const projectedItemId = options.canonicalFeedbackItemId ?? comment.feedbackItemId;
   if (isCommentWithdrawn(comment)) {
     return {
       id,
       boardId: comment.boardId,
-      feedbackItemId: comment.feedbackItemId,
+      feedbackItemId: projectedItemId,
       visibility,
       withdrawn: true,
       ...(comment.withdrawnAt !== undefined ? { withdrawnAt: comment.withdrawnAt } : {}),
@@ -237,17 +249,19 @@ export function toPublicComment(
     };
   }
 
+  const isMergedSourcePost = comment.mergedFromFeedbackItemId !== undefined;
   const isAuthor =
     Boolean(options.viewerAuthUserId) && options.viewerAuthUserId === comment.authorAuthUserId;
   const isTeam = options.staffUserIds.has(comment.authorAuthUserId);
-  const canAuthorAct = isAuthor && options.canAuthorMutate && visibility === "public";
+  const canAuthorAct =
+    !isMergedSourcePost && isAuthor && options.canAuthorMutate && visibility === "public";
 
   const commentAttachments = options.attachmentsByComment?.get(id);
 
   return {
     id,
     boardId: comment.boardId,
-    feedbackItemId: comment.feedbackItemId,
+    feedbackItemId: projectedItemId,
     authorName: options.participantNames?.get(comment.authorAuthUserId) ?? comment.authorName,
     ...(isTeam ? { authorRole: "team" as const } : {}),
     body: comment.body,
@@ -260,6 +274,8 @@ export function toPublicComment(
     ...(commentAttachments && commentAttachments.length > 0
       ? { attachments: [...commentAttachments] }
       : {}),
+    ...(comment.mergedFromSlug !== undefined ? { mergedFromSlug: comment.mergedFromSlug } : {}),
+    ...(comment.mergedFromTitle !== undefined ? { mergedFromTitle: comment.mergedFromTitle } : {}),
     canEdit: canAuthorAct,
     canWithdraw: canAuthorAct,
   };
@@ -280,10 +296,11 @@ export async function loadReadableComment(
   if (!commentId) return null;
   const comment = await ctx.db.get(commentId);
   if (!comment) return null;
-  const [board, item] = await Promise.all([
+  const [board, resolvedItem] = await Promise.all([
     ctx.db.get(comment.boardId),
-    ctx.db.get(comment.feedbackItemId),
+    resolveCanonicalFeedbackItemById(ctx, comment.feedbackItemId),
   ]);
+  const item = resolvedItem?.canonicalItem ?? null;
   if (!board || !item || !canReadComment(actor, board, item, comment)) {
     return null;
   }
@@ -329,6 +346,7 @@ async function queryCommentsBefore(
     readonly actor: ResolvedActor;
     readonly board: Doc<"boards">;
     readonly item: Doc<"feedbackItems">;
+    readonly itemIds?: readonly Id<"feedbackItems">[] | undefined;
     readonly limit: number;
     readonly beforeCreatedAt?: number | undefined;
     readonly beforeId?: string | undefined;
@@ -339,41 +357,52 @@ async function queryCommentsBefore(
     const check = await queryCommentsBefore(ctx, { ...options, limit: 1 });
     return { page: [], hasOlder: check.page.length > 0 };
   }
-  const itemId = convexId(item);
-  const stream = ctx.db
-    .query("feedbackComments")
-    .withIndex("by_item_and_created_at", (q) => {
-      const scoped = q.eq("feedbackItemId", itemId);
-      if (beforeCreatedAt === undefined) return scoped;
-      return beforeId !== undefined
-        ? scoped.lte("createdAt", beforeCreatedAt)
-        : scoped.lt("createdAt", beforeCreatedAt);
-    })
-    .order("desc");
-
+  const targetItemIds =
+    options.itemIds && options.itemIds.length > 0 ? options.itemIds : [convexId(item)];
   const collected: Doc<"feedbackComments">[] = [];
-  let scanned = 0;
-  let boundaryCreatedAt: number | undefined;
+  const seenIds = new Set<string>();
 
-  for await (const comment of stream) {
-    scanned += 1;
-    if (boundaryCreatedAt !== undefined && comment.createdAt < boundaryCreatedAt) {
-      break;
-    }
-    if (!isBeforeCommentCursor(comment, convexId(comment), beforeCreatedAt, beforeId)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
-      continue;
-    }
-    if (!canReadComment(actor, board, item, comment)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
-      continue;
-    }
-    collected.push(comment);
-    if (collected.length > limit && boundaryCreatedAt === undefined) {
-      boundaryCreatedAt = comment.createdAt;
-    }
-    if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) {
-      break;
+  for (const currentItemId of targetItemIds) {
+    const stream = ctx.db
+      .query("feedbackComments")
+      .withIndex("by_item_and_created_at", (q) => {
+        const scoped = q.eq("feedbackItemId", currentItemId);
+        if (beforeCreatedAt === undefined) return scoped;
+        return beforeId !== undefined
+          ? scoped.lte("createdAt", beforeCreatedAt)
+          : scoped.lt("createdAt", beforeCreatedAt);
+      })
+      .order("desc");
+
+    let scanned = 0;
+    let perItemFound = 0;
+    let boundaryCreatedAt: number | undefined;
+
+    for await (const comment of stream) {
+      scanned += 1;
+      if (boundaryCreatedAt !== undefined && comment.createdAt < boundaryCreatedAt) {
+        break;
+      }
+      const commentId = convexId(comment);
+      if (!isBeforeCommentCursor(comment, commentId, beforeCreatedAt, beforeId)) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+        continue;
+      }
+      if (!canReadComment(actor, board, item, comment)) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+        continue;
+      }
+      if (!seenIds.has(commentId)) {
+        seenIds.add(commentId);
+        collected.push(comment);
+        perItemFound += 1;
+      }
+      if (perItemFound > limit && boundaryCreatedAt === undefined) {
+        boundaryCreatedAt = comment.createdAt;
+      }
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) {
+        break;
+      }
     }
   }
 
@@ -389,6 +418,7 @@ async function queryCommentsAfter(
     readonly actor: ResolvedActor;
     readonly board: Doc<"boards">;
     readonly item: Doc<"feedbackItems">;
+    readonly itemIds?: readonly Id<"feedbackItems">[] | undefined;
     readonly limit: number;
     readonly afterCreatedAt: number;
     readonly afterId?: string | undefined;
@@ -399,40 +429,51 @@ async function queryCommentsAfter(
     const check = await queryCommentsAfter(ctx, { ...options, limit: 1 });
     return { page: [], hasNewer: check.page.length > 0 };
   }
-  const itemId = convexId(item);
-  const stream = ctx.db
-    .query("feedbackComments")
-    .withIndex("by_item_and_created_at", (q) => {
-      const scoped = q.eq("feedbackItemId", itemId);
-      return afterId !== undefined
-        ? scoped.gte("createdAt", afterCreatedAt)
-        : scoped.gt("createdAt", afterCreatedAt);
-    })
-    .order("asc");
-
+  const targetItemIds =
+    options.itemIds && options.itemIds.length > 0 ? options.itemIds : [convexId(item)];
   const collected: Doc<"feedbackComments">[] = [];
-  let scanned = 0;
-  let boundaryCreatedAt: number | undefined;
+  const seenIds = new Set<string>();
 
-  for await (const comment of stream) {
-    scanned += 1;
-    if (boundaryCreatedAt !== undefined && comment.createdAt > boundaryCreatedAt) {
-      break;
-    }
-    if (!isAfterCommentCursor(comment, convexId(comment), afterCreatedAt, afterId)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
-      continue;
-    }
-    if (!canReadComment(actor, board, item, comment)) {
-      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
-      continue;
-    }
-    collected.push(comment);
-    if (collected.length > limit && boundaryCreatedAt === undefined) {
-      boundaryCreatedAt = comment.createdAt;
-    }
-    if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) {
-      break;
+  for (const currentItemId of targetItemIds) {
+    const stream = ctx.db
+      .query("feedbackComments")
+      .withIndex("by_item_and_created_at", (q) => {
+        const scoped = q.eq("feedbackItemId", currentItemId);
+        return afterId !== undefined
+          ? scoped.gte("createdAt", afterCreatedAt)
+          : scoped.gt("createdAt", afterCreatedAt);
+      })
+      .order("asc");
+
+    let scanned = 0;
+    let perItemFound = 0;
+    let boundaryCreatedAt: number | undefined;
+
+    for await (const comment of stream) {
+      scanned += 1;
+      if (boundaryCreatedAt !== undefined && comment.createdAt > boundaryCreatedAt) {
+        break;
+      }
+      const commentId = convexId(comment);
+      if (!isAfterCommentCursor(comment, commentId, afterCreatedAt, afterId)) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+        continue;
+      }
+      if (!canReadComment(actor, board, item, comment)) {
+        if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) break;
+        continue;
+      }
+      if (!seenIds.has(commentId)) {
+        seenIds.add(commentId);
+        collected.push(comment);
+        perItemFound += 1;
+      }
+      if (perItemFound > limit && boundaryCreatedAt === undefined) {
+        boundaryCreatedAt = comment.createdAt;
+      }
+      if (scanned >= COMMUNITY_QUERY_LIMITS.maxCommentsScan) {
+        break;
+      }
     }
   }
 
@@ -491,18 +532,15 @@ export const list = query({
     if (!board || !canReadBoard(actor, board)) {
       return null;
     }
-    const item = await ctx.db
-      .query("feedbackItems")
-      .withIndex("by_project_and_slug", (q) =>
-        q.eq("projectSlug", board.slug).eq("slug", normalizedItemSlug),
-      )
-      .unique();
-    if (!item || !canReadFeedbackItem(actor, board, item)) {
+    const resolved = await resolveCanonicalFeedbackItemBySlug(ctx, board, normalizedItemSlug);
+    if (!resolved || !canReadFeedbackItem(actor, board, resolved.canonicalItem)) {
       return null;
     }
-
+    const item = resolved.canonicalItem;
     const boardId = convexId(board);
-    const itemId = convexId(item);
+    const itemId = resolved.canonicalItemId;
+    const activeSourceIds = await getActiveMergeSourceIds(ctx, itemId);
+    const itemIds: Id<"feedbackItems">[] = [itemId, ...activeSourceIds];
     const discussionLocked = isDiscussionLocked(item);
     const discussionsEnabled =
       isParticipationEnabled(board, "discussion") &&
@@ -520,6 +558,7 @@ export const list = query({
         actor,
         board,
         item,
+        itemIds,
         limit,
         afterCreatedAt: args.afterCreatedAt,
         afterId: args.afterId,
@@ -532,6 +571,7 @@ export const list = query({
         actor,
         board,
         item,
+        itemIds,
         limit,
         beforeCreatedAt: args.beforeCreatedAt,
         beforeId: args.beforeId,
@@ -544,10 +584,10 @@ export const list = query({
       const target = targetId ? await ctx.db.get(targetId) : null;
       const targetReadable =
         target !== null &&
-        target.feedbackItemId === itemId &&
+        itemIds.includes(target.feedbackItemId) &&
         canReadComment(actor, board, item, target);
 
-      const latest = await queryCommentsBefore(ctx, { actor, board, item, limit });
+      const latest = await queryCommentsBefore(ctx, { actor, board, item, itemIds, limit });
       if (!targetReadable || !target) {
         page = latest.page;
         hasOlder = latest.hasOlder;
@@ -564,6 +604,7 @@ export const list = query({
           actor,
           board,
           item,
+          itemIds,
           limit: beforeBudget,
           beforeCreatedAt: target.createdAt,
           beforeId: convexId(target),
@@ -573,6 +614,7 @@ export const list = query({
           actor,
           board,
           item,
+          itemIds,
           limit: afterBudget,
           afterCreatedAt: target.createdAt,
           afterId: convexId(target),
@@ -583,10 +625,23 @@ export const list = query({
         targetFound = true;
       }
     } else {
-      const latest = await queryCommentsBefore(ctx, { actor, board, item, limit });
+      const latest = await queryCommentsBefore(ctx, { actor, board, item, itemIds, limit });
       page = latest.page;
       hasOlder = latest.hasOlder;
       hasNewer = false;
+    }
+
+    let pendingPublicComments = 0;
+    for (const sourceId of activeSourceIds) {
+      const remaining = await ctx.db
+        .query("feedbackComments")
+        .withIndex("by_item_and_created_at", (q) => q.eq("feedbackItemId", sourceId))
+        .collect();
+      for (const comment of remaining) {
+        if (getCommentVisibility(comment) === "public" && !isCommentWithdrawn(comment)) {
+          pendingPublicComments += 1;
+        }
+      }
     }
 
     const [staffUserIds, participantNames, attachmentsByComment] = await Promise.all([
@@ -600,6 +655,7 @@ export const list = query({
         staffUserIds,
         viewerAuthUserId,
         canAuthorMutate: canComment,
+        canonicalFeedbackItemId: itemId,
         participantNames,
         attachmentsByComment,
       }),
@@ -614,7 +670,7 @@ export const list = query({
       discussionsEnabled,
       discussionLocked,
       canComment,
-      commentCount: item.commentCount,
+      commentCount: item.commentCount + pendingPublicComments,
       comments: projected,
       hasOlder,
       ...(hasOlder && first
@@ -647,6 +703,7 @@ export const get = query({
       staffUserIds: loaded.staffUserIds,
       viewerAuthUserId: actor.authenticated ? actor.authUserId : null,
       canAuthorMutate,
+      canonicalFeedbackItemId: convexId(loaded.item),
       participantNames,
       attachmentsByComment,
     });
@@ -667,12 +724,9 @@ export const create = mutation({
     const { actor, board } = await requireBoardParticipation(ctx, args.boardId, "discussion");
     const boardId = convexId(board);
 
-    const itemId = ctx.db.normalizeId("feedbackItems", args.feedbackItemId);
-    const item = itemId ? await ctx.db.get(itemId) : null;
-    if (
-      !item ||
-      (item.boardId !== undefined ? item.boardId !== boardId : item.projectSlug !== board.slug)
-    ) {
+    const resolved = await resolveCanonicalFeedbackItemForBoard(ctx, board, args.feedbackItemId);
+    const item = resolved?.canonicalItem ?? null;
+    if (!item) {
       throw communityError("not_found", "Request not found.");
     }
     if (!isFeedbackItemPublished(board, item)) {
@@ -868,10 +922,11 @@ export const edit = mutation({
     if (!comment) {
       throw communityError("not_found", "Comment not found.");
     }
-    const [board, item] = await Promise.all([
+    const [board, resolvedItem] = await Promise.all([
       ctx.db.get(comment.boardId),
-      ctx.db.get(comment.feedbackItemId),
+      resolveCanonicalFeedbackItemById(ctx, comment.feedbackItemId),
     ]);
+    const item = resolvedItem?.canonicalItem ?? null;
     if (!board || !item || !isFeedbackItemPublished(board, item)) {
       if (board && canManageBoard(actor, convexId(board)) && item?.visibility !== "removed") {
         throw communityError("participation_disabled", "Discussions are closed on this request.");
@@ -887,6 +942,9 @@ export const edit = mutation({
     }
     if (getCommentVisibility(comment) !== "public") {
       throw communityError("not_found", "Comment not found.");
+    }
+    if (comment.mergedFromFeedbackItemId !== undefined) {
+      throw communityError("forbidden", "Merged duplicate records cannot be edited.");
     }
     if (comment.authorAuthUserId !== actor.authUserId) {
       throw communityError("forbidden", "You can only edit your own comments.");
@@ -956,10 +1014,11 @@ export const withdraw = mutation({
     if (!comment) {
       throw communityError("not_found", "Comment not found.");
     }
-    const [board, item] = await Promise.all([
+    const [board, resolvedItem] = await Promise.all([
       ctx.db.get(comment.boardId),
-      ctx.db.get(comment.feedbackItemId),
+      resolveCanonicalFeedbackItemById(ctx, comment.feedbackItemId),
     ]);
+    const item = resolvedItem?.canonicalItem ?? null;
     if (!board || !item || !isFeedbackItemPublished(board, item)) {
       if (board && canManageBoard(actor, convexId(board)) && item?.visibility !== "removed") {
         throw communityError("participation_disabled", "Discussions are closed on this request.");
@@ -976,6 +1035,9 @@ export const withdraw = mutation({
     if (getCommentVisibility(comment) !== "public") {
       throw communityError("not_found", "Comment not found.");
     }
+    if (comment.mergedFromFeedbackItemId !== undefined) {
+      throw communityError("forbidden", "Merged duplicate records cannot be withdrawn.");
+    }
     if (comment.authorAuthUserId !== actor.authUserId) {
       throw communityError("forbidden", "You can only withdraw your own comments.");
     }
@@ -989,23 +1051,29 @@ export const withdraw = mutation({
 
     // Retain a placeholder only when subsequent visible discussion exists after this comment.
     const selfId = convexId(comment);
+    const canonicalItemId = convexId(item);
+    const activeSourceIds = await getActiveMergeSourceIds(ctx, canonicalItemId);
+    const checkItemIds = [canonicalItemId, ...activeSourceIds];
     let hasLaterVisibleReply = false;
-    const laterStream = ctx.db
-      .query("feedbackComments")
-      .withIndex("by_item_and_created_at", (q) =>
-        q.eq("feedbackItemId", comment.feedbackItemId).gte("createdAt", comment.createdAt),
-      )
-      .order("asc");
-    for await (const candidate of laterStream) {
-      const candidateId = convexId(candidate);
-      if (candidateId === selfId) continue;
-      if (candidate.createdAt === comment.createdAt && candidateId <= selfId) continue;
-      if (
-        getCommentVisibility(candidate) === "public" &&
-        (!isCommentWithdrawn(candidate) || candidate.retainPlaceholder === true)
-      ) {
-        hasLaterVisibleReply = true;
-        break;
+    for (const checkItemId of checkItemIds) {
+      if (hasLaterVisibleReply) break;
+      const laterStream = ctx.db
+        .query("feedbackComments")
+        .withIndex("by_item_and_created_at", (q) =>
+          q.eq("feedbackItemId", checkItemId).gte("createdAt", comment.createdAt),
+        )
+        .order("asc");
+      for await (const candidate of laterStream) {
+        const candidateId = convexId(candidate);
+        if (candidateId === selfId) continue;
+        if (candidate.createdAt === comment.createdAt && candidateId <= selfId) continue;
+        if (
+          getCommentVisibility(candidate) === "public" &&
+          (!isCommentWithdrawn(candidate) || candidate.retainPlaceholder === true)
+        ) {
+          hasLaterVisibleReply = true;
+          break;
+        }
       }
     }
 
@@ -1020,10 +1088,14 @@ export const withdraw = mutation({
       updatedAt: now,
     });
 
-    await ctx.db.patch(convexId(item), {
-      commentCount: Math.max(0, item.commentCount - 1),
-      updatedAt: now,
-    });
+    const ownerItem =
+      comment.feedbackItemId === canonicalItemId ? item : await ctx.db.get(comment.feedbackItemId);
+    if (ownerItem) {
+      await ctx.db.patch(convexId(ownerItem), {
+        commentCount: Math.max(0, ownerItem.commentCount - 1),
+        updatedAt: now,
+      });
+    }
 
     return {
       id: selfId,

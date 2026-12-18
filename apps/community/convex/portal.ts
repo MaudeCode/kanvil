@@ -21,6 +21,13 @@ import {
   type ResolvedActor,
 } from "./authz";
 import {
+  getActiveMergeSourceIds,
+  hasActiveMergeForItem,
+  resolveCanonicalFeedbackItemById,
+  resolveCanonicalFeedbackItemBySlug,
+  resolveCanonicalFeedbackItemForBoard,
+} from "./canonical";
+import {
   deleteModerationRecordsForFeedbackItem,
   enforceContentBurstLimit,
   flagSuspectedSpamIfNeeded,
@@ -57,12 +64,14 @@ import {
   computeEffectiveVoteCounts,
   computeNetScoreForPolicy,
   getBoardVotingMode,
+  getCommentVisibility,
   getEffectiveVoteDirection,
   getFeedbackItemVisibility,
   getRawItemDownvotes,
   getRawItemUpvotes,
   isActorSuspendedOnBoard,
   isBoardPublished,
+  isCommentWithdrawn,
   isDiscussionLocked,
   isFeedbackItemPublished,
   matchesSearchTokens,
@@ -102,6 +111,11 @@ function toPublicFeedbackItem(
   board: VisibilityBoardLike,
   viewerVote: ViewerVote = null,
   attachments?: readonly PublicAttachment[],
+  meta?: {
+    readonly redirectedFromSlug?: string | undefined;
+    readonly mergeInProgress?: boolean | undefined;
+    readonly commentCountOverride?: number | undefined;
+  },
 ) {
   const counts = computeEffectiveVoteCounts(item, board);
   return {
@@ -124,11 +138,18 @@ function toPublicFeedbackItem(
     netScore: counts.netScore,
     trendingScore: counts.trendingScore,
     viewerVote,
-    commentCount: item.commentCount,
+    commentCount: meta?.commentCountOverride ?? item.commentCount,
     authorName: item.authorName,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt ?? item.createdAt,
     ...(item.releaseTag !== undefined ? { releaseTag: item.releaseTag } : {}),
+    ...(meta?.redirectedFromSlug !== undefined
+      ? { redirectedFromSlug: meta.redirectedFromSlug }
+      : {}),
+    ...(item.mergedSourceCount !== undefined && item.mergedSourceCount > 0
+      ? { mergedSourceCount: item.mergedSourceCount }
+      : {}),
+    ...(meta?.mergeInProgress ? { mergeInProgress: true } : {}),
     ...(attachments !== undefined ? { attachments: [...attachments] } : {}),
     comments: item.comments.map((comment) => ({ ...comment })),
   };
@@ -317,7 +338,10 @@ async function queryBoardItemsPage(
           .withIndex("by_project_and_created_at", (q) => q.eq("projectSlug", board.slug))
           .order("desc");
     const legacyStream = legacyBase.filter((q) => {
-      const conditions = [q.neq(q.field("visibility"), "removed")];
+      const conditions = [
+        q.neq(q.field("visibility"), "removed"),
+        q.eq(q.field("mergedIntoFeedbackItemId"), undefined),
+      ];
       if (isSearch || !isManager) {
         conditions.push(q.neq(q.field("published"), false));
         conditions.push(q.neq(q.field("visibility"), "hidden"));
@@ -470,7 +494,10 @@ async function queryBoardItemsPage(
     })();
 
     return base.filter((q) => {
-      const conditions = [q.neq(q.field("visibility"), "removed")];
+      const conditions = [
+        q.neq(q.field("visibility"), "removed"),
+        q.eq(q.field("mergedIntoFeedbackItemId"), undefined),
+      ];
       if (isSearch || !isManager) {
         conditions.push(q.neq(q.field("published"), false));
         conditions.push(q.neq(q.field("visibility"), "hidden"));
@@ -625,6 +652,7 @@ export const status = query({
               q.neq(q.field("published"), false),
               q.neq(q.field("visibility"), "hidden"),
               q.neq(q.field("visibility"), "removed"),
+              q.eq(q.field("mergedIntoFeedbackItemId"), undefined),
             ),
           )
           .take(perBoardCap),
@@ -823,6 +851,7 @@ export const suggestSimilar = query({
             q.neq(q.field("published"), false),
             q.neq(q.field("visibility"), "hidden"),
             q.neq(q.field("visibility"), "removed"),
+            q.eq(q.field("mergedIntoFeedbackItemId"), undefined),
           ),
         )
         .take(COMMUNITY_QUERY_LIMITS.maxSimilarScan),
@@ -869,20 +898,64 @@ export const getItem = query({
     if (!board || !canReadBoard(actor, board)) {
       return null;
     }
-    const item = await ctx.db
-      .query("feedbackItems")
-      .withIndex("by_project_and_slug", (q) =>
-        q.eq("projectSlug", board.slug).eq("slug", normalizedItemSlug),
-      )
-      .unique();
-    if (!item || !canReadFeedbackItem(actor, board, item)) {
+    const resolved = await resolveCanonicalFeedbackItemBySlug(ctx, board, normalizedItemSlug);
+    if (!resolved || !canReadFeedbackItem(actor, board, resolved.canonicalItem)) {
       return null;
     }
-    const [viewerVotes, attachments] = await Promise.all([
+    const item = resolved.canonicalItem;
+    const itemId = resolved.canonicalItemId;
+    const [viewerVotes, attachments, activeSourceIds] = await Promise.all([
       resolveViewerVotesForItems(ctx, actor, new Map([[board.slug, board]]), [item]),
-      loadAttachmentsForFeedbackItem(ctx, convexId(item)),
+      loadAttachmentsForFeedbackItem(ctx, itemId),
+      getActiveMergeSourceIds(ctx, itemId),
     ]);
-    return toPublicFeedbackItem(item, board, viewerVotes.get(convexId(item)) ?? null, attachments);
+
+    let viewerVote: ViewerVote = viewerVotes.get(itemId) ?? null;
+    let commentCountOverride: number | undefined;
+    if (activeSourceIds.length > 0) {
+      if (
+        viewerVote === null &&
+        actor.authenticated &&
+        !actor.suspended &&
+        getBoardVotingMode(board) !== "disabled" &&
+        !isActorSuspendedOnBoard(actor, convexId(board))
+      ) {
+        const itemKind = item.kind ?? "feature";
+        for (const sourceId of activeSourceIds) {
+          const srcVote = await ctx.db
+            .query("feedbackVotes")
+            .withIndex("by_item_and_user", (q) =>
+              q.eq("feedbackItemId", sourceId).eq("authUserId", actor.authUserId),
+            )
+            .unique();
+          const eff = getEffectiveVoteDirection(srcVote, board, itemKind);
+          if (eff !== null) {
+            viewerVote = eff;
+            break;
+          }
+        }
+      }
+
+      let pendingPublicComments = 0;
+      for (const sourceId of activeSourceIds) {
+        const remaining = await ctx.db
+          .query("feedbackComments")
+          .withIndex("by_item_and_created_at", (q) => q.eq("feedbackItemId", sourceId))
+          .collect();
+        for (const comment of remaining) {
+          if (getCommentVisibility(comment) === "public" && !isCommentWithdrawn(comment)) {
+            pendingPublicComments += 1;
+          }
+        }
+      }
+      commentCountOverride = item.commentCount + pendingPublicComments;
+    }
+
+    return toPublicFeedbackItem(item, board, viewerVote, attachments, {
+      ...(resolved.redirected ? { redirectedFromSlug: resolved.requestedItem.slug } : {}),
+      ...(activeSourceIds.length > 0 ? { mergeInProgress: true } : {}),
+      ...(commentCountOverride !== undefined ? { commentCountOverride } : {}),
+    });
   },
 });
 
@@ -953,7 +1026,11 @@ export const submitFeedback = mutation({
             { field: "requestId" },
           );
         }
-        const existingItem = await ctx.db.get(existingReceipt.feedbackItemId);
+        const resolvedExisting = await resolveCanonicalFeedbackItemById(
+          ctx,
+          existingReceipt.feedbackItemId,
+        );
+        const existingItem = resolvedExisting?.canonicalItem ?? null;
         if (!existingItem) {
           throw communityError(
             "conflict",
@@ -1170,8 +1247,26 @@ export const deleteFeedbackItem = mutation({
       throw communityError("not_found", "Feedback item not found.");
     }
 
-    const wasPublished = getFeedbackItemVisibility(item) === "public";
     const itemId = convexId(item);
+    if (await hasActiveMergeForItem(ctx, itemId)) {
+      throw communityError(
+        "merge_in_progress",
+        "Wait for the active duplicate merge to finish before deleting this request.",
+      );
+    }
+    const mergedChildren = await ctx.db
+      .query("feedbackItems")
+      .withIndex("by_merged_into", (q) => q.eq("mergedIntoFeedbackItemId", itemId))
+      .collect();
+    for (const child of mergedChildren) {
+      await ctx.db.patch(convexId(child), {
+        mergedIntoFeedbackItemId: undefined,
+        visibility: "removed",
+        published: false,
+        updatedAt: now,
+      });
+    }
+    const wasPublished = isFeedbackItemPublished(board, item);
     const itemComments = await ctx.db
       .query("feedbackComments")
       .withIndex("by_item_and_created_at", (q) => q.eq("feedbackItemId", itemId))
@@ -1226,6 +1321,7 @@ export const deleteFeedbackItem = mutation({
               q.neq(q.field("published"), false),
               q.neq(q.field("visibility"), "hidden"),
               q.neq(q.field("visibility"), "removed"),
+              q.eq(q.field("mergedIntoFeedbackItemId"), undefined),
             ),
           )
           .take(COMMUNITY_INPUT_LIMITS.maxFeedbackItemsPerBoard);
@@ -1281,19 +1377,12 @@ export const setVote = mutation({
     const boardId = convexId(board);
     const votingMode = getBoardVotingMode(board);
 
-    const normalizedItemId = ctx.db.normalizeId("feedbackItems", args.itemId);
-    if (!normalizedItemId) {
-      throw communityError("not_found", "Feedback item not found.");
-    }
-    const item = await ctx.db.get(normalizedItemId);
-    if (
-      !item ||
-      (item.boardId !== undefined && item.boardId !== boardId) ||
-      item.projectSlug !== board.slug ||
-      !isFeedbackItemPublished(board, item)
-    ) {
+    const resolved = await resolveCanonicalFeedbackItemForBoard(ctx, board, args.itemId);
+    if (!resolved || !isFeedbackItemPublished(board, resolved.canonicalItem)) {
       throw communityError("not_found", "Feedback item not found on this board.");
     }
+    const item = resolved.canonicalItem;
+    const normalizedItemId = resolved.canonicalItemId;
 
     const itemKind: FeedbackKind = item.kind ?? "feature";
     if (args.direction === "down") {
@@ -1309,15 +1398,48 @@ export const setVote = mutation({
       }
     }
 
-    const existingVote = await ctx.db
-      .query("feedbackVotes")
-      .withIndex("by_item_and_user", (q) =>
-        q.eq("feedbackItemId", normalizedItemId).eq("authUserId", actor.authUserId),
-      )
-      .unique();
+    const [existingVote, activeSourceIds] = await Promise.all([
+      ctx.db
+        .query("feedbackVotes")
+        .withIndex("by_item_and_user", (q) =>
+          q.eq("feedbackItemId", normalizedItemId).eq("authUserId", actor.authUserId),
+        )
+        .unique(),
+      getActiveMergeSourceIds(ctx, normalizedItemId),
+    ]);
     const previousDirection = getEffectiveVoteDirection(existingVote, board, itemKind);
 
-    if (previousDirection === args.direction) {
+    // During a multi-batch merge, a voter whose vote is still on an active source item may
+    // switch or remove their vote before the vote batch reaches them. Consume the source vote
+    // atomically so concurrent unvotes/switches never disappear or double count.
+    let pendingSourceVote: {
+      readonly sourceItem: Doc<"feedbackItems">;
+      readonly vote: Doc<"feedbackVotes">;
+      readonly direction: ViewerVote;
+    } | null = null;
+    if (previousDirection === null && activeSourceIds.length > 0) {
+      for (const sourceId of activeSourceIds) {
+        const candidate = await ctx.db
+          .query("feedbackVotes")
+          .withIndex("by_item_and_user", (q) =>
+            q.eq("feedbackItemId", sourceId).eq("authUserId", actor.authUserId),
+          )
+          .unique();
+        if (candidate) {
+          const sourceDoc = await ctx.db.get(sourceId);
+          if (sourceDoc) {
+            pendingSourceVote = {
+              sourceItem: sourceDoc,
+              vote: candidate,
+              direction: getEffectiveVoteDirection(candidate, board, itemKind),
+            };
+          }
+          break;
+        }
+      }
+    }
+
+    if (previousDirection === args.direction && pendingSourceVote === null) {
       const counts = computeEffectiveVoteCounts(item, board);
       return {
         boardId,
@@ -1334,6 +1456,51 @@ export const setVote = mutation({
 
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
     await ensureParticipantRecord(ctx, actor, now);
+
+    if (pendingSourceVote) {
+      if (pendingSourceVote.vote.trendingExpiryJobId) {
+        try {
+          await ctx.scheduler.cancel(pendingSourceVote.vote.trendingExpiryJobId);
+        } catch {
+          // Ignore already completed or canceled jobs.
+        }
+      }
+      await ctx.db.delete(convexId(pendingSourceVote.vote));
+      if (pendingSourceVote.direction !== null) {
+        const srcUp = Math.max(
+          0,
+          getRawItemUpvotes(pendingSourceVote.sourceItem) -
+            (pendingSourceVote.direction === "up" ? 1 : 0),
+        );
+        const srcDown = Math.max(
+          0,
+          getRawItemDownvotes(pendingSourceVote.sourceItem) -
+            (pendingSourceVote.direction === "down" ? 1 : 0),
+        );
+        const wasSrcTrending = pendingSourceVote.vote.trendingExpiresAt !== undefined;
+        const srcTUp = Math.max(
+          0,
+          (pendingSourceVote.sourceItem.trendingUpvotes ?? 0) -
+            (wasSrcTrending && pendingSourceVote.direction === "up" ? 1 : 0),
+        );
+        const srcTDown = Math.max(
+          0,
+          (pendingSourceVote.sourceItem.trendingDownvotes ?? 0) -
+            (wasSrcTrending && pendingSourceVote.direction === "down" ? 1 : 0),
+        );
+        const srcNet = computeNetScoreForPolicy(srcUp, srcDown, votingMode, itemKind);
+        const srcTNet = computeNetScoreForPolicy(srcTUp, srcTDown, votingMode, itemKind);
+        await ctx.db.patch(convexId(pendingSourceVote.sourceItem), {
+          votes: srcNet,
+          upvotes: srcUp,
+          downvotes: srcDown,
+          netScore: srcNet,
+          trendingUpvotes: srcTUp,
+          trendingDownvotes: srcTDown,
+          trendingScore: srcTNet,
+        });
+      }
+    }
 
     let upvotes = getRawItemUpvotes(item);
     let downvotes = votingMode === "up_down" && itemKind !== "bug" ? getRawItemDownvotes(item) : 0;

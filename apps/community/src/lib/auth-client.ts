@@ -85,7 +85,7 @@ export function extractCommunityError(error: unknown): ExtractedCommunityError {
   return { code: "" };
 }
 
-export type CommunityErrorContext = "default" | "comment" | "moderation";
+export type CommunityErrorContext = "default" | "comment" | "moderation" | "merge";
 
 export function mapCommunityAuthError(
   codeOrMessage: string | null | undefined,
@@ -212,12 +212,36 @@ export function mapCommunityAuthError(
     return t("community.manage.error.conflict");
   }
   if (normalized === "version_conflict") {
+    if (context === "merge") {
+      return t("community.merge.error.versionConflict");
+    }
     if (context === "moderation") {
       return t("community.moderation.error.versionConflict");
     }
     return context === "comment"
       ? t("community.discussion.error.versionConflict")
       : t("community.manage.error.versionConflict");
+  }
+  if (normalized === "merge_self") {
+    return t("community.merge.error.self");
+  }
+  if (normalized === "merge_cross_board") {
+    return t("community.merge.error.crossBoard");
+  }
+  if (normalized === "merge_cycle") {
+    return t("community.merge.error.cycle");
+  }
+  if (normalized === "merge_hidden") {
+    return t("community.merge.error.hidden");
+  }
+  if (normalized === "merge_incompatible") {
+    return t("community.merge.error.incompatible");
+  }
+  if (normalized === "merge_already_merged") {
+    return t("community.merge.error.alreadyMerged");
+  }
+  if (normalized === "merge_in_progress") {
+    return t("community.merge.error.inProgress");
   }
   if (normalized === "discussion_locked") {
     return t("community.moderation.error.discussionLocked");

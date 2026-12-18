@@ -81,6 +81,8 @@ function labelAuditAction(action: string): string {
       return t("community.manage.auditAction.boardUpdatePolicy");
     case "feedback.delete":
       return t("community.manage.auditAction.feedbackDelete");
+    case "feedback.merge":
+      return t("community.manage.auditAction.feedbackMerge");
     case "moderation.report_dismiss":
       return t("community.manage.auditAction.moderationReportDismiss");
     case "moderation.content_hide":
@@ -137,6 +139,8 @@ function formatAuditSummary(entry: {
       return t("community.manage.auditSummary.boardUpdatePolicy", { board });
     case "feedback.delete":
       return t("community.manage.auditSummary.feedbackDelete", { board });
+    case "feedback.merge":
+      return t("community.manage.auditSummary.feedbackMerge", { board });
     case "moderation.report_dismiss":
       return t("community.manage.auditSummary.moderationReportDismiss", { board });
     case "moderation.content_hide":
