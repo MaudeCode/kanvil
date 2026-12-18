@@ -825,11 +825,13 @@ describe("Community duplicate consolidation and canonical resolution", () => {
       category: "Sync",
     });
 
-    // Add 4 comments on source (one will be moderated mid-merge).
+    // Add 4 comments on source (c1 carries a requestId to prove idempotent retry across mid-merge and post-merge;
+    // c3 will be moderated mid-merge).
     const c1 = await u2.asUser.mutation(api.comments.create, {
       boardId,
       feedbackItemId: source.id,
       body: "First source comment",
+      requestId: "cmt-source-retry-001",
     });
     const c2 = await u3.asUser.mutation(api.comments.create, {
       boardId,
@@ -847,7 +849,12 @@ describe("Community duplicate consolidation and canonical resolution", () => {
       body: "Fourth source comment",
     });
 
-    // Votes on source: u2 (up, auto), u3 (up), u4 (up).
+    // Votes on source: u1 (overlapping up alongside auto up on dest!), u2 (up, auto), u3 (up), u4 (up).
+    await u1.asUser.mutation(api.portal.setVote, {
+      boardId,
+      itemId: source.id,
+      direction: "up",
+    });
     await u3.asUser.mutation(api.portal.setVote, {
       boardId,
       itemId: source.id,
@@ -901,7 +908,16 @@ describe("Community duplicate consolidation and canonical resolution", () => {
     );
 
     // Concurrent changes DURING the move:
-    // 1. Concurrent reply posted via OLD source ID -> lands on canonical dest; fanout waits until follower union completes!
+    // 1. Retrying c1 with its original requestId before receipt migration must deduplicate, not create a duplicate.
+    const midRetryC1 = await u2.asUser.mutation(api.comments.create, {
+      boardId,
+      feedbackItemId: source.id,
+      body: "First source comment",
+      requestId: "cmt-source-retry-001",
+    });
+    expect(midRetryC1.id).toBe(c1.id);
+
+    // 2. Concurrent reply posted via OLD source ID -> lands on canonical dest; fanout waits until follower union completes!
     const concurrentReply = await u1.asUser.mutation(api.comments.create, {
       boardId,
       feedbackItemId: source.id,
@@ -909,7 +925,14 @@ describe("Community duplicate consolidation and canonical resolution", () => {
     });
     expect(concurrentReply.feedbackItemId).toBe(dest.id);
 
-    // 2. Concurrent unvote by u3 (whose vote is still on source!) -> must NOT be resurrected by votes batch!
+    // 3. Concurrent unvote by overlapping voter u1 (valid votes on BOTH dest and source!) -> must NOT resurrect source vote!
+    await u1.asUser.mutation(api.portal.setVote, {
+      boardId,
+      itemId: dest.id,
+      direction: null,
+    });
+
+    // 4. Concurrent unvote by u3 (whose vote is still on source!) -> must NOT be resurrected by votes batch!
     await u3.asUser.mutation(api.portal.setVote, {
       boardId,
       itemId: source.id,
@@ -972,16 +995,36 @@ describe("Community duplicate consolidation and canonical resolution", () => {
     expect(finalOp?.batchesProcessed).toBeGreaterThan(2);
 
     // Verify final exact counts on canonical destination:
-    // Votes: u1 (up on dest), u2 (up migrated from source), u3 (unvoted -> none), u4 (switched to down) => 2 up, 1 down, net 1.
-    const finalDest = await t.query(api.portal.getItem, {
+    // Votes: u1 (overlapping voter who unvoted -> none), u2 (up migrated from source), u3 (unvoted -> none), u4 (switched to down) => 1 up, 1 down, net 0.
+    const finalDest = await u1.asUser.query(api.portal.getItem, {
       boardSlug: board.slug,
       itemSlug: dest.slug,
     });
-    expect(finalDest?.upvotes).toBe(2);
+    expect(finalDest?.viewerVote).toBeNull();
+    expect(finalDest?.upvotes).toBe(1);
     expect(finalDest?.downvotes).toBe(1);
-    expect(finalDest?.netScore).toBe(1);
+    expect(finalDest?.netScore).toBe(0);
     // Comments: preserved source post (1) + c1 + c2 + c4 (c3 hidden!) + concurrentReply = 5 public comments.
     expect(finalDest?.commentCount).toBe(5);
+
+    // Post-merge retry of c1 with original requestId succeeds cleanly after receipt migration,
+    // while reusing that requestId with a different body rejects with conflict.
+    const postRetryC1 = await u2.asUser.mutation(api.comments.create, {
+      boardId,
+      feedbackItemId: source.id,
+      body: "First source comment",
+      requestId: "cmt-source-retry-001",
+    });
+    expect(postRetryC1.id).toBe(c1.id);
+    const conflictRetryC1 = await captureCommunityError(() =>
+      u2.asUser.mutation(api.comments.create, {
+        boardId,
+        feedbackItemId: source.id,
+        body: "Modified payload on reused requestId",
+        requestId: "cmt-source-retry-001",
+      }),
+    );
+    expect(conflictRetryC1.code).toBe("conflict");
 
     const finalGuestComments = await t.query(api.comments.list, {
       boardSlug: board.slug,

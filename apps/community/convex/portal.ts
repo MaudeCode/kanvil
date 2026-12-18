@@ -1409,15 +1409,16 @@ export const setVote = mutation({
     ]);
     const previousDirection = getEffectiveVoteDirection(existingVote, board, itemKind);
 
-    // During a multi-batch merge, a voter whose vote is still on an active source item may
-    // switch or remove their vote before the vote batch reaches them. Consume the source vote
-    // atomically so concurrent unvotes/switches never disappear or double count.
-    let pendingSourceVote: {
+    // During a multi-batch merge, a voter whose vote is still on an active source item (including
+    // an overlapping vote alongside an existing destination vote) may switch or remove their vote
+    // before the vote batch reaches them. Consume all pending source votes atomically so concurrent
+    // unvotes/switches never disappear, resurrect, or double count.
+    const pendingSourceVotes: Array<{
       readonly sourceItem: Doc<"feedbackItems">;
       readonly vote: Doc<"feedbackVotes">;
       readonly direction: ViewerVote;
-    } | null = null;
-    if (previousDirection === null && activeSourceIds.length > 0) {
+    }> = [];
+    if (activeSourceIds.length > 0) {
       for (const sourceId of activeSourceIds) {
         const candidate = await ctx.db
           .query("feedbackVotes")
@@ -1428,18 +1429,20 @@ export const setVote = mutation({
         if (candidate) {
           const sourceDoc = await ctx.db.get(sourceId);
           if (sourceDoc) {
-            pendingSourceVote = {
+            pendingSourceVotes.push({
               sourceItem: sourceDoc,
               vote: candidate,
               direction: getEffectiveVoteDirection(candidate, board, itemKind),
-            };
+            });
           }
-          break;
         }
       }
     }
 
-    if (previousDirection === args.direction && pendingSourceVote === null) {
+    if (
+      previousDirection === args.direction &&
+      (previousDirection !== null || pendingSourceVotes.length === 0)
+    ) {
       const counts = computeEffectiveVoteCounts(item, board);
       return {
         boardId,
@@ -1457,7 +1460,7 @@ export const setVote = mutation({
     await enforceWriteRateLimit(ctx, { actor, board, nowMs: now });
     await ensureParticipantRecord(ctx, actor, now);
 
-    if (pendingSourceVote) {
+    for (const pendingSourceVote of pendingSourceVotes) {
       if (pendingSourceVote.vote.trendingExpiryJobId) {
         try {
           await ctx.scheduler.cancel(pendingSourceVote.vote.trendingExpiryJobId);

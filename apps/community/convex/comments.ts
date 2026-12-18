@@ -725,10 +725,10 @@ export const create = mutation({
     const boardId = convexId(board);
 
     const resolved = await resolveCanonicalFeedbackItemForBoard(ctx, board, args.feedbackItemId);
-    const item = resolved?.canonicalItem ?? null;
-    if (!item) {
+    if (!resolved) {
       throw communityError("not_found", "Request not found.");
     }
+    const item = resolved.canonicalItem;
     if (!isFeedbackItemPublished(board, item)) {
       if (canManageBoard(actor, boardId) && item.visibility !== "removed") {
         throw communityError("participation_disabled", "Discussions are closed on this request.");
@@ -754,7 +754,6 @@ export const create = mutation({
         ? await sha256Hex(
             JSON.stringify({
               boardId,
-              feedbackItemId: convexId(item),
               body,
               attachments: attachmentBindings,
             }),
@@ -762,24 +761,60 @@ export const create = mutation({
         : undefined;
 
     if (requestId !== undefined && requestHash !== undefined) {
-      const existingReceipt = await ctx.db
-        .query("commentReceipts")
-        .withIndex("by_scope_and_request_id", (q) =>
-          q
-            .eq("feedbackItemId", convexId(item))
-            .eq("authorAuthUserId", actor.authUserId)
-            .eq("requestId", requestId),
-        )
-        .unique();
+      const activeSourceIds = await getActiveMergeSourceIds(ctx, convexId(item));
+      const receiptScopeIds = [
+        ...new Set([convexId(item), ...resolved.chainIds, ...activeSourceIds]),
+      ];
+      let existingReceipt: Doc<"commentReceipts"> | null = null;
+      for (const scopeItemId of receiptScopeIds) {
+        const candidate = await ctx.db
+          .query("commentReceipts")
+          .withIndex("by_scope_and_request_id", (q) =>
+            q
+              .eq("feedbackItemId", scopeItemId)
+              .eq("authorAuthUserId", actor.authUserId)
+              .eq("requestId", requestId),
+          )
+          .unique();
+        if (candidate) {
+          existingReceipt = candidate;
+          break;
+        }
+      }
       if (existingReceipt) {
-        if (existingReceipt.requestHash !== requestHash) {
+        const existingComment = await ctx.db.get(existingReceipt.commentId);
+        let hashMatches = existingReceipt.requestHash === requestHash;
+        if (!hashMatches) {
+          // Support legacy receipts created with an item-scoped hash before merge consolidation.
+          const legacyScopeIds = new Set<string>([
+            existingReceipt.feedbackItemId,
+            ...receiptScopeIds,
+          ]);
+          if (existingComment?.originFeedbackItemId) {
+            legacyScopeIds.add(existingComment.originFeedbackItemId);
+          }
+          for (const legacyItemId of legacyScopeIds) {
+            const legacyHash = await sha256Hex(
+              JSON.stringify({
+                boardId,
+                feedbackItemId: legacyItemId,
+                body,
+                attachments: attachmentBindings,
+              }),
+            );
+            if (existingReceipt.requestHash === legacyHash) {
+              hashMatches = true;
+              break;
+            }
+          }
+        }
+        if (!hashMatches) {
           throw communityError(
             "conflict",
             "This request ID was already used for a different comment.",
             { field: "requestId" },
           );
         }
-        const existingComment = await ctx.db.get(existingReceipt.commentId);
         if (!existingComment || !canReadComment(actor, board, item, existingComment)) {
           throw communityError(
             "conflict",
