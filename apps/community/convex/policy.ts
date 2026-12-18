@@ -37,7 +37,14 @@ export type CommunityErrorCode =
   | "unsubscribe_token_invalid"
   | "unsubscribe_token_expired"
   | "delivery_not_retryable"
-  | "subscription_limit_reached";
+  | "subscription_limit_reached"
+  | "merge_self"
+  | "merge_cross_board"
+  | "merge_cycle"
+  | "merge_hidden"
+  | "merge_incompatible"
+  | "merge_already_merged"
+  | "merge_in_progress";
 
 export type CommunityRateLimitScope = "account" | "board";
 
@@ -214,6 +221,17 @@ export const COMMUNITY_NOTIFICATION_LIMITS = {
   unsubscribeRateLimitWindowMs: 10 * 60 * 1000,
 } as const;
 
+export const COMMUNITY_MERGE_LIMITS = {
+  defaultBatchSize: 25,
+  minBatchSize: 1,
+  maxBatchSize: 50,
+  maxPreviewScan: 1000,
+  defaultCandidatesLimit: 10,
+  maxCandidatesLimit: 20,
+  maxCanonicalHops: 16,
+  cronSweepIntervalMinutes: 5,
+} as const;
+
 export const RESERVED_BOARD_SLUGS: ReadonlySet<string> = new Set([
   "admin",
   "api",
@@ -241,6 +259,7 @@ export const communityAuditActions = [
   "board.create",
   "board.update_policy",
   "feedback.delete",
+  "feedback.merge",
   "moderation.report_dismiss",
   "moderation.content_hide",
   "moderation.content_restore",
@@ -266,6 +285,7 @@ export const communityAuditActionValidator = v.union(
   v.literal("board.create"),
   v.literal("board.update_policy"),
   v.literal("feedback.delete"),
+  v.literal("feedback.merge"),
   v.literal("moderation.report_dismiss"),
   v.literal("moderation.content_hide"),
   v.literal("moderation.content_restore"),
@@ -429,6 +449,7 @@ export interface VisibilityItemLike {
   readonly published?: boolean | undefined;
   readonly visibility?: FeedbackVisibility | undefined;
   readonly discussionLocked?: boolean | undefined;
+  readonly mergedIntoFeedbackItemId?: string | undefined;
 }
 
 export interface VisibilityCommentLike {
@@ -466,6 +487,17 @@ export function isBoardDiscoverable(board: VisibilityBoardLike): boolean {
   return isBoardPublished(board);
 }
 
+export function isFeedbackItemMerged(item: VisibilityItemLike): boolean {
+  return item.mergedIntoFeedbackItemId !== undefined;
+}
+
+export function areFeedbackKindsMergeCompatible(
+  sourceKind: FeedbackKind,
+  destinationKind: FeedbackKind,
+): boolean {
+  return (sourceKind === "bug") === (destinationKind === "bug");
+}
+
 export function getFeedbackItemVisibility(item: VisibilityItemLike): FeedbackVisibility {
   if (item.visibility === "removed") return "removed";
   if (item.published === false || item.visibility === "hidden") return "hidden";
@@ -476,7 +508,11 @@ export function isFeedbackItemPublished(
   board: VisibilityBoardLike,
   item: VisibilityItemLike,
 ): boolean {
-  return isBoardPublished(board) && getFeedbackItemVisibility(item) === "public";
+  return (
+    isBoardPublished(board) &&
+    getFeedbackItemVisibility(item) === "public" &&
+    !isFeedbackItemMerged(item)
+  );
 }
 
 export function canAdministerInstallation(actor: PolicyActorLike): boolean {

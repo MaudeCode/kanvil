@@ -14,6 +14,7 @@ import {
   type AuthenticatedActor,
   type CommunityDbCtx,
 } from "./authz";
+import { resolveCanonicalFeedbackItemById } from "./canonical";
 import {
   attachmentContentTypeValidator,
   attachmentParentKindValidator,
@@ -1100,7 +1101,8 @@ export const reclaimExpiredAndOrphaned = internalMutation({
       .take(batchSize);
     for (const attachment of recentAttachments) {
       if (attachment.deletedAt !== undefined) continue;
-      const item = await ctx.db.get(attachment.feedbackItemId);
+      const resolvedItem = await resolveCanonicalFeedbackItemById(ctx, attachment.feedbackItemId);
+      const item = resolvedItem?.canonicalItem ?? null;
       let orphaned = !item || item.visibility === "removed";
       if (!orphaned && attachment.parentKind === "comment") {
         const comment = attachment.commentId ? await ctx.db.get(attachment.commentId) : null;
@@ -1173,14 +1175,15 @@ export const resolveAttachmentDelivery = internalQuery({
     const attachment = await ctx.db.get(attachmentId);
     if (!attachment || attachment.deletedAt !== undefined) return null;
 
-    const [actor, board, item, comment] = await Promise.all([
+    const [actor, board, resolvedItem, comment] = await Promise.all([
       resolveActorByAuthUserId(ctx, args.viewerAuthUserId),
       ctx.db.get(attachment.boardId),
-      ctx.db.get(attachment.feedbackItemId),
+      resolveCanonicalFeedbackItemById(ctx, attachment.feedbackItemId),
       attachment.parentKind === "comment" && attachment.commentId
         ? ctx.db.get(attachment.commentId)
         : Promise.resolve(undefined),
     ]);
+    const item = resolvedItem?.canonicalItem ?? null;
     if (!board || !item) return null;
     if (
       !isAttachmentParentReadable(

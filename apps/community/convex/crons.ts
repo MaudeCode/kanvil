@@ -1,6 +1,10 @@
 import { cronJobs } from "convex/server";
 import { internal } from "./_generated/api";
-import { COMMUNITY_ATTACHMENT_LIMITS, COMMUNITY_NOTIFICATION_LIMITS } from "./policy";
+import {
+  COMMUNITY_ATTACHMENT_LIMITS,
+  COMMUNITY_MERGE_LIMITS,
+  COMMUNITY_NOTIFICATION_LIMITS,
+} from "./policy";
 
 const crons = cronJobs();
 
@@ -22,6 +26,13 @@ crons.interval(
   "sweep pending notification fanout, retries, and expired unsubscribe tokens",
   { minutes: COMMUNITY_NOTIFICATION_LIMITS.cronSweepIntervalMinutes },
   internal.notifications.sweepNotificationPipeline,
+  {},
+);
+
+crons.interval(
+  "resume any interrupted duplicate consolidation operations",
+  { minutes: COMMUNITY_MERGE_LIMITS.cronSweepIntervalMinutes },
+  internal.merges.sweepPendingMergeOperations,
   {},
 );
 

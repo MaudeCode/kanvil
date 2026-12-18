@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  GitMerge,
   Inbox,
   Link2,
   Lock,
@@ -320,6 +321,9 @@ function CommentRow({
                 <span>{t("community.discussion.edited")}</span>
               </>
             )}
+            {comment.mergedFromTitle && (
+              <Badge variant="secondary">{t("community.merge.mergedBadge")}</Badge>
+            )}
             {comment.visibility === "hidden" && (
               <Badge variant="destructive">{t("community.moderation.hiddenBadge")}</Badge>
             )}
@@ -430,6 +434,14 @@ function CommentRow({
           </form>
         ) : (
           <>
+            {comment.mergedFromTitle && (
+              <p
+                dir="auto"
+                className="mt-2 mb-0 pl-0 text-xs font-medium text-muted-foreground sm:pl-6"
+              >
+                {t("community.merge.mergedFromTitle", { title: comment.mergedFromTitle })}
+              </p>
+            )}
             <PublicMarkdown className="mt-2.5 pl-0 text-[14px] leading-relaxed text-foreground/90 sm:pl-6">
               {comment.body ?? ""}
             </PublicMarkdown>
@@ -470,6 +482,9 @@ export function FeedbackDetailPage({
   onToggleFollow,
   onReportContent,
   onModerateContent,
+  onRequestMerge,
+  redirectedFromSlug,
+  onDismissRedirectNotice,
 }: {
   board: PortalBoard;
   item: FeedbackItem | null;
@@ -512,6 +527,9 @@ export function FeedbackDetailPage({
         reason: string;
       }) => Promise<unknown>)
     | undefined;
+  onRequestMerge?: (() => void) | undefined;
+  redirectedFromSlug?: string | null | undefined;
+  onDismissRedirectNotice?: (() => void) | undefined;
 }) {
   const feedbackUrl = boardPath(board.slug);
   const [replyDraft, setReplyDraft] = useState("");
@@ -756,6 +774,26 @@ export function FeedbackDetailPage({
         </a>
       </nav>
 
+      {redirectedFromSlug && (
+        <div className="mb-6 animate-in fade-in-0">
+          <Alert>
+            <GitMerge className="size-4" aria-hidden="true" />
+            <AlertDescription>{t("community.merge.redirectedNotice")}</AlertDescription>
+            {onDismissRedirectNotice && (
+              <AlertAction className="top-1/2 -translate-y-1/2">
+                <IconButton
+                  size="icon-xs"
+                  label={t("shell.primitive.close")}
+                  onClick={onDismissRedirectNotice}
+                >
+                  <X />
+                </IconButton>
+              </AlertAction>
+            )}
+          </Alert>
+        </div>
+      )}
+
       {voteError && (
         <div className="mb-6 animate-in fade-in-0">
           <Alert variant="destructive">
@@ -835,6 +873,15 @@ export function FeedbackDetailPage({
                     )}
                     {canModerate && resolvedBoardId && onModerateContent && (
                       <>
+                        {!isItemHidden && onRequestMerge && (
+                          <IconButton
+                            size="icon-xs"
+                            label={t("community.merge.action")}
+                            onClick={onRequestMerge}
+                          >
+                            <GitMerge />
+                          </IconButton>
+                        )}
                         <IconButton
                           size="icon-xs"
                           label={
@@ -874,6 +921,20 @@ export function FeedbackDetailPage({
                 <time dateTime={new Date(item.createdAt).toISOString()}>
                   {formatRelativeTime(item.createdAt)}
                 </time>
+                {item.mergedSourceCount !== undefined && item.mergedSourceCount > 0 && (
+                  <Badge variant="secondary" className="gap-1 tabular-nums">
+                    <GitMerge className="size-3" aria-hidden="true" />
+                    <span>
+                      {t("community.merge.mergedCountBadge", { count: item.mergedSourceCount })}
+                    </span>
+                  </Badge>
+                )}
+                {item.mergeInProgress && (
+                  <Badge variant="outline" className="gap-1">
+                    <Spinner className="size-3" />
+                    <span>{t("community.merge.inProgress")}</span>
+                  </Badge>
+                )}
                 {isItemHidden && (
                   <Badge variant="destructive">{t("community.moderation.hiddenBadge")}</Badge>
                 )}

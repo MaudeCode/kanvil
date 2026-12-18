@@ -287,6 +287,9 @@ export const feedbackItemValidator = v.object({
   createdAt: v.number(),
   updatedAt: v.number(),
   releaseTag: v.optional(v.string()),
+  redirectedFromSlug: v.optional(v.string()),
+  mergedSourceCount: v.optional(v.number()),
+  mergeInProgress: v.optional(v.boolean()),
   attachments: v.optional(v.array(publicAttachmentValidator)),
   comments: v.array(feedbackCommentValidator),
 });
@@ -316,6 +319,9 @@ export interface FeedbackItem {
   createdAt: number;
   updatedAt: number;
   releaseTag?: string;
+  redirectedFromSlug?: string;
+  mergedSourceCount?: number;
+  mergeInProgress?: boolean;
   attachments?: PublicAttachment[];
   comments: readonly FeedbackComment[];
 }

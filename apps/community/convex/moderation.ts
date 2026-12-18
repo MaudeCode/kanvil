@@ -18,6 +18,10 @@ import {
   type AuthenticatedActor,
 } from "./authz";
 import {
+  resolveCanonicalFeedbackItemById,
+  resolveCanonicalFeedbackItemForBoard,
+} from "./canonical";
+import {
   feedbackVisibilityValidator,
   moderationDispositionValidator,
   moderationOutcomeValidator,
@@ -46,6 +50,7 @@ import {
   isCommentPublished,
   isCommentWithdrawn,
   isDiscussionLocked,
+  isFeedbackItemMerged,
   isFeedbackItemPublished,
   mergeDescendingByCreatedAt,
   normalizeSpamFingerprint,
@@ -667,6 +672,12 @@ async function applyContentModeration(
   }
 
   if (action === "lock_discussion" || action === "unlock_discussion") {
+    if (isFeedbackItemMerged(item)) {
+      throw communityError(
+        "version_conflict",
+        "This request was merged into another request. Reload the canonical request to moderate it.",
+      );
+    }
     if (getFeedbackItemVisibility(item) === "removed") {
       throw communityError("conflict", "Removed requests cannot be moderated.");
     }
@@ -723,7 +734,19 @@ async function applyContentModeration(
       throw communityError("not_found", "Comment not found.");
     }
     const comment = await ctx.db.get(commentId);
-    if (!comment || comment.feedbackItemId !== feedbackItemId || comment.boardId !== boardId) {
+    if (!comment || comment.boardId !== boardId) {
+      throw communityError("not_found", "Comment not found on this board.");
+    }
+    const [resolvedCommentParent, resolvedTargetItem] = await Promise.all([
+      resolveCanonicalFeedbackItemById(ctx, comment.feedbackItemId),
+      resolveCanonicalFeedbackItemById(ctx, feedbackItemId),
+    ]);
+    const canonicalParent = resolvedCommentParent?.canonicalItem ?? null;
+    if (
+      !canonicalParent ||
+      !resolvedTargetItem ||
+      resolvedCommentParent!.canonicalItemId !== resolvedTargetItem.canonicalItemId
+    ) {
       throw communityError("not_found", "Comment not found on this board.");
     }
     const prevVisibility = getCommentVisibility(comment);
@@ -746,20 +769,23 @@ async function applyContentModeration(
       updatedAt: nowMs,
     });
 
-    if (prevVisibility === "public" && nextVisibility === "hidden") {
-      await ctx.db.patch(feedbackItemId, {
-        commentCount: Math.max(0, item.commentCount - 1),
-        updatedAt: nowMs,
-      });
-    } else if (prevVisibility === "hidden" && nextVisibility === "public") {
-      await ctx.db.patch(feedbackItemId, {
-        commentCount: item.commentCount + 1,
-        updatedAt: nowMs,
-      });
+    const countOwner = await ctx.db.get(comment.feedbackItemId);
+    if (countOwner) {
+      if (prevVisibility === "public" && nextVisibility === "hidden") {
+        await ctx.db.patch(convexId(countOwner), {
+          commentCount: Math.max(0, countOwner.commentCount - 1),
+          updatedAt: nowMs,
+        });
+      } else if (prevVisibility === "hidden" && nextVisibility === "public") {
+        await ctx.db.patch(convexId(countOwner), {
+          commentCount: countOwner.commentCount + 1,
+          updatedAt: nowMs,
+        });
+      }
     }
 
-    // Restoration NEVER overrides a hidden parent item or an archived/unpublished board.
-    const effectivePublic = isCommentPublished(board, item, {
+    // Restoration NEVER overrides a hidden canonical parent item or an archived/unpublished board.
+    const effectivePublic = isCommentPublished(board, canonicalParent, {
       visibility: nextVisibility,
       withdrawnAt: comment.withdrawnAt,
       retainPlaceholder: comment.retainPlaceholder,
@@ -779,13 +805,13 @@ async function applyContentModeration(
       boardName: board.name,
       summary:
         nextVisibility === "hidden"
-          ? `Hidden comment on ${item.slug} in ${board.name}`
-          : `Restored comment on ${item.slug} in ${board.name}`,
+          ? `Hidden comment on ${canonicalParent.slug} in ${board.name}`
+          : `Restored comment on ${canonicalParent.slug} in ${board.name}`,
       metadata: {
         targetKind: "comment",
         targetId: commentId,
-        feedbackItemId,
-        targetSlug: item.slug,
+        feedbackItemId: convexId(canonicalParent),
+        targetSlug: canonicalParent.slug,
         outcome,
         effectivePublic,
         reason,
@@ -796,7 +822,7 @@ async function applyContentModeration(
 
     return {
       visibility: nextVisibility,
-      discussionLocked: isDiscussionLocked(item),
+      discussionLocked: isDiscussionLocked(canonicalParent),
       version: nextVersion,
       effectivePublic,
       outcome,
@@ -804,6 +830,12 @@ async function applyContentModeration(
   }
 
   // targetKind === "submission"
+  if (isFeedbackItemMerged(item)) {
+    throw communityError(
+      "version_conflict",
+      "This request was merged into another request. Reload the canonical request to moderate it.",
+    );
+  }
   const prevVisibility = getFeedbackItemVisibility(item);
   if (prevVisibility === "removed") {
     throw communityError("conflict", "Removed requests cannot be moderated.");
@@ -932,15 +964,9 @@ export const reportContent = mutation({
     let comment: Doc<"feedbackComments"> | undefined;
 
     if (args.targetKind === "submission") {
-      const itemId = ctx.db.normalizeId("feedbackItems", args.targetId);
-      const loaded = itemId ? await ctx.db.get(itemId) : null;
-      if (
-        !loaded ||
-        (loaded.boardId !== undefined
-          ? loaded.boardId !== boardId
-          : loaded.projectSlug !== board.slug) ||
-        !isFeedbackItemPublished(board, loaded)
-      ) {
+      const resolved = await resolveCanonicalFeedbackItemForBoard(ctx, board, args.targetId);
+      const loaded = resolved?.canonicalItem ?? null;
+      if (!loaded || !isFeedbackItemPublished(board, loaded)) {
         throw communityError("not_found", "Request not found.");
       }
       feedbackItem = loaded;
@@ -950,7 +976,11 @@ export const reportContent = mutation({
       if (!loadedComment || loadedComment.boardId !== boardId) {
         throw communityError("not_found", "Comment not found.");
       }
-      const parentItem = await ctx.db.get(loadedComment.feedbackItemId);
+      const resolvedParent = await resolveCanonicalFeedbackItemById(
+        ctx,
+        loadedComment.feedbackItemId,
+      );
+      const parentItem = resolvedParent?.canonicalItem ?? null;
       if (
         !parentItem ||
         !isCommentPublished(board, parentItem, loadedComment) ||
@@ -1410,42 +1440,50 @@ export const listQueue = query({
     const entries = await Promise.all(
       page.map(async (entry) => {
         const entryId = convexId(entry);
-        const [board, item, comment, reports, authorParticipant, boardSuspension, ownerRole] =
-          await Promise.all([
-            ctx.db.get(entry.boardId),
-            ctx.db.get(entry.feedbackItemId),
-            entry.commentId ? ctx.db.get(entry.commentId) : Promise.resolve(null),
-            ctx.db
-              .query("moderationReports")
-              .withIndex("by_queue_item_and_created_at", (q) => q.eq("queueItemId", entryId))
-              .order("desc")
-              .take(COMMUNITY_MODERATION_LIMITS.maxReportsPerQueueItemPreview),
-            entry.targetAuthorAuthUserId
-              ? ctx.db
-                  .query("participants")
-                  .withIndex("by_auth_user_id", (q) =>
-                    q.eq("authUserId", entry.targetAuthorAuthUserId!),
-                  )
-                  .unique()
-              : Promise.resolve(null),
-            entry.targetAuthorAuthUserId
-              ? ctx.db
-                  .query("boardSuspensions")
-                  .withIndex("by_board_and_user", (q) =>
-                    q.eq("boardId", entry.boardId).eq("authUserId", entry.targetAuthorAuthUserId!),
-                  )
-                  .unique()
-              : Promise.resolve(null),
-            entry.targetAuthorAuthUserId
-              ? ctx.db
-                  .query("installationRoles")
-                  .withIndex("by_auth_user_id", (q) =>
-                    q.eq("authUserId", entry.targetAuthorAuthUserId!),
-                  )
-                  .unique()
-              : Promise.resolve(null),
-          ]);
+        const [
+          board,
+          resolvedItem,
+          comment,
+          reports,
+          authorParticipant,
+          boardSuspension,
+          ownerRole,
+        ] = await Promise.all([
+          ctx.db.get(entry.boardId),
+          resolveCanonicalFeedbackItemById(ctx, entry.feedbackItemId),
+          entry.commentId ? ctx.db.get(entry.commentId) : Promise.resolve(null),
+          ctx.db
+            .query("moderationReports")
+            .withIndex("by_queue_item_and_created_at", (q) => q.eq("queueItemId", entryId))
+            .order("desc")
+            .take(COMMUNITY_MODERATION_LIMITS.maxReportsPerQueueItemPreview),
+          entry.targetAuthorAuthUserId
+            ? ctx.db
+                .query("participants")
+                .withIndex("by_auth_user_id", (q) =>
+                  q.eq("authUserId", entry.targetAuthorAuthUserId!),
+                )
+                .unique()
+            : Promise.resolve(null),
+          entry.targetAuthorAuthUserId
+            ? ctx.db
+                .query("boardSuspensions")
+                .withIndex("by_board_and_user", (q) =>
+                  q.eq("boardId", entry.boardId).eq("authUserId", entry.targetAuthorAuthUserId!),
+                )
+                .unique()
+            : Promise.resolve(null),
+          entry.targetAuthorAuthUserId
+            ? ctx.db
+                .query("installationRoles")
+                .withIndex("by_auth_user_id", (q) =>
+                  q.eq("authUserId", entry.targetAuthorAuthUserId!),
+                )
+                .unique()
+            : Promise.resolve(null),
+        ]);
 
+        const item = resolvedItem?.canonicalItem ?? null;
         const parentVisibility = item ? getFeedbackItemVisibility(item) : ("removed" as const);
         const targetVisibility =
           entry.targetKind === "comment"

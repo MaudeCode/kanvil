@@ -2273,3 +2273,251 @@ test("follows requests explicitly across boards, manages preferences with URL fi
     await fixture.close();
   }
 });
+
+test("consolidates duplicate requests with preview, redirects permalinks and reply anchors, collapses chains, and preserves votes, followers, hidden comments, and audit records", async ({
+  browser,
+}) => {
+  const fixture = await startCommunityFixture(artifact.distDir, {
+    authMethods: { providers: ["github"], emailCode: true },
+  });
+  const ownerCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const memberCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const guestCtx = await browser.newContext({ reducedMotion: "reduce" });
+  const ownerPage = await ownerCtx.newPage();
+  const memberPage = await memberCtx.newPage();
+  const guestPage = await guestCtx.newPage();
+  const privateRequests: string[] = [];
+
+  for (const p of [ownerPage, memberPage, guestPage]) {
+    p.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/v1/") || pathname.startsWith("/api/auth/")) {
+        privateRequests.push(pathname);
+      }
+    });
+  }
+
+  async function signInEmail(p: Page, email: string) {
+    await p
+      .getByRole("navigation", { name: "Portal controls" })
+      .getByRole("button", { name: "Sign in", exact: true })
+      .click();
+    const dialog = p.getByRole("dialog");
+    await dialog.getByLabel("Email").fill(email);
+    await dialog.getByRole("button", { name: "Send code" }).click();
+    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
+    expect(otp).toMatch(/^\d{6}$/);
+    await dialog.getByLabel("6-digit code").fill(otp);
+    await dialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  try {
+    // 1. Owner claims installation ownership and enables up/down voting on Xenon.
+    fixture.setBoardVotingMode("xenon", "up_down");
+    const bootstrapToken = fixture.issueBootstrapToken();
+    await ownerPage.goto(`${fixture.url}manage`);
+    await signInEmail(ownerPage, "merge-owner@example.test");
+    await ownerPage.getByLabel("Bootstrap token").fill(bootstrapToken);
+    await ownerPage.getByRole("button", { name: "Claim ownership", exact: true }).click();
+    await expect(ownerPage.getByText("Boards & grants", { exact: true })).toBeVisible();
+
+    // Seed two duplicates (A and B) to merge into existing planned canonical item vertical-tab-groups-sync (C).
+    const dupA = fixture.seedFeedbackItem({
+      boardSlug: "xenon",
+      slug: "dup-tabs-a",
+      title: "Duplicate tab groups A",
+      summary: "Early duplicate describing workspace tab groups.",
+      kind: "feature",
+      category: "Tabs",
+      status: "under_review",
+    });
+    const dupB = fixture.seedFeedbackItem({
+      boardSlug: "xenon",
+      slug: "dup-tabs-b",
+      title: "Duplicate tab groups B",
+      summary: "Second duplicate with a reply and hidden comment.",
+      kind: "feature",
+      category: "Tabs",
+      status: "under_review",
+    });
+
+    // 2. Member casts opposite votes on B vs C, follows B, posts a public reply + a comment owner hides.
+    await memberPage.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
+    await signInEmail(memberPage, "merge-member@example.test");
+    await memberPage
+      .getByRole("button", {
+        name: "Downvote Sync vertical tab groups across devices",
+        exact: true,
+      })
+      .click();
+
+    await memberPage.goto(`${fixture.url}xenon/p/${dupB.slug}`);
+    await memberPage.getByRole("button", { name: `Upvote ${dupB.title}`, exact: true }).click();
+    await memberPage.getByRole("button", { name: "Follow request", exact: true }).click();
+    await expect(
+      memberPage.getByRole("button", { name: "Unfollow request", exact: true }),
+    ).toBeVisible();
+
+    await memberPage
+      .getByRole("textbox", { name: "Add a comment", exact: true })
+      .fill("Reply anchor preserved after duplicate consolidation.");
+    await memberPage.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(
+      memberPage.getByText("Reply anchor preserved after duplicate consolidation."),
+    ).toBeVisible();
+
+    await memberPage
+      .getByRole("textbox", { name: "Add a comment", exact: true })
+      .fill("Secret hidden comment text that must stay hidden.");
+    await memberPage.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(
+      memberPage.getByText("Secret hidden comment text that must stay hidden."),
+    ).toBeVisible();
+
+    // Capture the public comment's permalink anchor on dupB before merging.
+    const preservedReplyItem = memberPage
+      .locator("li[id^='comment-']")
+      .filter({ hasText: "Reply anchor preserved after duplicate consolidation." });
+    const preservedAnchorId = await preservedReplyItem.getAttribute("id");
+    expect(preservedAnchorId).toMatch(/^comment-/);
+
+    // Owner hides the second comment on dupB.
+    await ownerPage.goto(`${fixture.url}xenon/p/${dupB.slug}`);
+    const hiddenRow = ownerPage
+      .locator("li[id^='comment-']")
+      .filter({ hasText: "Secret hidden comment text that must stay hidden." });
+    await hiddenRow.getByRole("button", { name: "Hide content", exact: true }).click();
+    const modDialog = ownerPage.getByRole("dialog");
+    await modDialog.getByLabel("Moderation reason").fill("Off-topic spam hidden before merge");
+    await modDialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(modDialog).toHaveCount(0);
+    await expect(hiddenRow.getByText("Hidden", { exact: true })).toBeVisible();
+
+    // 3. Chain merge step 1: Owner merges dupA -> dupB via UI dialog with preview.
+    await ownerPage.goto(`${fixture.url}xenon/p/${dupA.slug}`);
+    await ownerPage.getByRole("button", { name: "Merge duplicate", exact: true }).click();
+    const mergeDialogA = ownerPage.getByRole("dialog");
+    await mergeDialogA.getByLabel("Canonical destination").fill("Duplicate tab groups B");
+    await mergeDialogA.getByRole("button", { name: /Duplicate tab groups B/ }).click();
+    await expect(
+      mergeDialogA.getByText("Destination status (Under consideration) will be kept."),
+    ).toBeVisible();
+    await mergeDialogA.getByRole("button", { name: "Merge duplicate", exact: true }).click();
+    await expect(mergeDialogA).toHaveCount(0);
+    await expect(ownerPage).toHaveURL(new RegExp(`/xenon/p/${dupB.slug}$`));
+
+    // 4. Chain merge step 2: Owner merges dupB -> vertical-tab-groups-sync (C), inspecting preview counts & conflicts.
+    await ownerPage.getByRole("button", { name: "Merge duplicate", exact: true }).click();
+    const mergeDialogB = ownerPage.getByRole("dialog");
+    await mergeDialogB.getByLabel("Canonical destination").fill("Sync vertical tab groups");
+    await mergeDialogB
+      .getByRole("button", { name: /Sync vertical tab groups across devices/ })
+      .click();
+
+    await expect(
+      mergeDialogB.getByText("Destination status (In progress) will be kept."),
+    ).toBeVisible();
+    await expect(mergeDialogB.getByText("1 conflicts keep the destination choice")).toBeVisible();
+    await expect(mergeDialogB.getByText("1 hidden replies stay hidden")).toBeVisible();
+    await expect(mergeDialogB.getByText("1 earlier duplicates collapsed")).toBeVisible();
+
+    // Verify MergeDuplicateDialog layout across light/dark and desktop/390px/foldable viewports before submitting.
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+      { width: 382, height: 580 },
+      { width: 594, height: 368 },
+      { width: 669, height: 867 },
+      { width: 951, height: 585 },
+      { width: 385, height: 571 },
+    ]) {
+      await ownerPage.setViewportSize(viewport);
+      await expect.poll(() => noHorizontalScroll(ownerPage)).toBe(true);
+    }
+    await ownerPage.setViewportSize({ width: 1280, height: 800 });
+
+    await mergeDialogB.getByLabel("Reason (optional)").fill("Consolidated duplicate threads");
+    await mergeDialogB.getByRole("button", { name: "Merge duplicate", exact: true }).click();
+    await expect(mergeDialogB).toHaveCount(0);
+    await expect(ownerPage).toHaveURL(/\/xenon\/p\/vertical-tab-groups-sync$/);
+
+    // Zero burst of historical notifications during merge.
+    expect(fixture.getNotificationEmails()).toHaveLength(0);
+
+    // 5. Guest visits OLD chained permalink (dupA) AND old reply anchor on dupB -> redirected to canonical C, anchor preserved, hidden text never leaked.
+    await guestPage.goto(`${fixture.url}xenon/p/${dupA.slug}`);
+    await expect(guestPage).toHaveURL(/\/xenon\/p\/vertical-tab-groups-sync$/);
+    await expect(
+      guestPage.getByText("Redirected from a merged duplicate.", { exact: true }),
+    ).toBeVisible();
+    await expect(guestPage.getByText("Merged duplicate").first()).toBeVisible();
+    await expect(
+      guestPage.getByText("Secret hidden comment text that must stay hidden."),
+    ).toHaveCount(0);
+
+    await guestPage.goto(`${fixture.url}xenon/p/${dupB.slug}#${preservedAnchorId}`);
+    await expect(guestPage).toHaveURL(
+      new RegExp(`/xenon/p/vertical-tab-groups-sync#${preservedAnchorId}$`),
+    );
+    await expect(
+      guestPage.getByText("Reply anchor preserved after duplicate consolidation."),
+    ).toBeVisible();
+
+    // Verify canonical detail page in light and dark modes across desktop, 390px, and full foldable matrix.
+    for (const mode of ["light", "dark"] as const) {
+      await guestPage.getByRole("button", { name: "Appearance", exact: true }).click();
+      await guestPage
+        .getByRole("menuitemradio", { name: mode === "light" ? "Light" : "Dark", exact: true })
+        .click();
+      for (const viewport of [
+        { width: 1440, height: 900 },
+        { width: 390, height: 844 },
+        { width: 382, height: 580 },
+        { width: 594, height: 368 },
+        { width: 669, height: 867 },
+        { width: 951, height: 585 },
+        { width: 385, height: 571 },
+      ]) {
+        await guestPage.setViewportSize(viewport);
+        await expect.poll(() => noHorizontalScroll(guestPage)).toBe(true);
+      }
+    }
+    await guestPage.setViewportSize({ width: 1280, height: 800 });
+
+    // 6. Board list & search show ONLY the canonical item (no duplicates A or B).
+    await guestPage.goto(`${fixture.url}xenon`);
+    await expect(guestPage.getByText("Sync vertical tab groups across devices")).toBeVisible();
+    await expect(guestPage.getByText(dupA.title)).toHaveCount(0);
+    await expect(guestPage.getByText(dupB.title)).toHaveCount(0);
+
+    // 7. Member still follows canonical item and sees ONLY ONE notification when owner replies on canonical item.
+    await memberPage.goto(`${fixture.url}following`);
+    await expect(memberPage.getByText("Sync vertical tab groups across devices")).toBeVisible();
+    await expect(memberPage.getByText(dupB.title)).toHaveCount(0);
+
+    await ownerPage
+      .getByRole("textbox", { name: "Add a comment", exact: true })
+      .fill("Update on the consolidated vertical tabs request.");
+    await ownerPage.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect.poll(() => fixture.getNotificationEmails().length).toBe(1);
+    expect(fixture.getNotificationEmails()[0]?.to).toBe("merge-member@example.test");
+    expect(fixture.getNotificationEmails()[0]?.text).toContain(
+      "/xenon/p/vertical-tab-groups-sync#comment-",
+    );
+
+    // 8. Audit log shows localized feedback.merge entry with URL filter (?action=feedback.merge).
+    await ownerPage.goto(`${fixture.url}manage?board=xenon&action=feedback.merge`);
+    await expect(ownerPage.getByText("Duplicate merged", { exact: true }).first()).toBeVisible();
+    await expect(
+      ownerPage.getByText("Merged duplicate request on Xenon", { exact: true }).first(),
+    ).toBeVisible();
+
+    expect(privateRequests).toEqual([]);
+  } finally {
+    await ownerCtx.close();
+    await memberCtx.close();
+    await guestCtx.close();
+    await fixture.close();
+  }
+});
