@@ -2,9 +2,17 @@ import { Component, useState, type ErrorInfo, type FormEvent, type ReactNode } f
 import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowUpRight,
   Check,
+  ChevronRight,
+  Flag,
+  Gauge,
+  History,
   Inbox,
+  LayoutGrid,
   LogIn,
+  Mail,
   Pencil,
   Plus,
   RefreshCw,
@@ -15,6 +23,7 @@ import {
   UserCheck,
   UserMinus,
   UserPlus,
+  Users,
   UserX,
   X,
 } from "lucide-react";
@@ -34,8 +43,8 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
-import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
+import { Switch } from "@kanvil/ui/switch";
 import { api } from "../../convex/_generated/api";
 import { boardVotingModes, type BoardVotingMode } from "../../convex/exampleContent.ts";
 import { communityAuditActions, type CommunityAuditAction } from "../../convex/policy.ts";
@@ -43,12 +52,17 @@ import { extractCommunityError, formatCommunityError } from "../lib/auth-client.
 import { COMMUNITY_ACCENT_PRESETS, parseAccentColor } from "../lib/config.ts";
 import {
   boardPath,
+  manageSectionPath,
   moderationDispositions,
   moderationQueueFilterTypes,
   notificationDeliveryStatuses,
+  serializePortalLocation,
   type ManageFilterState,
+  type ManageSection,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { portalCaches, useCachedQuery } from "../lib/portal-cache.ts";
+import { useToast } from "../lib/toast.tsx";
 import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
 import { ModerationReasonDialog, type ModerationActionRequest } from "./moderation-dialogs.tsx";
 import { ModerationQueueSection } from "./moderation-queue-section.tsx";
@@ -224,18 +238,24 @@ function AuditTrailPage({
       {visible.map((entry) => (
         <li
           key={entry.id}
-          className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3 text-xs"
+          className="grid grid-cols-1 items-baseline gap-x-4 gap-y-1.5 py-3 text-xs md:grid-cols-[11rem_minmax(0,1fr)_7.5rem]"
         >
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Badge variant="outline">{labelAuditAction(entry.action)}</Badge>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="font-normal">
+              {labelAuditAction(entry.action)}
+            </Badge>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span dir="auto" className="text-foreground">
               {formatAuditSummary(entry)}
             </span>
             {entry.boardSlug && (
-              <span className="font-mono text-muted-foreground">/{entry.boardSlug}</span>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                /{entry.boardSlug}
+              </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums md:justify-end">
             {entry.actorDisplayName && <span dir="auto">{entry.actorDisplayName}</span>}
             <span>{formatRelativeTime(entry.createdAt)}</span>
           </div>
@@ -268,11 +288,13 @@ function AuditTrailSection({
   boardId,
   action,
   needle,
+  showHeading = true,
   fallbackEntries,
 }: {
   boardId: string | undefined;
   action: CommunityAuditAction | undefined;
   needle: string;
+  showHeading?: boolean;
   fallbackEntries: readonly AuditLogEntryItem[];
 }) {
   const filterKey = `${boardId ?? ""}:${action ?? ""}`;
@@ -282,11 +304,15 @@ function AuditTrailSection({
   });
   const extraCursors = cursorState.key === filterKey ? cursorState.cursors : [];
 
-  const firstPage = useQuery(api.access.listAuditLogs, {
-    ...(boardId ? { boardId } : {}),
-    ...(action ? { action } : {}),
-    limit: 50,
-  });
+  const firstPage = useCachedQuery(
+    api.access.listAuditLogs,
+    {
+      ...(boardId ? { boardId } : {}),
+      ...(action ? { action } : {}),
+      limit: 50,
+    },
+    portalCaches.auditLogs,
+  );
 
   const baseEntries = firstPage ? firstPage.entries : fallbackEntries;
   const visibleFirst = baseEntries.filter((entry) => {
@@ -320,47 +346,62 @@ function AuditTrailSection({
 
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-          {t("community.manage.auditHeading")}
-        </h2>
-        <span className="text-xs text-muted-foreground tabular-nums">
-          {formatNumber(visibleFirst.length)}
-        </span>
-      </div>
+      {showHeading && (
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+            {t("community.manage.auditHeading")}
+          </h2>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {formatNumber(visibleFirst.length)}
+          </span>
+        </div>
+      )}
       {hasAnyRows ? (
-        <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
-          {visibleFirst.map((entry) => (
-            <li
-              key={entry.id}
-              className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3 text-xs"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <Badge variant="outline">{labelAuditAction(entry.action)}</Badge>
-                <span dir="auto" className="text-foreground">
-                  {formatAuditSummary(entry)}
-                </span>
-                {entry.boardSlug && (
-                  <span className="font-mono text-muted-foreground">/{entry.boardSlug}</span>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-                {entry.actorDisplayName && <span dir="auto">{entry.actorDisplayName}</span>}
-                <span>{formatRelativeTime(entry.createdAt)}</span>
-              </div>
-            </li>
-          ))}
-          {extraCursors.map((cursor, index) => (
-            <AuditTrailPage
-              key={`${filterKey}:${cursor.beforeCreatedAt}:${cursor.beforeId ?? ""}`}
-              boardId={boardId}
-              action={action}
-              cursor={cursor}
-              needle={needle}
-              onHasEntries={index === extraCursors.length - 1 ? appendCursor : undefined}
-            />
-          ))}
-        </ul>
+        <div>
+          <div className="hidden grid-cols-[11rem_minmax(0,1fr)_7.5rem] items-center gap-4 border-t border-border/60 py-2.5 text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase md:grid">
+            <span>{t("community.manage.actionFilterLabel")}</span>
+            <span>{t("community.moderation.reportDetailsLabel")}</span>
+            <span className="text-right">{t("community.detail.posted")}</span>
+          </div>
+          <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
+            {visibleFirst.map((entry) => (
+              <li
+                key={entry.id}
+                className="grid grid-cols-1 items-baseline gap-x-4 gap-y-1.5 py-3 text-xs md:grid-cols-[11rem_minmax(0,1fr)_7.5rem]"
+              >
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="font-normal">
+                    {labelAuditAction(entry.action)}
+                  </Badge>
+                </div>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span dir="auto" className="text-foreground">
+                    {formatAuditSummary(entry)}
+                  </span>
+                  {entry.boardSlug && (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      /{entry.boardSlug}
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums md:justify-end">
+                  {entry.actorDisplayName && <span dir="auto">{entry.actorDisplayName}</span>}
+                  <span>{formatRelativeTime(entry.createdAt)}</span>
+                </div>
+              </li>
+            ))}
+            {extraCursors.map((cursor, index) => (
+              <AuditTrailPage
+                key={`${filterKey}:${cursor.beforeCreatedAt}:${cursor.beforeId ?? ""}`}
+                boardId={boardId}
+                action={action}
+                cursor={cursor}
+                needle={needle}
+                onHasEntries={index === extraCursors.length - 1 ? appendCursor : undefined}
+              />
+            ))}
+          </ul>
+        </div>
       ) : (
         <Empty className="border-t border-border/60 py-10">
           <EmptyHeader>
@@ -411,7 +452,7 @@ class ManagementErrorBoundary extends Component<
   override render() {
     if (this.state.error !== null) {
       return (
-        <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+        <section className="flex flex-1 flex-col gap-5">
           <BackToDirectoryLink onNavigate={this.props.onNavigate} />
           <Alert variant="destructive">
             <AlertCircle aria-hidden="true" />
@@ -494,16 +535,30 @@ function OwnerBootstrapSection({ onClaimed }: { onClaimed: () => void }) {
 }
 
 function ManagementFilterPopover({
+  section,
   filter,
   boards,
   hasActive,
   onChange,
 }: {
+  section: ManageSection;
   filter: ManageFilterState;
   boards: readonly { slug: string; name: string }[];
   hasActive: boolean;
   onChange: (next: ManageFilterState) => void;
 }) {
+  if (section === "limits") return null;
+
+  const showBoard =
+    boards.length > 0 &&
+    (section === "moderation" ||
+      section === "boards" ||
+      section === "notifications" ||
+      section === "audit");
+  const showModeration = section === "moderation";
+  const showDeliveryStatus = section === "notifications";
+  const showAuditAction = section === "audit";
+
   return (
     <Popover>
       <PopoverTrigger
@@ -530,7 +585,7 @@ function ManagementFilterPopover({
           value={filter.q}
           onChange={(event) => onChange({ ...filter, q: event.target.value })}
         />
-        {boards.length > 0 && (
+        {showBoard && (
           <div className="flex flex-col gap-1.5">
             <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
               {t("community.manage.boardFilterLabel")}
@@ -561,125 +616,162 @@ function ManagementFilterPopover({
             </div>
           </div>
         )}
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-            {t("community.moderation.typeFilterLabel")}
-          </span>
-          <div className="flex flex-wrap gap-1">
-            <Button
-              size="xs"
-              variant={filter.type === null ? "secondary" : "ghost"}
-              onClick={() => onChange({ ...filter, type: null })}
-            >
-              {t("community.moderation.allTypes")}
-            </Button>
-            {moderationQueueFilterTypes.map((typeOption) => (
+        {showModeration && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                {t("community.moderation.typeFilterLabel")}
+              </span>
+              <div className="flex flex-wrap gap-1">
+                <Button
+                  size="xs"
+                  variant={filter.type === null ? "secondary" : "ghost"}
+                  onClick={() => onChange({ ...filter, type: null })}
+                >
+                  {t("community.moderation.allTypes")}
+                </Button>
+                {moderationQueueFilterTypes.map((typeOption) => (
+                  <Button
+                    key={typeOption}
+                    size="xs"
+                    variant={filter.type === typeOption ? "secondary" : "ghost"}
+                    onClick={() =>
+                      onChange({
+                        ...filter,
+                        type: filter.type === typeOption ? null : typeOption,
+                      })
+                    }
+                  >
+                    {t(`community.moderation.types.${typeOption}`)}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                {t("community.moderation.dispositionFilterLabel")}
+              </span>
+              <div className="flex flex-wrap gap-1">
+                <Button
+                  size="xs"
+                  variant={filter.disposition === null ? "secondary" : "ghost"}
+                  onClick={() => onChange({ ...filter, disposition: null })}
+                >
+                  {t("community.moderation.allDispositions")}
+                </Button>
+                {moderationDispositions.map((dispositionOption) => (
+                  <Button
+                    key={dispositionOption}
+                    size="xs"
+                    variant={filter.disposition === dispositionOption ? "secondary" : "ghost"}
+                    onClick={() =>
+                      onChange({
+                        ...filter,
+                        disposition:
+                          filter.disposition === dispositionOption ? null : dispositionOption,
+                      })
+                    }
+                  >
+                    {t(`community.moderation.dispositions.${dispositionOption}`)}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+        {showDeliveryStatus && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+              {t("community.notifications.deliveryStatusFilterLabel")}
+            </span>
+            <div className="flex flex-wrap gap-1">
               <Button
-                key={typeOption}
                 size="xs"
-                variant={filter.type === typeOption ? "secondary" : "ghost"}
-                onClick={() =>
-                  onChange({
-                    ...filter,
-                    type: filter.type === typeOption ? null : typeOption,
-                  })
-                }
+                variant={filter.deliveryStatus === null ? "secondary" : "ghost"}
+                onClick={() => onChange({ ...filter, deliveryStatus: null })}
               >
-                {t(`community.moderation.types.${typeOption}`)}
+                {t("community.notifications.allDeliveryStatuses")}
               </Button>
-            ))}
+              {notificationDeliveryStatuses.map((statusOption) => (
+                <Button
+                  key={statusOption}
+                  size="xs"
+                  variant={filter.deliveryStatus === statusOption ? "secondary" : "ghost"}
+                  onClick={() =>
+                    onChange({
+                      ...filter,
+                      deliveryStatus: filter.deliveryStatus === statusOption ? null : statusOption,
+                    })
+                  }
+                >
+                  {t(`community.notifications.deliveryStatus.${statusOption}`)}
+                </Button>
+              ))}
+            </div>
           </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-            {t("community.moderation.dispositionFilterLabel")}
-          </span>
-          <div className="flex flex-wrap gap-1">
-            <Button
-              size="xs"
-              variant={filter.disposition === null ? "secondary" : "ghost"}
-              onClick={() => onChange({ ...filter, disposition: null })}
-            >
-              {t("community.moderation.allDispositions")}
-            </Button>
-            {moderationDispositions.map((dispositionOption) => (
+        )}
+        {showAuditAction && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+              {t("community.manage.actionFilterLabel")}
+            </span>
+            <div className="flex max-h-52 flex-wrap gap-1 overflow-y-auto pr-1">
               <Button
-                key={dispositionOption}
                 size="xs"
-                variant={filter.disposition === dispositionOption ? "secondary" : "ghost"}
-                onClick={() =>
-                  onChange({
-                    ...filter,
-                    disposition:
-                      filter.disposition === dispositionOption ? null : dispositionOption,
-                  })
-                }
+                variant={filter.action === null ? "secondary" : "ghost"}
+                onClick={() => onChange({ ...filter, action: null })}
               >
-                {t(`community.moderation.dispositions.${dispositionOption}`)}
+                {t("community.manage.allActions")}
               </Button>
-            ))}
+              {communityAuditActions.map((action) => (
+                <Button
+                  key={action}
+                  size="xs"
+                  variant={filter.action === action ? "secondary" : "ghost"}
+                  onClick={() =>
+                    onChange({
+                      ...filter,
+                      action: filter.action === action ? null : action,
+                    })
+                  }
+                >
+                  {labelAuditAction(action)}
+                </Button>
+              ))}
+            </div>
           </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-            {t("community.notifications.deliveryStatusFilterLabel")}
-          </span>
-          <div className="flex flex-wrap gap-1">
-            <Button
-              size="xs"
-              variant={filter.deliveryStatus === null ? "secondary" : "ghost"}
-              onClick={() => onChange({ ...filter, deliveryStatus: null })}
-            >
-              {t("community.notifications.allDeliveryStatuses")}
-            </Button>
-            {notificationDeliveryStatuses.map((statusOption) => (
-              <Button
-                key={statusOption}
-                size="xs"
-                variant={filter.deliveryStatus === statusOption ? "secondary" : "ghost"}
-                onClick={() =>
-                  onChange({
-                    ...filter,
-                    deliveryStatus: filter.deliveryStatus === statusOption ? null : statusOption,
-                  })
-                }
-              >
-                {t(`community.notifications.deliveryStatus.${statusOption}`)}
-              </Button>
-            ))}
-          </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-            {t("community.manage.actionFilterLabel")}
-          </span>
-          <div className="flex flex-wrap gap-1">
-            <Button
-              size="xs"
-              variant={filter.action === null ? "secondary" : "ghost"}
-              onClick={() => onChange({ ...filter, action: null })}
-            >
-              {t("community.manage.allActions")}
-            </Button>
-            {communityAuditActions.map((action) => (
-              <Button
-                key={action}
-                size="xs"
-                variant={filter.action === action ? "secondary" : "ghost"}
-                onClick={() =>
-                  onChange({
-                    ...filter,
-                    action: filter.action === action ? null : action,
-                  })
-                }
-              >
-                {labelAuditAction(action)}
-              </Button>
-            ))}
-          </div>
-        </div>
+        )}
       </PopoverContent>
     </Popover>
+  );
+}
+
+function PolicySettingRow({
+  id,
+  label,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled: boolean;
+  onCheckedChange: (next: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-3.5">
+      <label htmlFor={id} className="cursor-pointer text-sm font-medium text-foreground">
+        {label}
+      </label>
+      <Switch
+        id={id}
+        aria-label={label}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onCheckedChange}
+      />
+    </div>
   );
 }
 
@@ -1395,7 +1487,23 @@ function AuthorizedManagementContent({
   onNavigate: (path: string) => void;
 }) {
   const convex = useConvex();
-  const overview = useQuery(api.access.managementOverview, {});
+  const toast = useToast();
+  const overview = useCachedQuery(api.access.managementOverview, {}, portalCaches.manageOverview);
+  const openQueueSummary = useCachedQuery(
+    api.moderation.listQueue,
+    {
+      disposition: "open",
+      limit: 25,
+    },
+    portalCaches.moderationQueue,
+  );
+  const deliverySummary = useCachedQuery(
+    api.notifications.listOperatorDeliveries,
+    {
+      limit: 1,
+    },
+    portalCaches.operatorDeliveries,
+  );
   const updateBoardPolicy = useMutation(api.access.updateBoardPolicy);
   const revokeBoardMaintainer = useMutation(api.access.revokeBoardMaintainer);
   const grantOwner = useMutation(api.access.grantOwner);
@@ -1456,15 +1564,27 @@ function AuthorizedManagementContent({
   }
 
   const isOwner = overview.viewerRole === "owner";
+  const activeSection: ManageSection =
+    !isOwner && (filter.section === "accounts" || filter.section === "limits")
+      ? "moderation"
+      : filter.section;
   const needle = filter.q.trim().toLowerCase();
-  const hasActiveFilters = Boolean(
-    filter.q ||
-    filter.board ||
-    filter.action ||
-    filter.type ||
-    filter.disposition ||
-    filter.deliveryStatus,
-  );
+
+  const sectionHasBoard =
+    activeSection === "moderation" ||
+    activeSection === "boards" ||
+    activeSection === "notifications" ||
+    activeSection === "audit";
+
+  const hasActiveFilters =
+    activeSection !== "limits" &&
+    Boolean(
+      filter.q ||
+      (sectionHasBoard && filter.board) ||
+      (activeSection === "moderation" && (filter.type || filter.disposition)) ||
+      (activeSection === "notifications" && filter.deliveryStatus) ||
+      (activeSection === "audit" && filter.action),
+    );
 
   const filteredBoards = overview.boards.filter((board) => {
     if (filter.board && board.slug !== filter.board) return false;
@@ -1546,12 +1666,13 @@ function AuthorizedManagementContent({
   const grantBoardTarget =
     overview.boards.find((candidate) => candidate.id === grantBoardId) ?? null;
 
-  async function runAction(key: string, fn: () => Promise<unknown>) {
+  async function runAction(key: string, fn: () => Promise<unknown>, successMessage?: string) {
     setBusyKey(key);
     setActionError(null);
     setLimitsSaved(false);
     try {
       await fn();
+      if (successMessage) toast.show(successMessage);
     } catch (error) {
       setActionError(formatCommunityError(error));
     } finally {
@@ -1577,11 +1698,113 @@ function AuthorizedManagementContent({
     });
   }
 
+  const openModerationCount = openQueueSummary
+    ? openQueueSummary.hasMore
+      ? `${formatNumber(openQueueSummary.entries.length)}+`
+      : openQueueSummary.entries.length > 0
+        ? formatNumber(openQueueSummary.entries.length)
+        : null
+    : null;
+  const failedDeliveryTotal = deliverySummary
+    ? deliverySummary.counts.failed + deliverySummary.counts.retry_scheduled
+    : 0;
+  const navItems: readonly {
+    id: ManageSection;
+    label: string;
+    icon: typeof Flag;
+    badge?: string | null;
+    badgeTone?: "primary" | "destructive" | "muted";
+  }[] = [
+    {
+      id: "moderation",
+      label: t("community.moderation.heading"),
+      icon: Flag,
+      badge: openModerationCount,
+      badgeTone: "primary",
+    },
+    {
+      id: "boards",
+      label: t("community.manage.boardsHeading"),
+      icon: LayoutGrid,
+      badge: formatNumber(overview.boards.length),
+      badgeTone: "muted",
+    },
+    ...(isOwner
+      ? [
+          {
+            id: "accounts" as const,
+            label: t("community.manage.accountsHeading"),
+            icon: Users,
+            badge: hasMoreParticipants
+              ? `${formatNumber(allParticipants.length)}+`
+              : formatNumber(allParticipants.length),
+            badgeTone: "muted" as const,
+          },
+          {
+            id: "limits" as const,
+            label: t("community.manage.limitsHeading"),
+            icon: Gauge,
+          },
+        ]
+      : []),
+    {
+      id: "notifications",
+      label: t("community.notifications.operatorHeading"),
+      icon: Mail,
+      badge: failedDeliveryTotal > 0 ? formatNumber(failedDeliveryTotal) : null,
+      badgeTone: "destructive",
+    },
+    {
+      id: "audit",
+      label: t("community.manage.auditHeading"),
+      icon: History,
+    },
+  ];
+
+  const selectedBoardDetail =
+    activeSection === "boards" && filter.boardDetailSlug
+      ? (overview.boards.find((b) => b.slug === filter.boardDetailSlug) ?? null)
+      : null;
+
+  const sectionFilterFor = (targetSection: ManageSection): ManageFilterState => {
+    const keepBoard =
+      targetSection === "moderation" ||
+      targetSection === "boards" ||
+      targetSection === "notifications" ||
+      targetSection === "audit";
+    return {
+      section: targetSection,
+      boardDetailSlug: null,
+      q: "",
+      board: keepBoard ? filter.board : null,
+      action: null,
+      type: null,
+      disposition: null,
+      deliveryStatus: null,
+    };
+  };
+
+  const sectionHref = (targetSection: ManageSection): string =>
+    serializePortalLocation({ kind: "manage", ...sectionFilterFor(targetSection) });
+
+  const activeNavItem = navItems.find((item) => item.id === activeSection) ?? navItems[0];
+
+  const clearSectionFilters = () =>
+    onChangeFilter({
+      section: activeSection,
+      q: "",
+      board: null,
+      action: null,
+      type: null,
+      disposition: null,
+      deliveryStatus: null,
+    });
+
   return (
-    <section className="flex flex-1 flex-col gap-8 animate-in fade-in-0">
-      <div className="flex flex-col gap-4">
+    <section className="flex flex-1 flex-col gap-6">
+      <div className="flex flex-col gap-3">
         <BackToDirectoryLink onNavigate={onNavigate} />
-        <div className="flex items-end justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <h1 className="min-w-0 text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
               {t("community.manage.heading")}
@@ -1593,373 +1816,524 @@ function AuthorizedManagementContent({
               </span>
             </Badge>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {isOwner && (
-              <IconButton
-                label={t("community.manage.newBoard")}
-                onClick={() => setCreateBoardOpen(true)}
-              >
-                <Plus />
-              </IconButton>
-            )}
-            <ManagementFilterPopover
-              filter={filter}
-              boards={overview.boards}
-              hasActive={hasActiveFilters}
-              onChange={onChangeFilter}
-            />
-          </div>
-        </div>
-
-        {hasActiveFilters && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {filter.board && (
-              <Badge variant="secondary" className="gap-1 pr-1">
-                <span>{filter.board}</span>
-                <button
-                  type="button"
-                  aria-label={t("community.feedback.removeFilter", {
-                    label: t("community.manage.boardFilterLabel"),
-                  })}
-                  onClick={() => onChangeFilter({ ...filter, board: null })}
-                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </Badge>
-            )}
-            {filter.type && (
-              <Badge variant="secondary" className="gap-1 pr-1">
-                <span>{t(`community.moderation.types.${filter.type}`)}</span>
-                <button
-                  type="button"
-                  aria-label={t("community.feedback.removeFilter", {
-                    label: t("community.moderation.typeFilterLabel"),
-                  })}
-                  onClick={() => onChangeFilter({ ...filter, type: null })}
-                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </Badge>
-            )}
-            {filter.disposition && (
-              <Badge variant="secondary" className="gap-1 pr-1">
-                <span>{t(`community.moderation.dispositions.${filter.disposition}`)}</span>
-                <button
-                  type="button"
-                  aria-label={t("community.feedback.removeFilter", {
-                    label: t("community.moderation.dispositionFilterLabel"),
-                  })}
-                  onClick={() => onChangeFilter({ ...filter, disposition: null })}
-                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </Badge>
-            )}
-            {filter.deliveryStatus && (
-              <Badge variant="secondary" className="gap-1 pr-1">
-                <span>{t(`community.notifications.deliveryStatus.${filter.deliveryStatus}`)}</span>
-                <button
-                  type="button"
-                  aria-label={t("community.feedback.removeFilter", {
-                    label: t("community.notifications.deliveryStatusFilterLabel"),
-                  })}
-                  onClick={() => onChangeFilter({ ...filter, deliveryStatus: null })}
-                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </Badge>
-            )}
-            {filter.action && (
-              <Badge variant="secondary" className="gap-1 pr-1">
-                <span>{labelAuditAction(filter.action)}</span>
-                <button
-                  type="button"
-                  aria-label={t("community.feedback.removeFilter", {
-                    label: t("community.manage.actionFilterLabel"),
-                  })}
-                  onClick={() => onChangeFilter({ ...filter, action: null })}
-                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </Badge>
-            )}
-            {filter.q && (
-              <Badge variant="secondary" className="gap-1 pr-1">
-                <span>{filter.q}</span>
-                <button
-                  type="button"
-                  aria-label={t("community.feedback.removeFilter", {
-                    label: t("common.action.search"),
-                  })}
-                  onClick={() => onChangeFilter({ ...filter, q: "" })}
-                  className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </Badge>
-            )}
+          {isOwner && activeSection !== "boards" && (
             <IconButton
-              size="icon-xs"
-              label={t("community.feedback.clearFilters")}
-              onClick={() =>
-                onChangeFilter({
-                  q: "",
-                  board: null,
-                  action: null,
-                  type: null,
-                  disposition: null,
-                  deliveryStatus: null,
-                })
-              }
+              label={t("community.manage.newBoard")}
+              onClick={() => setCreateBoardOpen(true)}
             >
-              <X />
+              <Plus />
             </IconButton>
-          </div>
-        )}
-
-        {actionError && (
-          <Alert variant="destructive">
-            <AlertCircle aria-hidden="true" />
-            <AlertDescription>{actionError}</AlertDescription>
-            <AlertAction className="top-1/2 -translate-y-1/2">
-              <IconButton label={t("shell.primitive.close")} onClick={() => setActionError(null)}>
-                <X />
-              </IconButton>
-            </AlertAction>
-          </Alert>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* Moderation Queue & Board Suspensions */}
-      <ModerationQueueSection
-        boardSlug={filter.board ?? undefined}
-        filterType={filter.type}
-        disposition={filter.disposition}
-        needle={needle}
-        isOwner={isOwner}
-        onNavigate={onNavigate}
-        onOpenModerationAction={setModerationAction}
-      />
-
-      <Separator />
-
-      {/* Boards & Maintainer Grants */}
-      <section className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-            {t("community.manage.boardsHeading")}
-          </h2>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatNumber(filteredBoards.length)}
-          </span>
-        </div>
-        {filteredBoards.length > 0 ? (
-          <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
-            {filteredBoards.map((board) => {
-              const href = boardPath(board.slug);
+      <div className="grid min-w-0 flex-1 grid-cols-1 items-start gap-6 lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-10">
+        <nav aria-label={t("community.manage.heading")} className="min-w-0 lg:sticky lg:top-20">
+          <ul className="m-0 -mx-1 flex list-none items-center gap-1 overflow-x-auto border-b border-border/60 px-1 pb-2 lg:mx-0 lg:flex-col lg:items-stretch lg:gap-0.5 lg:overflow-visible lg:border-b-0 lg:px-0 lg:pb-0">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const current = item.id === activeSection;
+              const href = sectionHref(item.id);
               return (
-                <li key={board.id} className="flex flex-col gap-3 py-4">
+                <li key={item.id} className="shrink-0 lg:shrink">
+                  <a
+                    href={href}
+                    aria-current={current ? "page" : undefined}
+                    onClick={(event) => {
+                      if (isPlainLeftClick(event)) {
+                        event.preventDefault();
+                        onNavigate(href);
+                      }
+                    }}
+                    className={`relative flex min-h-9 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:py-2 lg:pr-2.5 lg:pl-3 lg:text-[13px] ${
+                      current
+                        ? "bg-primary/10 text-primary lg:bg-muted/70 lg:text-foreground"
+                        : "text-muted-foreground hover:bg-muted/45 hover:text-foreground"
+                    }`}
+                  >
+                    {current && (
+                      <span
+                        aria-hidden="true"
+                        className="hidden lg:block lg:absolute lg:inset-y-1.5 lg:left-0 lg:w-0.5 lg:rounded-full lg:bg-primary"
+                      />
+                    )}
+                    <span className="flex min-w-0 items-center gap-2 lg:gap-2.5">
+                      <Icon
+                        className={`size-3.5 shrink-0 lg:size-4 ${current ? "text-primary" : "opacity-75"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge && (
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-semibold tabular-nums lg:text-[10.5px] ${
+                          item.badgeTone === "destructive"
+                            ? "bg-destructive/15 text-destructive"
+                            : item.badgeTone === "primary"
+                              ? "bg-primary/15 text-primary"
+                              : "bg-muted text-muted-foreground lg:bg-transparent"
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <div className="flex min-w-0 flex-col gap-5">
+          {/* Active Section Header */}
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-baseline gap-2.5">
+                <h2 className="m-0 min-w-0 text-lg font-semibold tracking-[-0.02em] text-foreground">
+                  {activeNavItem?.label}
+                </h2>
+                {activeSection === "boards" && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {formatNumber(filteredBoards.length)}
+                  </span>
+                )}
+                {activeSection === "accounts" && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {formatNumber(filteredParticipants.length)}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {isOwner && activeSection === "boards" && (
+                  <IconButton
+                    variant="default"
+                    label={t("community.manage.newBoard")}
+                    onClick={() => setCreateBoardOpen(true)}
+                  >
+                    <Plus />
+                  </IconButton>
+                )}
+                <ManagementFilterPopover
+                  section={activeSection}
+                  filter={{ ...filter, section: activeSection }}
+                  boards={overview.boards}
+                  hasActive={hasActiveFilters}
+                  onChange={onChangeFilter}
+                />
+              </div>
+            </div>
+
+            {hasActiveFilters && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {sectionHasBoard && filter.board && (
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    <span>
+                      {overview.boards.find((b) => b.slug === filter.board)?.name ?? filter.board}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t("community.feedback.removeFilter", {
+                        label: t("community.manage.boardFilterLabel"),
+                      })}
+                      onClick={() =>
+                        onChangeFilter({ ...filter, section: activeSection, board: null })
+                      }
+                      className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                )}
+                {activeSection === "moderation" && filter.type && (
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    <span>{t(`community.moderation.types.${filter.type}`)}</span>
+                    <button
+                      type="button"
+                      aria-label={t("community.feedback.removeFilter", {
+                        label: t("community.moderation.typeFilterLabel"),
+                      })}
+                      onClick={() =>
+                        onChangeFilter({ ...filter, section: activeSection, type: null })
+                      }
+                      className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                )}
+                {activeSection === "moderation" && filter.disposition && (
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    <span>{t(`community.moderation.dispositions.${filter.disposition}`)}</span>
+                    <button
+                      type="button"
+                      aria-label={t("community.feedback.removeFilter", {
+                        label: t("community.moderation.dispositionFilterLabel"),
+                      })}
+                      onClick={() =>
+                        onChangeFilter({ ...filter, section: activeSection, disposition: null })
+                      }
+                      className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                )}
+                {activeSection === "notifications" && filter.deliveryStatus && (
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    <span>
+                      {t(`community.notifications.deliveryStatus.${filter.deliveryStatus}`)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t("community.feedback.removeFilter", {
+                        label: t("community.notifications.deliveryStatusFilterLabel"),
+                      })}
+                      onClick={() =>
+                        onChangeFilter({ ...filter, section: activeSection, deliveryStatus: null })
+                      }
+                      className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                )}
+                {activeSection === "audit" && filter.action && (
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    <span>{labelAuditAction(filter.action)}</span>
+                    <button
+                      type="button"
+                      aria-label={t("community.feedback.removeFilter", {
+                        label: t("community.manage.actionFilterLabel"),
+                      })}
+                      onClick={() =>
+                        onChangeFilter({ ...filter, section: activeSection, action: null })
+                      }
+                      className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                )}
+                {filter.q && (
+                  <Badge variant="secondary" className="gap-1 pr-1">
+                    <span>{filter.q}</span>
+                    <button
+                      type="button"
+                      aria-label={t("community.feedback.removeFilter", {
+                        label: t("common.action.search"),
+                      })}
+                      onClick={() => onChangeFilter({ ...filter, section: activeSection, q: "" })}
+                      className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </Badge>
+                )}
+                <IconButton
+                  size="icon-xs"
+                  label={t("community.feedback.clearFilters")}
+                  onClick={clearSectionFilters}
+                >
+                  <X />
+                </IconButton>
+              </div>
+            )}
+
+            {actionError && (
+              <Alert variant="destructive">
+                <AlertCircle aria-hidden="true" />
+                <AlertDescription>{actionError}</AlertDescription>
+                <AlertAction className="top-1/2 -translate-y-1/2">
+                  <IconButton
+                    label={t("shell.primitive.close")}
+                    onClick={() => setActionError(null)}
+                  >
+                    <X />
+                  </IconButton>
+                </AlertAction>
+              </Alert>
+            )}
+          </div>
+
+          {/* Section Panel Content */}
+          <div>
+            {activeSection === "moderation" && (
+              <ModerationQueueSection
+                boardSlug={filter.board ?? undefined}
+                filterType={filter.type}
+                disposition={filter.disposition}
+                needle={needle}
+                isOwner={isOwner}
+                showHeading={false}
+                onNavigate={onNavigate}
+                onOpenModerationAction={setModerationAction}
+              />
+            )}
+
+            {activeSection === "boards" && selectedBoardDetail && (
+              <section className="flex max-w-2xl flex-col gap-6">
+                <div className="flex flex-col gap-3 border-t border-border/60 pt-4">
+                  <a
+                    href={manageSectionPath("boards")}
+                    onClick={(event) => {
+                      if (isPlainLeftClick(event)) {
+                        event.preventDefault();
+                        onNavigate(manageSectionPath("boards"));
+                      }
+                    }}
+                    className="inline-flex w-fit items-center gap-1.5 rounded-sm text-xs font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <ArrowLeft className="size-3.5" aria-hidden="true" />
+                    <span>{t("community.manage.boardsHeading")}</span>
+                  </a>
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <BrandAvatar
-                          name={board.name}
-                          brandMarkUrl={board.brandMarkUrl}
-                          accentColor={board.accentColor}
-                          size="sm"
-                        />
-                        <a
-                          href={href}
-                          onClick={(event) => {
-                            if (isPlainLeftClick(event)) {
-                              event.preventDefault();
-                              onNavigate(href);
+                    <div className="flex min-w-0 items-start gap-3">
+                      <BrandAvatar
+                        name={selectedBoardDetail.name}
+                        brandMarkUrl={selectedBoardDetail.brandMarkUrl}
+                        accentColor={selectedBoardDetail.accentColor}
+                        size="lg"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3
+                            dir="auto"
+                            className="m-0 text-base font-semibold tracking-[-0.015em] text-foreground"
+                          >
+                            {selectedBoardDetail.name}
+                          </h3>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            /{selectedBoardDetail.slug}
+                          </span>
+                          <Badge
+                            variant={
+                              selectedBoardDetail.archived
+                                ? "destructive"
+                                : selectedBoardDetail.published
+                                  ? "secondary"
+                                  : "outline"
                             }
-                          }}
-                          dir="auto"
-                          className="rounded-sm text-[15px] font-semibold text-foreground transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {board.name}
-                        </a>
-                        <span className="font-mono text-xs text-muted-foreground">
-                          /{board.slug}
-                        </span>
-                        <Badge
-                          variant={board.published && !board.archived ? "secondary" : "outline"}
-                        >
-                          {board.archived
-                            ? t("community.manage.statusArchived")
-                            : board.published
-                              ? t("community.manage.statusPublished")
-                              : t("community.manage.statusHidden")}
-                        </Badge>
-                      </div>
-                      <p dir="auto" className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        {board.summary}
-                      </p>
-                      {board.categories.length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1">
-                          {board.categories.map((category) => (
-                            <Badge key={category} variant="outline" className="text-[11px]">
-                              {category}
-                            </Badge>
-                          ))}
+                          >
+                            {selectedBoardDetail.archived
+                              ? t("community.manage.statusArchived")
+                              : selectedBoardDetail.published
+                                ? t("community.manage.statusPublished")
+                                : t("community.manage.statusHidden")}
+                          </Badge>
                         </div>
-                      )}
+                        <p
+                          dir="auto"
+                          className="mt-1 mb-0 text-xs leading-relaxed text-muted-foreground"
+                        >
+                          {selectedBoardDetail.summary}
+                        </p>
+                      </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       <IconButton
-                        label={`${t("community.manage.editBoard")} · ${board.name}`}
-                        onClick={() => setEditBoardId(board.id)}
+                        label={selectedBoardDetail.name}
+                        onClick={() => onNavigate(boardPath(selectedBoardDetail.slug))}
+                      >
+                        <ArrowUpRight />
+                      </IconButton>
+                      <IconButton
+                        label={`${t("community.manage.editBoard")} · ${selectedBoardDetail.name}`}
+                        onClick={() => setEditBoardId(selectedBoardDetail.id)}
                       >
                         <Pencil />
                       </IconButton>
                       {isOwner && (
                         <IconButton
-                          label={`${t("community.manage.grantMaintainer")} · ${board.name}`}
-                          onClick={() => setGrantBoardId(board.id)}
+                          label={`${t("community.manage.grantMaintainer")} · ${selectedBoardDetail.name}`}
+                          onClick={() => setGrantBoardId(selectedBoardDetail.id)}
                         >
                           <UserPlus />
                         </IconButton>
                       )}
                     </div>
                   </div>
+                </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={board.published ? "secondary" : "ghost"}
-                      aria-pressed={board.published}
+                {/* Policies */}
+                <div className="flex flex-col">
+                  <h4 className="m-0 pb-2 text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                    {t("shell.settingsNav.section.general")}
+                  </h4>
+                  <div className="divide-y divide-border/60 border-t border-border/60">
+                    <PolicySettingRow
+                      id={`board-pub-${selectedBoardDetail.id}`}
+                      label={t("community.manage.togglePublished")}
+                      checked={selectedBoardDetail.published}
                       disabled={busyKey !== null}
-                      onClick={() =>
-                        void runAction(`pub-${board.id}`, () =>
-                          updateBoardPolicy({
-                            boardId: board.id,
-                            expectedVersion: board.version,
-                            published: !board.published,
-                          }),
-                        )
-                      }
-                    >
-                      {t("community.manage.togglePublished")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={board.submissionsEnabled ? "secondary" : "ghost"}
-                      aria-pressed={board.submissionsEnabled}
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        void runAction(`sub-${board.id}`, () =>
-                          updateBoardPolicy({
-                            boardId: board.id,
-                            expectedVersion: board.version,
-                            submissionsEnabled: !board.submissionsEnabled,
-                          }),
-                        )
-                      }
-                    >
-                      {t("community.manage.toggleSubmissions")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant={board.discussionsEnabled ? "secondary" : "ghost"}
-                      aria-pressed={board.discussionsEnabled}
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        void runAction(`disc-${board.id}`, () =>
-                          updateBoardPolicy({
-                            boardId: board.id,
-                            expectedVersion: board.version,
-                            discussionsEnabled: !board.discussionsEnabled,
-                          }),
-                        )
-                      }
-                    >
-                      {t("community.manage.toggleDiscussions")}
-                    </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={board.votingMode !== "disabled" ? "secondary" : "ghost"}
-                            disabled={busyKey !== null}
-                          />
-                        }
-                      >
-                        {`${t("community.manage.toggleVoting")}: ${t(`community.manage.votingMode.${board.votingMode}`)}`}
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="min-w-40">
-                        <DropdownMenuRadioGroup
-                          value={board.votingMode}
-                          onValueChange={(value) => {
-                            if (isBoardVotingMode(value) && value !== board.votingMode) {
-                              void runAction(`vote-${board.id}`, () =>
-                                updateBoardPolicy({
-                                  boardId: board.id,
-                                  expectedVersion: board.version,
-                                  votingMode: value,
-                                }),
-                              );
-                            }
-                          }}
-                        >
-                          {boardVotingModes.map((mode) => (
-                            <DropdownMenuRadioItem key={mode} value={mode}>
-                              {t(`community.manage.votingMode.${mode}`)}
-                            </DropdownMenuRadioItem>
-                          ))}
-                        </DropdownMenuRadioGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    {isOwner && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant={board.archived ? "destructive" : "ghost"}
-                        aria-pressed={board.archived}
-                        disabled={busyKey !== null}
-                        onClick={() =>
-                          void runAction(`arch-${board.id}`, () =>
+                      onCheckedChange={(next) =>
+                        void runAction(
+                          `pub-${selectedBoardDetail.id}`,
+                          () =>
                             updateBoardPolicy({
-                              boardId: board.id,
-                              expectedVersion: board.version,
-                              archived: !board.archived,
+                              boardId: selectedBoardDetail.id,
+                              expectedVersion: selectedBoardDetail.version,
+                              published: next,
                             }),
+                          t("community.auth.saved"),
+                        )
+                      }
+                    />
+                    <PolicySettingRow
+                      id={`board-sub-${selectedBoardDetail.id}`}
+                      label={t("community.manage.toggleSubmissions")}
+                      checked={selectedBoardDetail.submissionsEnabled}
+                      disabled={busyKey !== null}
+                      onCheckedChange={(next) =>
+                        void runAction(
+                          `sub-${selectedBoardDetail.id}`,
+                          () =>
+                            updateBoardPolicy({
+                              boardId: selectedBoardDetail.id,
+                              expectedVersion: selectedBoardDetail.version,
+                              submissionsEnabled: next,
+                            }),
+                          t("community.auth.saved"),
+                        )
+                      }
+                    />
+                    <PolicySettingRow
+                      id={`board-disc-${selectedBoardDetail.id}`}
+                      label={t("community.manage.toggleDiscussions")}
+                      checked={selectedBoardDetail.discussionsEnabled}
+                      disabled={busyKey !== null}
+                      onCheckedChange={(next) =>
+                        void runAction(
+                          `disc-${selectedBoardDetail.id}`,
+                          () =>
+                            updateBoardPolicy({
+                              boardId: selectedBoardDetail.id,
+                              expectedVersion: selectedBoardDetail.version,
+                              discussionsEnabled: next,
+                            }),
+                          t("community.auth.saved"),
+                        )
+                      }
+                    />
+                    <div className="flex items-center justify-between gap-4 py-3.5">
+                      <span className="text-sm font-medium text-foreground">
+                        {t("community.manage.votingModeLabel")}
+                      </span>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={busyKey !== null}
+                            />
+                          }
+                        >
+                          {t(`community.manage.votingMode.${selectedBoardDetail.votingMode}`)}
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-40">
+                          <DropdownMenuRadioGroup
+                            value={selectedBoardDetail.votingMode}
+                            onValueChange={(value) => {
+                              if (
+                                isBoardVotingMode(value) &&
+                                value !== selectedBoardDetail.votingMode
+                              ) {
+                                void runAction(
+                                  `vote-${selectedBoardDetail.id}`,
+                                  () =>
+                                    updateBoardPolicy({
+                                      boardId: selectedBoardDetail.id,
+                                      expectedVersion: selectedBoardDetail.version,
+                                      votingMode: value,
+                                    }),
+                                  t("community.auth.saved"),
+                                );
+                              }
+                            }}
+                          >
+                            {boardVotingModes.map((mode) => (
+                              <DropdownMenuRadioItem key={mode} value={mode}>
+                                {t(`community.manage.votingMode.${mode}`)}
+                              </DropdownMenuRadioItem>
+                            ))}
+                          </DropdownMenuRadioGroup>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                    {isOwner && (
+                      <PolicySettingRow
+                        id={`board-arch-${selectedBoardDetail.id}`}
+                        label={t("community.manage.toggleArchived")}
+                        checked={selectedBoardDetail.archived}
+                        disabled={busyKey !== null}
+                        onCheckedChange={(next) =>
+                          void runAction(
+                            `arch-${selectedBoardDetail.id}`,
+                            () =>
+                              updateBoardPolicy({
+                                boardId: selectedBoardDetail.id,
+                                expectedVersion: selectedBoardDetail.version,
+                                archived: next,
+                              }),
+                            t("community.auth.saved"),
                           )
                         }
-                      >
-                        {t("community.manage.toggleArchived")}
-                      </Button>
+                      />
                     )}
                   </div>
+                </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-muted-foreground">
-                      {t("community.manage.maintainersLabel")}:
+                {/* Categories */}
+                {selectedBoardDetail.categories.length > 0 && (
+                  <div className="flex flex-col gap-2.5">
+                    <h4 className="m-0 text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                      {t("community.manage.boardCategoriesLabel")}
+                    </h4>
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-3">
+                      {selectedBoardDetail.categories.map((category) => (
+                        <Badge key={category} variant="secondary" className="font-normal">
+                          {category}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Maintainers */}
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="m-0 text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                      {t("community.manage.maintainersLabel")}
+                    </h4>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {formatNumber(selectedBoardDetail.maintainers.length)}
                     </span>
-                    {board.maintainers.length === 0 ? (
-                      <span className="text-muted-foreground/80">
-                        {t("community.manage.noMaintainers")}
-                      </span>
-                    ) : (
-                      board.maintainers.map((maintainer) => (
-                        <Badge key={maintainer.handle} variant="outline" className="gap-1.5 pr-1">
-                          <span dir="auto">{maintainer.displayName}</span>
-                          {maintainer.suspended && (
-                            <span className="text-destructive">
-                              ({t("community.manage.suspendedBadge")})
+                  </div>
+                  {selectedBoardDetail.maintainers.length === 0 ? (
+                    <p className="m-0 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                      {t("community.manage.noMaintainers")}
+                    </p>
+                  ) : (
+                    <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
+                      {selectedBoardDetail.maintainers.map((maintainer) => (
+                        <li
+                          key={maintainer.handle}
+                          className="flex items-center justify-between gap-3 py-3 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span dir="auto" className="truncate font-medium text-foreground">
+                              {maintainer.displayName}
                             </span>
-                          )}
+                            <span className="font-mono text-muted-foreground">
+                              @{maintainer.handle}
+                            </span>
+                            {maintainer.suspended && (
+                              <Badge variant="destructive">
+                                {t("community.manage.suspendedBadge")}
+                              </Badge>
+                            )}
+                          </div>
                           {isOwner && (
                             <IconButton
                               size="icon-xs"
@@ -1968,291 +2342,463 @@ function AuthorizedManagementContent({
                               })}
                               disabled={busyKey !== null}
                               onClick={() =>
-                                void runAction(`rev-${board.id}-${maintainer.handle}`, () =>
-                                  revokeBoardMaintainer({
-                                    boardId: board.id,
-                                    participantHandle: maintainer.handle,
-                                  }),
+                                void runAction(
+                                  `rev-${selectedBoardDetail.id}-${maintainer.handle}`,
+                                  () =>
+                                    revokeBoardMaintainer({
+                                      boardId: selectedBoardDetail.id,
+                                      participantHandle: maintainer.handle,
+                                    }),
+                                  t("community.auth.saved"),
                                 )
                               }
                             >
                               <UserMinus />
                             </IconButton>
                           )}
-                        </Badge>
-                      ))
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <Empty className="border-t border-border/60 py-10">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Inbox />
-              </EmptyMedia>
-              <EmptyTitle>{t("community.manage.noBoards")}</EmptyTitle>
-            </EmptyHeader>
-          </Empty>
-        )}
-      </section>
-
-      {/* Owner-only Accounts & Owners */}
-      {isOwner && (
-        <>
-          <Separator />
-          <section className="flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-                {t("community.manage.accountsHeading")}
-              </h2>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {formatNumber(filteredParticipants.length)}
-              </span>
-            </div>
-            <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
-              {filteredParticipants.map((participant) => (
-                <li
-                  key={participant.handle}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span dir="auto" className="truncate text-sm font-medium text-foreground">
-                      {participant.displayName}
-                    </span>
-                    <span className="font-mono text-xs text-muted-foreground">
-                      @{participant.handle}
-                    </span>
-                    <Badge variant={participant.isOwner ? "secondary" : "outline"}>
-                      {participant.isOwner
-                        ? t("community.manage.roleOwner")
-                        : t("community.manage.roleMember")}
-                    </Badge>
-                    {participant.suspended && (
-                      <Badge variant="destructive">{t("community.manage.suspendedBadge")}</Badge>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {participant.isOwner ? (
-                      <IconButton
-                        label={t("community.manage.revokeOwner", {
-                          name: participant.displayName,
-                        })}
-                        disabled={busyKey !== null}
-                        onClick={() =>
-                          void runAction(`revoke-owner-${participant.handle}`, () =>
-                            revokeOwner({ participantHandle: participant.handle }),
-                          )
-                        }
-                      >
-                        <ShieldMinus />
-                      </IconButton>
-                    ) : (
-                      <IconButton
-                        label={t("community.manage.grantOwner", {
-                          name: participant.displayName,
-                        })}
-                        disabled={busyKey !== null || participant.suspended}
-                        onClick={() =>
-                          void runAction(`grant-owner-${participant.handle}`, () =>
-                            grantOwner({ participantHandle: participant.handle }),
-                          )
-                        }
-                      >
-                        <ShieldPlus />
-                      </IconButton>
-                    )}
-                    <IconButton
-                      label={
-                        participant.suspended
-                          ? t("community.manage.restoreAccount", { name: participant.displayName })
-                          : t("community.manage.suspendAccount", { name: participant.displayName })
-                      }
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        setModerationAction({
-                          title: participant.suspended
-                            ? t("community.moderation.actions.reinstateInstallation")
-                            : t("community.moderation.actions.suspendInstallation"),
-                          targetSummary: `${participant.displayName} (@${participant.handle})`,
-                          destructive: !participant.suspended,
-                          onConfirm: async (reason) => {
-                            await setParticipantSuspension({
-                              participantHandle: participant.handle,
-                              suspended: !participant.suspended,
-                              reason,
-                            });
-                          },
-                        })
-                      }
-                    >
-                      {participant.suspended ? <UserCheck /> : <UserX />}
-                    </IconButton>
-                  </div>
-                </li>
-              ))}
-            </ul>
-            {hasMoreParticipants && (
-              <div className="py-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  disabled={loadingMoreParticipants}
-                  onClick={() => void handleLoadMoreParticipants()}
-                >
-                  {loadingMoreParticipants
-                    ? t("community.state.loading")
-                    : t("community.feedback.loadMore")}
-                </Button>
-              </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
             )}
-          </section>
 
-          <Separator />
+            {activeSection === "boards" && !selectedBoardDetail && (
+              <section className="flex flex-col">
+                {filteredBoards.length > 0 ? (
+                  <>
+                    <div className="hidden grid-cols-[minmax(0,1.7fr)_6.5rem_9.5rem_minmax(0,1fr)_8.5rem] items-center gap-4 border-t border-border/60 py-2.5 text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase md:grid">
+                      <span>{t("community.manage.boardFilterLabel")}</span>
+                      <span>{t("community.feedback.statusLabel")}</span>
+                      <span>{t("community.manage.votingModeLabel")}</span>
+                      <span>{t("community.manage.maintainersLabel")}</span>
+                      <span className="sr-only">{t("shell.palette.actions")}</span>
+                    </div>
+                    <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
+                      {filteredBoards.map((board) => {
+                        const detailHref = manageSectionPath("boards", board.slug);
+                        const publicHref = boardPath(board.slug);
+                        const statusDot = board.archived
+                          ? "bg-destructive"
+                          : board.published
+                            ? "bg-[var(--success)]"
+                            : "bg-muted-foreground/45";
+                        const statusLabel = board.archived
+                          ? t("community.manage.statusArchived")
+                          : board.published
+                            ? t("community.manage.statusPublished")
+                            : t("community.manage.statusHidden");
+                        return (
+                          <li
+                            key={board.id}
+                            className="group grid grid-cols-1 items-center gap-3 py-3.5 transition-colors hover:bg-muted/35 md:grid-cols-[minmax(0,1.7fr)_6.5rem_9.5rem_minmax(0,1fr)_8.5rem] md:gap-4"
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <BrandAvatar
+                                name={board.name}
+                                brandMarkUrl={board.brandMarkUrl}
+                                accentColor={board.accentColor}
+                                size="md"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-baseline gap-2">
+                                  <a
+                                    href={detailHref}
+                                    onClick={(event) => {
+                                      if (isPlainLeftClick(event)) {
+                                        event.preventDefault();
+                                        onNavigate(detailHref);
+                                      }
+                                    }}
+                                    dir="auto"
+                                    className="truncate rounded-sm text-sm font-semibold text-foreground transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {board.name}
+                                  </a>
+                                  <span className="font-mono text-[11px] text-muted-foreground">
+                                    /{board.slug}
+                                  </span>
+                                </div>
+                                <p
+                                  dir="auto"
+                                  className="mt-0.5 mb-0 line-clamp-1 text-xs text-muted-foreground"
+                                >
+                                  {board.summary}
+                                </p>
+                              </div>
+                            </div>
 
-          {/* Owner-only Installation Write Limits */}
-          <section className="flex flex-col gap-3">
-            <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-              {t("community.manage.limitsHeading")}
-            </h2>
-            <form
-              onSubmit={(event) => void handleSaveLimits(event)}
-              className="flex flex-col gap-4 border-t border-border/60 pt-4"
-            >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="community-limit-account-max"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    {t("community.manage.accountMaxLabel")}
-                  </label>
-                  <Input
-                    id="community-limit-account-max"
-                    type="number"
-                    min={1}
-                    max={1000}
-                    required
-                    value={accountMax}
-                    onChange={(event) => {
-                      setLimitDraft((current) => ({ ...current, accountMax: event.target.value }));
-                      setLimitsSaved(false);
-                    }}
-                    disabled={busyKey !== null}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="community-limit-account-window"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    {t("community.manage.accountWindowLabel")}
-                  </label>
-                  <Input
-                    id="community-limit-account-window"
-                    type="number"
-                    min={1}
-                    max={86400}
-                    required
-                    value={accountWindowSec}
-                    onChange={(event) => {
-                      setLimitDraft((current) => ({
-                        ...current,
-                        accountWindowSec: event.target.value,
-                      }));
-                      setLimitsSaved(false);
-                    }}
-                    disabled={busyKey !== null}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="community-limit-board-max"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    {t("community.manage.boardMaxLabel")}
-                  </label>
-                  <Input
-                    id="community-limit-board-max"
-                    type="number"
-                    min={1}
-                    max={5000}
-                    required
-                    value={boardMax}
-                    onChange={(event) => {
-                      setLimitDraft((current) => ({ ...current, boardMax: event.target.value }));
-                      setLimitsSaved(false);
-                    }}
-                    disabled={busyKey !== null}
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="community-limit-board-window"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    {t("community.manage.boardWindowLabel")}
-                  </label>
-                  <Input
-                    id="community-limit-board-window"
-                    type="number"
-                    min={1}
-                    max={86400}
-                    required
-                    value={boardWindowSec}
-                    onChange={(event) => {
-                      setLimitDraft((current) => ({
-                        ...current,
-                        boardWindowSec: event.target.value,
-                      }));
-                      setLimitsSaved(false);
-                    }}
-                    disabled={busyKey !== null}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                <Button type="submit" size="sm" disabled={busyKey !== null}>
-                  {busyKey === "limits" && <Spinner />}
-                  <span>{t("community.manage.saveLimits")}</span>
-                </Button>
-                {limitsSaved && (
-                  <span
-                    role="status"
-                    className="inline-flex items-center gap-1 text-xs text-primary"
-                  >
-                    <Check className="size-3.5" aria-hidden="true" />
-                    {t("community.auth.saved")}
-                  </span>
+                            <div className="flex items-center gap-1.5 text-xs">
+                              <span
+                                aria-hidden="true"
+                                className={`size-1.5 shrink-0 rounded-full ${statusDot}`}
+                              />
+                              <span className="font-medium text-foreground/90">{statusLabel}</span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                              <span>{t(`community.manage.votingMode.${board.votingMode}`)}</span>
+                            </div>
+
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                              {board.maintainers.length === 0 ? (
+                                <span className="text-muted-foreground/60">—</span>
+                              ) : (
+                                board.maintainers.map((maintainer) => (
+                                  <Badge
+                                    key={maintainer.handle}
+                                    variant="outline"
+                                    className="gap-1 pr-0.5 font-normal"
+                                  >
+                                    <span dir="auto" className="max-w-24 truncate">
+                                      {maintainer.displayName}
+                                    </span>
+                                    {isOwner && (
+                                      <IconButton
+                                        size="icon-xs"
+                                        label={t("community.manage.revokeMaintainer", {
+                                          name: maintainer.displayName,
+                                        })}
+                                        disabled={busyKey !== null}
+                                        onClick={() =>
+                                          void runAction(
+                                            `rev-${board.id}-${maintainer.handle}`,
+                                            () =>
+                                              revokeBoardMaintainer({
+                                                boardId: board.id,
+                                                participantHandle: maintainer.handle,
+                                              }),
+                                            t("community.auth.saved"),
+                                          )
+                                        }
+                                      >
+                                        <UserMinus />
+                                      </IconButton>
+                                    )}
+                                  </Badge>
+                                ))
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center justify-end gap-0.5">
+                              <IconButton
+                                label={`${t("community.tabs.feedback")} · ${board.name}`}
+                                onClick={() => onNavigate(publicHref)}
+                              >
+                                <ArrowUpRight />
+                              </IconButton>
+                              <IconButton
+                                label={`${t("community.manage.editBoard")} · ${board.name}`}
+                                onClick={() => setEditBoardId(board.id)}
+                              >
+                                <Pencil />
+                              </IconButton>
+                              {isOwner && (
+                                <IconButton
+                                  label={`${t("community.manage.grantMaintainer")} · ${board.name}`}
+                                  onClick={() => setGrantBoardId(board.id)}
+                                >
+                                  <UserPlus />
+                                </IconButton>
+                              )}
+                              <IconButton
+                                label={`${t("shell.settingsNav.section.general")} · ${board.name}`}
+                                onClick={() => onNavigate(detailHref)}
+                              >
+                                <ChevronRight />
+                              </IconButton>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                ) : (
+                  <Empty className="border-t border-border/60 py-12">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <Inbox />
+                      </EmptyMedia>
+                      <EmptyTitle>{t("community.manage.noBoards")}</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
                 )}
-              </div>
-            </form>
-          </section>
-        </>
-      )}
+              </section>
+            )}
 
-      <Separator />
+            {activeSection === "accounts" && isOwner && (
+              <section className="flex flex-col gap-3">
+                <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
+                  {filteredParticipants.map((participant) => {
+                    const initial =
+                      Array.from(participant.displayName.trim())[0]?.toUpperCase() ?? "?";
+                    return (
+                      <li
+                        key={participant.handle}
+                        className="flex flex-wrap items-center justify-between gap-3 py-3.5"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground ring-1 ring-border/70"
+                          >
+                            {initial}
+                          </span>
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span
+                              dir="auto"
+                              className="truncate text-sm font-medium text-foreground"
+                            >
+                              {participant.displayName}
+                            </span>
+                            <span className="font-mono text-xs text-muted-foreground">
+                              @{participant.handle}
+                            </span>
+                            <Badge variant={participant.isOwner ? "secondary" : "outline"}>
+                              {participant.isOwner
+                                ? t("community.manage.roleOwner")
+                                : t("community.manage.roleMember")}
+                            </Badge>
+                            {participant.suspended && (
+                              <Badge variant="destructive">
+                                {t("community.manage.suspendedBadge")}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {participant.isOwner ? (
+                            <IconButton
+                              label={t("community.manage.revokeOwner", {
+                                name: participant.displayName,
+                              })}
+                              disabled={busyKey !== null}
+                              onClick={() =>
+                                void runAction(`revoke-owner-${participant.handle}`, () =>
+                                  revokeOwner({ participantHandle: participant.handle }),
+                                )
+                              }
+                            >
+                              <ShieldMinus />
+                            </IconButton>
+                          ) : (
+                            <IconButton
+                              label={t("community.manage.grantOwner", {
+                                name: participant.displayName,
+                              })}
+                              disabled={busyKey !== null || participant.suspended}
+                              onClick={() =>
+                                void runAction(`grant-owner-${participant.handle}`, () =>
+                                  grantOwner({ participantHandle: participant.handle }),
+                                )
+                              }
+                            >
+                              <ShieldPlus />
+                            </IconButton>
+                          )}
+                          <IconButton
+                            label={
+                              participant.suspended
+                                ? t("community.manage.restoreAccount", {
+                                    name: participant.displayName,
+                                  })
+                                : t("community.manage.suspendAccount", {
+                                    name: participant.displayName,
+                                  })
+                            }
+                            disabled={busyKey !== null}
+                            onClick={() =>
+                              setModerationAction({
+                                title: participant.suspended
+                                  ? t("community.moderation.actions.reinstateInstallation")
+                                  : t("community.moderation.actions.suspendInstallation"),
+                                targetSummary: `${participant.displayName} (@${participant.handle})`,
+                                destructive: !participant.suspended,
+                                onConfirm: async (reason) => {
+                                  await setParticipantSuspension({
+                                    participantHandle: participant.handle,
+                                    suspended: !participant.suspended,
+                                    reason,
+                                  });
+                                },
+                              })
+                            }
+                          >
+                            {participant.suspended ? <UserCheck /> : <UserX />}
+                          </IconButton>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {hasMoreParticipants && (
+                  <div className="py-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={loadingMoreParticipants}
+                      onClick={() => void handleLoadMoreParticipants()}
+                    >
+                      {loadingMoreParticipants
+                        ? t("community.state.loading")
+                        : t("community.feedback.loadMore")}
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
 
-      {/* Notification Delivery Status & Retries */}
-      <NotificationDeliveriesSection
-        boardSlug={filter.board ?? undefined}
-        status={filter.deliveryStatus}
-        needle={needle}
-        onNavigate={onNavigate}
-      />
+            {activeSection === "limits" && isOwner && (
+              <section className="flex max-w-2xl flex-col gap-4">
+                <form
+                  onSubmit={(event) => void handleSaveLimits(event)}
+                  className="flex flex-col border-t border-border/60"
+                >
+                  <div className="divide-y divide-border/60">
+                    <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                      <label
+                        htmlFor="community-limit-account-max"
+                        className="text-sm font-medium text-foreground"
+                      >
+                        {t("community.manage.accountMaxLabel")}
+                      </label>
+                      <Input
+                        id="community-limit-account-max"
+                        type="number"
+                        min={1}
+                        max={1000}
+                        required
+                        value={accountMax}
+                        onChange={(event) => {
+                          setLimitDraft((current) => ({
+                            ...current,
+                            accountMax: event.target.value,
+                          }));
+                          setLimitsSaved(false);
+                        }}
+                        disabled={busyKey !== null}
+                        className="w-full tabular-nums sm:w-36"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                      <label
+                        htmlFor="community-limit-account-window"
+                        className="text-sm font-medium text-foreground"
+                      >
+                        {t("community.manage.accountWindowLabel")}
+                      </label>
+                      <Input
+                        id="community-limit-account-window"
+                        type="number"
+                        min={1}
+                        max={86400}
+                        required
+                        value={accountWindowSec}
+                        onChange={(event) => {
+                          setLimitDraft((current) => ({
+                            ...current,
+                            accountWindowSec: event.target.value,
+                          }));
+                          setLimitsSaved(false);
+                        }}
+                        disabled={busyKey !== null}
+                        className="w-full tabular-nums sm:w-36"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                      <label
+                        htmlFor="community-limit-board-max"
+                        className="text-sm font-medium text-foreground"
+                      >
+                        {t("community.manage.boardMaxLabel")}
+                      </label>
+                      <Input
+                        id="community-limit-board-max"
+                        type="number"
+                        min={1}
+                        max={5000}
+                        required
+                        value={boardMax}
+                        onChange={(event) => {
+                          setLimitDraft((current) => ({
+                            ...current,
+                            boardMax: event.target.value,
+                          }));
+                          setLimitsSaved(false);
+                        }}
+                        disabled={busyKey !== null}
+                        className="w-full tabular-nums sm:w-36"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                      <label
+                        htmlFor="community-limit-board-window"
+                        className="text-sm font-medium text-foreground"
+                      >
+                        {t("community.manage.boardWindowLabel")}
+                      </label>
+                      <Input
+                        id="community-limit-board-window"
+                        type="number"
+                        min={1}
+                        max={86400}
+                        required
+                        value={boardWindowSec}
+                        onChange={(event) => {
+                          setLimitDraft((current) => ({
+                            ...current,
+                            boardWindowSec: event.target.value,
+                          }));
+                          setLimitsSaved(false);
+                        }}
+                        disabled={busyKey !== null}
+                        className="w-full tabular-nums sm:w-36"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 border-t border-border/60 pt-4">
+                    <Button type="submit" size="sm" disabled={busyKey !== null}>
+                      {busyKey === "limits" && <Spinner />}
+                      <span>{t("community.manage.saveLimits")}</span>
+                    </Button>
+                    {limitsSaved && (
+                      <span
+                        role="status"
+                        className="inline-flex items-center gap-1 text-xs text-primary"
+                      >
+                        <Check className="size-3.5" aria-hidden="true" />
+                        {t("community.auth.saved")}
+                      </span>
+                    )}
+                  </div>
+                </form>
+              </section>
+            )}
 
-      <Separator />
+            {activeSection === "notifications" && (
+              <NotificationDeliveriesSection
+                boardSlug={filter.board ?? undefined}
+                status={filter.deliveryStatus}
+                needle={needle}
+                showHeading={false}
+                onNavigate={onNavigate}
+              />
+            )}
 
-      {/* Restricted Audit Trail */}
-      <AuditTrailSection
-        boardId={activeFilterBoard?.id}
-        action={filter.action ?? undefined}
-        needle={needle}
-        fallbackEntries={overview.auditLogs}
-      />
+            {activeSection === "audit" && (
+              <AuditTrailSection
+                boardId={activeFilterBoard?.id}
+                action={filter.action ?? undefined}
+                needle={needle}
+                showHeading={false}
+                fallbackEntries={overview.auditLogs}
+              />
+            )}
+          </div>
+        </div>
+      </div>
 
       <ModerationReasonDialog
         request={moderationAction}
@@ -2319,7 +2865,7 @@ function AuthenticatedManagementView({
 
   if (access.suspended) {
     return (
-      <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+      <section className="flex flex-1 flex-col gap-5">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
           {t("community.manage.heading")}
@@ -2334,7 +2880,7 @@ function AuthenticatedManagementView({
 
   if (!access.hasOwner) {
     return (
-      <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+      <section className="flex flex-1 flex-col gap-5">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
           {t("community.manage.heading")}
@@ -2347,7 +2893,7 @@ function AuthenticatedManagementView({
   const hasGrant = access.isOwner || access.maintainerBoardIds.length > 0;
   if (!hasGrant) {
     return (
-      <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+      <section className="flex flex-1 flex-col gap-5">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
           {t("community.manage.heading")}
@@ -2402,7 +2948,7 @@ export function ManagementView({
 
   if (!viewer.authenticated) {
     return (
-      <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+      <section className="flex flex-1 flex-col gap-5">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
           {t("community.manage.heading")}

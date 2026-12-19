@@ -1,14 +1,16 @@
-import { register as registerBetterAuth } from "@convex-dev/better-auth/test";
+import {
+  communityConvexModules as modules,
+  extractMagicLinkUrl,
+  registerConvexAuth,
+  signInMemberWithMagicLink,
+} from "../scripts/test-convex-auth";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { communityAuthBasePath } from "./auth.config";
 import { COMMUNITY_ATTACHMENTS_BASE_PATH } from "./policy";
 import schema from "./schema";
-
-const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 
 const siteUrl = "https://community.example.test";
 const convexSiteUrl = "https://community-convex.example.test";
@@ -28,13 +30,6 @@ const resendPayloadSchema = z.object({
   text: z.string(),
   headers: z.record(z.string(), z.string()).optional(),
 });
-
-const sessionResponseSchema = z
-  .object({
-    session: z.object({ id: z.string(), token: z.string(), userId: z.string() }),
-    user: z.object({ id: z.string(), email: z.string(), name: z.string() }),
-  })
-  .nullable();
 
 const errorDataSchema = z.object({
   code: z.string(),
@@ -68,7 +63,7 @@ function createHarness() {
     process.env[key] = value;
   }
 
-  const sentOtpMail: CapturedMail[] = [];
+  const sentLinks: string[] = [];
   const sentNotificationMail: CapturedMail[] = [];
 
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -85,7 +80,8 @@ function createHarness() {
       if (idempotencyKey) {
         sentNotificationMail.push(record);
       } else {
-        sentOtpMail.push(record);
+        const link = extractMagicLinkUrl(parsed.text);
+        if (link) sentLinks.push(link);
       }
       return new Response(JSON.stringify({ id: `mail_${Date.now()}` }), {
         status: 200,
@@ -96,66 +92,24 @@ function createHarness() {
   });
 
   const t = convexTest(schema, modules);
-  registerBetterAuth(t);
+  registerConvexAuth(t);
 
-  const signInWithEmailOtp = async (email: string, displayName?: string) => {
-    const startRes = await t.fetch(`${communityAuthBasePath}/email-otp/send-verification-otp`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: siteUrl,
-      },
-      body: JSON.stringify({ email, type: "sign-in" }),
-    });
-    expect(startRes.status).toBe(200);
-    const startBody = z.object({ challenge: z.string() }).parse(await startRes.json());
-    const lastMail = sentOtpMail[sentOtpMail.length - 1];
-    const otp = lastMail?.text.match(/\b(\d{6})\b/)?.[1];
-    if (!otp) throw new Error("OTP not found in captured email");
-
-    const verifyRes = await t.fetch(`${communityAuthBasePath}/sign-in/email-otp`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: siteUrl,
-      },
-      body: JSON.stringify({ email, otp, challenge: startBody.challenge }),
-    });
-    expect(verifyRes.status).toBe(200);
-    const cookie = verifyRes.headers
-      .getSetCookie()
-      .map((entry) => entry.split(";")[0] ?? "")
-      .filter(Boolean)
-      .join("; ");
-    if (!cookie) throw new Error("Expected session cookie from Better Auth");
-
-    const sessionRes = await t.fetch(`${communityAuthBasePath}/get-session`, {
-      method: "GET",
-      headers: {
-        Origin: siteUrl,
-        Cookie: cookie,
-      },
-    });
-    const session = sessionResponseSchema.parse(await sessionRes.json());
-    if (!session) throw new Error("Expected active session");
-
-    const identity = t.withIdentity({
-      subject: session.user.id,
-      sessionId: session.session.id,
-    });
-    if (displayName) {
-      await identity.mutation(api.participants.updateDisplayName, { displayName });
-    }
+  const signInWithMagicLink = async (email: string, displayName?: string) => {
+    const signed = await signInMemberWithMagicLink(
+      t,
+      email,
+      sentLinks,
+      displayName ? { displayName } : undefined,
+    );
     return {
-      userId: session.user.id,
-      email: session.user.email,
-      cookie,
-      asUser: identity,
+      userId: signed.authUserId,
+      email,
+      asUser: signed.client,
     };
   };
 
   const bootstrapOwnerAndBoard = async () => {
-    const owner = await signInWithEmailOtp("owner@example.test", "Portal Owner");
+    const owner = await signInWithMagicLink("owner@example.test", "Portal Owner");
     const issued = await t.mutation(internal.access.issueBootstrapToken, {});
     await owner.asUser.mutation(api.access.claimOwnerBootstrap, { token: issued.token });
     await owner.asUser.mutation(api.access.updateInstallationSettings, {
@@ -252,7 +206,7 @@ function createHarness() {
   return {
     t,
     sentNotificationMail,
-    signInWithEmailOtp,
+    signInWithMagicLink,
     bootstrapOwnerAndBoard,
     seedAttachment,
     drainImmediateScheduledWork,
@@ -270,7 +224,7 @@ describe("Community duplicate consolidation and canonical resolution", () => {
     const {
       t,
       sentNotificationMail,
-      signInWithEmailOtp,
+      signInWithMagicLink,
       bootstrapOwnerAndBoard,
       seedAttachment,
       drainImmediateScheduledWork,
@@ -278,10 +232,10 @@ describe("Community duplicate consolidation and canonical resolution", () => {
     const { owner, board } = await bootstrapOwnerAndBoard();
     const boardId = board.id;
 
-    const alice = await signInWithEmailOtp("alice@example.test", "Alice");
-    const bob = await signInWithEmailOtp("bob@example.test", "Bob");
-    const carol = await signInWithEmailOtp("carol@example.test", "Carol");
-    const dave = await signInWithEmailOtp("dave@example.test", "Dave");
+    const alice = await signInWithMagicLink("alice@example.test", "Alice");
+    const bob = await signInWithMagicLink("bob@example.test", "Bob");
+    const carol = await signInWithMagicLink("carol@example.test", "Carol");
+    const dave = await signInWithMagicLink("dave@example.test", "Dave");
 
     // Destination item in "planned" status (must be preserved after merge).
     const dest = await alice.asUser.mutation(api.portal.submitFeedback, {
@@ -582,7 +536,7 @@ describe("Community duplicate consolidation and canonical resolution", () => {
 
   it("rejects self, cross-board, cyclic, hidden, incompatible, and stale merges and collapses chains", async () => {
     vi.useFakeTimers();
-    const { t, signInWithEmailOtp, bootstrapOwnerAndBoard, drainImmediateScheduledWork } =
+    const { t, signInWithMagicLink, bootstrapOwnerAndBoard, drainImmediateScheduledWork } =
       createHarness();
     const { owner, board } = await bootstrapOwnerAndBoard();
     const otherBoard = await owner.asUser.mutation(api.access.createBoard, {
@@ -591,7 +545,7 @@ describe("Community duplicate consolidation and canonical resolution", () => {
       summary: "Mobile feedback",
       categories: ["General"],
     });
-    const member = await signInWithEmailOtp("member@example.test", "Member");
+    const member = await signInWithMagicLink("member@example.test", "Member");
 
     const itemA = await member.asUser.mutation(api.portal.submitFeedback, {
       boardId: board.id,
@@ -798,17 +752,17 @@ describe("Community duplicate consolidation and canonical resolution", () => {
     const {
       t,
       sentNotificationMail,
-      signInWithEmailOtp,
+      signInWithMagicLink,
       bootstrapOwnerAndBoard,
       drainImmediateScheduledWork,
     } = createHarness();
     const { owner, board } = await bootstrapOwnerAndBoard();
     const boardId = board.id;
 
-    const u1 = await signInWithEmailOtp("u1@example.test", "User One");
-    const u2 = await signInWithEmailOtp("u2@example.test", "User Two");
-    const u3 = await signInWithEmailOtp("u3@example.test", "User Three");
-    const u4 = await signInWithEmailOtp("u4@example.test", "User Four");
+    const u1 = await signInWithMagicLink("u1@example.test", "User One");
+    const u2 = await signInWithMagicLink("u2@example.test", "User Two");
+    const u3 = await signInWithMagicLink("u3@example.test", "User Three");
+    const u4 = await signInWithMagicLink("u4@example.test", "User Four");
 
     const dest = await u1.asUser.mutation(api.portal.submitFeedback, {
       boardId,

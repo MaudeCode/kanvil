@@ -1,6 +1,7 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { components } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { authComponent } from "./authComponent";
 import { readCommunityAuthConfig } from "./authEnv";
 import {
   convexId,
@@ -215,17 +216,24 @@ async function loadAuthenticatedActorState(
   };
 }
 
-// Single authoritative actor resolver. Always reads live Convex identity, participant suspension,
-// board-scoped suspensions, installation owner roles, and board-scoped grants on every query and mutation.
+// Single authoritative actor resolver. Always reads live Convex Auth session, participant
+// suspension, board-scoped suspensions, installation owner roles, and board-scoped grants.
 export async function resolveActor(ctx: CommunityDbCtx): Promise<ResolvedActor> {
-  const authUser = await authComponent.safeGetAuthUser(ctx);
-  if (!authUser) {
+  const authUserId = await getAuthUserId(ctx, components.auth);
+  if (!authUserId) {
     return guestActor();
   }
-  return await loadAuthenticatedActorState(ctx, convexId(authUser), {
-    emailVerified: authUser.emailVerified,
-    authName: authUser.name ?? null,
-    authImage: authUser.image ?? null,
+  const participantId = ctx.db.normalizeId("participants", authUserId);
+  const participant = participantId
+    ? await ctx.db.get(participantId)
+    : await ctx.db
+        .query("participants")
+        .withIndex("by_auth_user_id", (q) => q.eq("authUserId", authUserId))
+        .unique();
+  return await loadAuthenticatedActorState(ctx, authUserId, {
+    emailVerified: participant?.emailVerified ?? false,
+    authName: participant?.displayName ?? null,
+    authImage: participant?.avatarUrl ?? null,
   });
 }
 
@@ -345,7 +353,7 @@ export async function ensureParticipantRecord(
     handle: generatePublicHandle(),
     displayName: sanitizePublicDisplayName(actor.authName),
     ...(avatarUrl ? { avatarUrl } : {}),
-    emailCodeEnabled: false,
+    emailLinkEnabled: false,
     createdAt: nowMs,
     updatedAt: nowMs,
   });

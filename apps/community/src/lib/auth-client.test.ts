@@ -4,12 +4,16 @@ import {
   clearPrivateCommunityAuthCache,
   COMMUNITY_AUTH_ERROR_STORAGE_KEY,
   COMMUNITY_AUTH_STORAGE_PREFIX,
+  COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY,
+  COMMUNITY_PENDING_OAUTH_STORAGE_KEY,
   COMMUNITY_PENDING_SUBMIT_STORAGE_KEY,
-  extractOtpChallenge,
   formatCommunityError,
   mapCommunityAuthError,
+  readPendingMagicLink,
   sanitizeReturnPath,
+  savePendingMagicLink,
 } from "./auth-client.ts";
+import { getSeededBoard, seedCachedBoards } from "./portal-cache.ts";
 
 describe("community auth client helpers", () => {
   it("preserves safe local return paths with board filters while refusing external redirects", () => {
@@ -18,9 +22,13 @@ describe("community auth client helpers", () => {
     );
     expect(
       sanitizeReturnPath(
-        "/xenon?status=shipped&ott=secret&error=access_denied&error_description=x",
+        "/xenon?status=shipped&convexAuthCode=secret&convexAuthError=access_denied&error=access_denied&error_description=x",
       ),
     ).toBe("/xenon?status=shipped");
+    // Generic non-auth query params like `code` or `mode` are preserved.
+    expect(sanitizeReturnPath("/xenon?status=shipped&code=demo&mode=compact")).toBe(
+      "/xenon?status=shipped&code=demo&mode=compact",
+    );
     expect(sanitizeReturnPath("https://evil.example/phish")).toBe("/");
     expect(sanitizeReturnPath("//evil.example/phish")).toBe("/");
     expect(sanitizeReturnPath("/\\evil.example/phish")).toBe("/");
@@ -30,11 +38,7 @@ describe("community auth client helpers", () => {
 
   it("maps known auth errors to localized non-leaking messages and clears only private auth storage on sign-out", () => {
     expect(mapCommunityAuthError("access_denied")).toBe(t("community.auth.error.cancelled"));
-    expect(mapCommunityAuthError("OTP_EXPIRED")).toBe(t("community.auth.error.expired"));
-    expect(mapCommunityAuthError("INVALID_OTP")).toBe(t("community.auth.error.invalidCode"));
-    expect(mapCommunityAuthError("TOO_MANY_ATTEMPTS")).toBe(
-      t("community.auth.error.tooManyAttempts"),
-    );
+    expect(mapCommunityAuthError("expired")).toBe(t("community.auth.error.expired"));
     expect(mapCommunityAuthError("RATE_LIMITED")).toBe(t("community.auth.error.rateLimited"));
     expect(mapCommunityAuthError("EMAIL_DELIVERY_FAILED")).toBe(
       t("community.auth.error.deliveryFailed"),
@@ -44,6 +48,32 @@ describe("community auth client helpers", () => {
       t("community.auth.error.linkedElsewhere"),
     );
     expect(mapCommunityAuthError("sign_out_failed")).toBe(t("community.auth.error.signOutFailed"));
+    expect(mapCommunityAuthError("AUTH_CANCELLED")).toBe(t("community.auth.error.cancelled"));
+    expect(mapCommunityAuthError("ERROR_CEREMONY_ABORTED")).toBe(
+      t("community.auth.error.cancelled"),
+    );
+    expect(mapCommunityAuthError("INVALID_EMAIL")).toBe(t("community.auth.error.invalidEmail"));
+    expect(mapCommunityAuthError("MISSING_SECRET")).toBe(
+      t("community.auth.error.magicLinkWrongBrowser"),
+    );
+    expect(mapCommunityAuthError("INVALID_CHALLENGE")).toBe(
+      t("community.auth.error.magicLinkInvalid"),
+    );
+    expect(mapCommunityAuthError("UNKNOWN_CREDENTIAL")).toBe(
+      t("community.auth.error.passkeyNotFound"),
+    );
+    expect(mapCommunityAuthError("CHALLENGE_EXPIRED")).toBe(t("community.auth.error.expired"));
+    expect(mapCommunityAuthError("PROTOCOL_ERROR")).toBe(t("community.auth.error.passkeyFailed"));
+    expect(mapCommunityAuthError("EMAIL_TAKEN")).toBe(t("community.auth.error.linkedElsewhere"));
+    expect(mapCommunityAuthError("PASSKEY_NOT_FOUND")).toBe(
+      t("community.auth.error.passkeyNotFound"),
+    );
+    expect(mapCommunityAuthError("ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED")).toBe(
+      t("community.auth.error.passkeyAlreadyRegistered"),
+    );
+    expect(mapCommunityAuthError("AUTHENTICATION_FAILED")).toBe(
+      t("community.auth.error.passkeyFailed"),
+    );
     expect(mapCommunityAuthError("raw provider stack trace")).toBe(
       t("community.auth.error.providerFailed"),
     );
@@ -79,12 +109,15 @@ describe("community auth client helpers", () => {
 
     const localStore = new Map<string, string>([
       [`${COMMUNITY_AUTH_STORAGE_PREFIX}_cookie`, '{"token":"secret"}'],
-      [`${COMMUNITY_AUTH_STORAGE_PREFIX}_session_data`, '{"user":{"email":"a@b.test"}}'],
+      [COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY, '{"browserSecret":"s"}'],
+      [`__convexAuthJWT_${COMMUNITY_AUTH_STORAGE_PREFIX}`, "jwt-token"],
+      [`__convexAuthRefreshToken_${COMMUNITY_AUTH_STORAGE_PREFIX}`, "refresh-token"],
       ["kanvil-community-theme", "dark"],
     ]);
     const sessionStore = new Map<string, string>([
       [COMMUNITY_AUTH_ERROR_STORAGE_KEY, "access_denied"],
       [COMMUNITY_PENDING_SUBMIT_STORAGE_KEY, "xenon"],
+      [COMMUNITY_PENDING_OAUTH_STORAGE_KEY, '{"provider":"github"}'],
     ]);
     const localMock = {
       get length() {
@@ -101,13 +134,44 @@ describe("community auth client helpers", () => {
       },
     };
 
+    seedCachedBoards([{ slug: "xenon", name: "Xenon", summary: "Browser" }]);
+    expect(getSeededBoard("xenon")?.name).toBe("Xenon");
     clearPrivateCommunityAuthCache(localMock, sessionMock);
+    expect(getSeededBoard("xenon")).toBeUndefined();
     expect([...localStore.keys()]).toEqual(["kanvil-community-theme"]);
     expect(sessionStore.size).toBe(0);
+  });
 
-    expect(extractOtpChallenge({ success: true, challenge: "  abc123  " })).toBe("abc123");
-    expect(extractOtpChallenge({ success: true, challenge: "   " })).toBeNull();
-    expect(extractOtpChallenge({ success: true })).toBeNull();
-    expect(extractOtpChallenge(null)).toBeNull();
+  it("retains the last 3 magic-link browser secrets so resending does not break the first email", () => {
+    const store = new Map<string, string>();
+    const originalWindow = globalThis.window;
+    const mockStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      value: { localStorage: mockStorage },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      savePendingMagicLink({ browserSecret: "s1", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserSecret: "s2", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserSecret: "s3", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserSecret: "s4", mode: "sign-in", returnPath: "/xenon" });
+      const pending = readPendingMagicLink();
+      expect(pending?.browserSecrets).toEqual(["s4", "s3", "s2"]);
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

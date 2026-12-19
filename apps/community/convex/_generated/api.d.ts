@@ -17,8 +17,8 @@ import type * as access from "../access.js";
 import type * as attachmentActions from "../attachmentActions.js";
 import type * as attachments from "../attachments.js";
 import type * as auth from "../auth.js";
-import type * as authComponent from "../authComponent.js";
 import type * as authEnv from "../authEnv.js";
+import type * as authMail from "../authMail.js";
 import type * as authz from "../authz.js";
 import type * as canonical from "../canonical.js";
 import type * as comments from "../comments.js";
@@ -50,8 +50,8 @@ declare const fullApi: ApiFromModules<{
   attachmentActions: typeof attachmentActions;
   attachments: typeof attachments;
   auth: typeof auth;
-  authComponent: typeof authComponent;
   authEnv: typeof authEnv;
+  authMail: typeof authMail;
   authz: typeof authz;
   canonical: typeof canonical;
   comments: typeof comments;
@@ -79,5 +79,9 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 export declare const components: {
-  betterAuth: import("@convex-dev/better-auth/_generated/component.js").ComponentApi<"betterAuth">;
+  auth: import("@convex-dev/auth/_generated/component").ComponentApi<"auth">;
+  authEmail: import("@convex-dev/auth/components/email/_generated/component.js").ComponentApi<"authEmail">;
+  authPasskey: import("@convex-dev/auth/components/passkey/_generated/component.js").ComponentApi<"authPasskey">;
+  authGithub: import("@convex-dev/auth/components/github/_generated/component.js").ComponentApi<"authGithub">;
+  authGoogle: import("@convex-dev/auth/components/google/_generated/component.js").ComponentApi<"authGoogle">;
 };

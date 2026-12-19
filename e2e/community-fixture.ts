@@ -16,6 +16,10 @@ import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
+  COMMUNITY_OAUTH_CODE_PARAM,
+  COMMUNITY_OAUTH_ERROR_PARAM,
+} from "../apps/community/convex/authEnv.ts";
+import {
   exampleBoards,
   exampleFeedbackItems,
   type AttachmentContentType,
@@ -264,12 +268,20 @@ interface SessionState {
   pendingResponses: (() => void)[];
 }
 
+interface FixturePasskey {
+  id: string;
+  userId: string;
+  credentialID: string;
+  name?: string;
+  createdAt: number;
+}
+
 interface FixtureUser {
   id: string;
   handle: string;
   email: string;
   displayName: string;
-  emailCodeEnabled: boolean;
+  emailLinkEnabled: boolean;
   suspended: boolean;
   suspendedReason?: string;
   linkedProviders: { providerId: "github" | "google"; accountId: string; linkedAt: number }[];
@@ -458,9 +470,24 @@ interface FixtureSession {
 
 interface PendingOAuthFlow {
   provider: "github" | "google";
-  linkUserId: string | null;
-  callbackURL: string;
-  errorCallbackURL: string;
+  redirectTo: string;
+  linkUserId?: string;
+}
+
+interface FixtureOAuthTicket {
+  provider: "github" | "google";
+  state: string;
+  accountId: string;
+  email: string;
+  name: string;
+  linkUserId?: string;
+}
+
+interface FixtureMagicLinkChallenge {
+  code: string;
+  email: string;
+  purpose: "sign-in" | "link";
+  userId?: string;
 }
 
 export interface ScriptedOAuthOutcome {
@@ -561,7 +588,12 @@ export interface CommunityFixture {
   grantBoardMaintainerLive: (boardSlug: string, handle: string) => void;
   getBoardItems: (boardSlug: string) => readonly FeedbackItem[];
   setNextOAuthOutcome: (outcome: ScriptedOAuthOutcome) => void;
-  getEmailCodes: () => readonly { email: string; purpose: string; code: string }[];
+  getEmailLinks: () => readonly {
+    email: string;
+    purpose: "sign-in" | "link";
+    code: string;
+    url: string;
+  }[];
   getNotificationEmails: () => readonly {
     to: string;
     subject: string;
@@ -609,24 +641,19 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-  }
-  if (chunks.length === 0) return {};
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return {};
-  }
-}
-
 function makeFakeJwt(userId: string, sessionId: string, sessionToken: string): string {
+  const nowSec = Math.floor(Date.now() / 1000);
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub: userId, sessionId, sessionToken })).toString(
-    "base64url",
-  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: sessionId,
+      userId,
+      sessionId,
+      sessionToken,
+      iat: nowSec,
+      exp: nowSec + 3600,
+    }),
+  ).toString("base64url");
   return `${header}.${payload}.fixture-sig`;
 }
 
@@ -647,20 +674,8 @@ function parseFakeJwtSessionToken(token: string | undefined): string | null {
 function extractSessionTokenFromHeaders(req: IncomingMessage): string | null {
   const auth = req.headers.authorization;
   if (typeof auth === "string" && auth.startsWith("Bearer ")) {
-    return auth.slice("Bearer ".length).trim();
-  }
-  const cookieHeader =
-    (typeof req.headers["better-auth-cookie"] === "string"
-      ? req.headers["better-auth-cookie"]
-      : undefined) ??
-    (typeof req.headers.cookie === "string" ? req.headers.cookie : undefined) ??
-    "";
-  for (const part of cookieHeader.split(";")) {
-    const [key, ...rest] = part.trim().split("=");
-    if (key?.includes("session_token")) {
-      const val = rest.join("=").trim();
-      return val || null;
-    }
+    const raw = auth.slice("Bearer ".length).trim();
+    return parseFakeJwtSessionToken(raw) ?? raw;
   }
   return null;
 }
@@ -669,7 +684,12 @@ export async function startCommunityFixture(
   distDir: string,
   options: {
     holdInitialQuery?: boolean;
-    authMethods?: { providers: readonly ("github" | "google")[]; emailCode: boolean };
+    authMethods?: {
+      providers: readonly ("github" | "google")[];
+      emailLink: boolean;
+      passkey?: boolean;
+    };
+    host?: "127.0.0.1" | "localhost";
     stateFile?: string;
   } = {},
 ): Promise<CommunityFixture> {
@@ -748,21 +768,31 @@ export async function startCommunityFixture(
     boardWriteLimitMax: 100,
     boardWriteLimitWindowMs: 60_000,
   };
-  const authMethods = options.authMethods ?? {
+  const rawAuthMethods = options.authMethods ?? {
     providers: ["github", "google"] as const,
-    emailCode: true,
+    emailLink: true,
+    passkey: true,
+  };
+  const authMethods = {
+    providers: rawAuthMethods.providers,
+    emailLink: rawAuthMethods.emailLink,
+    passkey:
+      rawAuthMethods.passkey ?? (rawAuthMethods.providers.length > 0 || rawAuthMethods.emailLink),
   };
   const sessions = new Set<SessionState>();
   const usersById = new Map<string, FixtureUser>();
+  const passkeysById = new Map<string, FixturePasskey>();
+  let passkeySeq = 0;
+  const passkeyChallenges = new Map<
+    string,
+    { type: "registration" | "authentication"; userId?: string }
+  >();
   const authSessionsByToken = new Map<string, FixtureSession>();
   const pendingOAuth = new Map<string, PendingOAuthFlow>();
-  const ottMap = new Map<string, string>();
-  const signInOtpChallenges = new Map<
-    string,
-    { code: string | null; email: string; attempts: number; maxAttempts: number }
-  >();
-  const linkOtpStore = new Map<string, { code: string; email: string }>();
-  const emailCodes: { email: string; purpose: string; code: string }[] = [];
+  const oauthTickets = new Map<string, FixtureOAuthTicket>();
+  const pendingMagicLinks = new Map<string, FixtureMagicLinkChallenge>();
+  const emailLinks: { email: string; purpose: "sign-in" | "link"; code: string; url: string }[] =
+    [];
   const fixtureSubscriptions: {
     id: string;
     boardId: string;
@@ -1090,7 +1120,7 @@ export async function startCommunityFixture(
         handle: z.string(),
         email: z.string(),
         displayName: z.string(),
-        emailCodeEnabled: z.boolean(),
+        emailLinkEnabled: z.boolean(),
         suspended: z.boolean(),
         suspendedReason: z.string().optional(),
         linkedProviders: z.array(
@@ -1193,7 +1223,7 @@ export async function startCommunityFixture(
         handle: user.handle,
         email: user.email,
         displayName: user.displayName,
-        emailCodeEnabled: user.emailCodeEnabled,
+        emailLinkEnabled: user.emailLinkEnabled,
         suspended: user.suspended,
         linkedProviders: [...user.linkedProviders],
         ...(user.suspendedReason !== undefined ? { suspendedReason: user.suspendedReason } : {}),
@@ -2119,12 +2149,20 @@ export async function startCommunityFixture(
       };
     }
 
+    if (udfPath === "auth:isAuthenticated") {
+      return {
+        ok: true as const,
+        value: resolveSessionByToken(wsSession.sessionToken) !== null,
+      };
+    }
+
     if (udfPath === "auth:methods") {
       return {
         ok: true as const,
         value: {
           providers: authMethods.providers.map((id) => ({ id })),
-          emailCode: authMethods.emailCode,
+          emailLink: authMethods.emailLink,
+          passkey: authMethods.passkey,
         },
       };
     }
@@ -2138,6 +2176,14 @@ export async function startCommunityFixture(
         };
       }
       const hasOwner = ownerIds.size > 0 || bootstrappedAt !== undefined;
+      const viewerPasskeys = Array.from(passkeysById.values())
+        .filter((entry) => entry.userId === resolved.user.id)
+        .toSorted((a, b) => b.createdAt - a.createdAt)
+        .map((entry) => ({
+          id: entry.id,
+          ...(entry.name ? { name: entry.name } : {}),
+          createdAt: entry.createdAt,
+        }));
       return {
         ok: true as const,
         value: {
@@ -2147,11 +2193,12 @@ export async function startCommunityFixture(
             displayName: resolved.user.displayName,
           },
           email: resolved.user.email,
-          emailCodeEnabled: resolved.user.emailCodeEnabled,
+          emailLinkEnabled: resolved.user.emailLinkEnabled,
           linkedProviders: resolved.user.linkedProviders.map(({ providerId, linkedAt }) => ({
             providerId,
             linkedAt,
           })),
+          passkeys: viewerPasskeys,
           access: {
             suspended: resolved.user.suspended,
             isOwner: isUserOwner(resolved.user),
@@ -2733,7 +2780,7 @@ export async function startCommunityFixture(
         ok: true as const,
         value: {
           ...prefs,
-          mailConfigured: authMethods.emailCode,
+          mailConfigured: authMethods.emailLink,
         },
       };
     }
@@ -2934,7 +2981,7 @@ export async function startCommunityFixture(
       return {
         ok: true as const,
         value: {
-          mailConfigured: authMethods.emailCode,
+          mailConfigured: authMethods.emailLink,
           counts,
           entries: filtered.slice(0, limit).map((entry) => ({
             id: entry.id,
@@ -3291,8 +3338,7 @@ export async function startCommunityFixture(
       "Access-Control-Allow-Origin": staticOrigin,
       "Access-Control-Allow-Credentials": "true",
       ...(includeMethods ? { "Access-Control-Allow-Methods": "GET, POST, OPTIONS" } : {}),
-      "Access-Control-Allow-Headers": "Content-Type, Better-Auth-Cookie, Authorization",
-      "Access-Control-Expose-Headers": "Set-Better-Auth-Cookie",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
     };
   }
 
@@ -3425,349 +3471,38 @@ export async function startCommunityFixture(
       return;
     }
 
-    if (pathname === "/api/community-auth/get-session") {
-      const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
-      if (!resolved) {
-        sendJson(req, res, 200, null);
-        return;
-      }
-      sendJson(req, res, 200, {
-        session: resolved.session,
-        user: {
-          id: resolved.user.id,
-          email: resolved.user.email,
-          name: resolved.user.displayName,
-          emailVerified: true,
-        },
-      });
-      return;
-    }
-
-    if (pathname === "/api/community-auth/convex/token") {
-      const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
-      if (!resolved) {
-        sendJson(req, res, 401, { code: "UNAUTHORIZED" });
-        return;
-      }
-      sendJson(req, res, 200, {
-        token: makeFakeJwt(resolved.user.id, resolved.session.id, resolved.session.token),
-      });
-      return;
-    }
-
-    if (pathname === "/api/community-auth/sign-out" && req.method === "POST") {
-      const token = extractSessionTokenFromHeaders(req);
-      if (token) {
-        authSessionsByToken.delete(token);
-      }
-      for (const ws of sessions) {
-        if (ws.sessionToken === token) ws.sessionToken = null;
-      }
-      pushAllSessions();
-      sendJson(
-        req,
-        res,
-        200,
-        { success: true },
-        { "Set-Better-Auth-Cookie": "kanvil-community.session_token=; Max-Age=0; Path=/" },
-      );
-      return;
-    }
-
-    if (
-      (pathname === "/api/community-auth/sign-in/social" ||
-        pathname === "/api/community-auth/link-social") &&
-      req.method === "POST"
-    ) {
-      const body = z
-        .object({
-          provider: z.enum(["github", "google"]),
-          callbackURL: z.string().optional(),
-          errorCallbackURL: z.string().optional(),
-          disableRedirect: z.boolean().optional(),
-        })
-        .safeParse(await readJsonBody(req));
-      if (!body.success || !authMethods.providers.includes(body.data.provider)) {
-        sendJson(req, res, 403, { code: "PROVIDER_NOT_CONFIGURED" });
-        return;
-      }
-      let linkUserId: string | null = null;
-      if (pathname.endsWith("/link-social")) {
-        const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
-        if (!resolved) {
-          sendJson(req, res, 401, { code: "UNAUTHORIZED" });
-          return;
-        }
-        linkUserId = resolved.user.id;
-      }
-      const state = randomBytes(8).toString("hex");
-      pendingOAuth.set(state, {
-        provider: body.data.provider,
-        linkUserId,
-        callbackURL: new URL(body.data.callbackURL ?? "/", staticOrigin).toString(),
-        errorCallbackURL: new URL(body.data.errorCallbackURL ?? "/", staticOrigin).toString(),
-      });
-      sendJson(req, res, 200, {
-        url: `${convexUrl}/fake-oauth/${body.data.provider}?state=${state}`,
-        redirect: !body.data.disableRedirect,
-      });
-      return;
-    }
-
     if (pathname.startsWith("/fake-oauth/")) {
       const state = url.searchParams.get("state") ?? "";
       const flow = pendingOAuth.get(state);
       pendingOAuth.delete(state);
       if (!flow) {
-        res.writeHead(302, { Location: `${staticOrigin}/?error=state_mismatch` });
+        res.writeHead(302, {
+          Location: `${staticOrigin}/?${COMMUNITY_OAUTH_ERROR_PARAM}=state_mismatch`,
+        });
         res.end();
         return;
       }
       const outcome = nextOAuthOutcome;
       if (outcome.error) {
-        const errUrl = new URL(flow.errorCallbackURL);
-        errUrl.searchParams.set("error", outcome.error);
+        const errUrl = new URL(flow.redirectTo);
+        errUrl.searchParams.set(COMMUNITY_OAUTH_ERROR_PARAM, outcome.error);
         res.writeHead(302, { Location: errUrl.toString() });
         res.end();
         return;
       }
-      const accountId = outcome.accountId ?? `${flow.provider}-1`;
-      const email = (outcome.email ?? "member@example.test").trim().toLowerCase();
-      const displayName = outcome.name ?? "Synthetic Member";
-
-      if (flow.linkUserId) {
-        const target = usersById.get(flow.linkUserId);
-        const existingOwner = findUserByProvider(flow.provider, accountId);
-        if (!target || (existingOwner && existingOwner.id !== target.id)) {
-          const errUrl = new URL(flow.errorCallbackURL);
-          errUrl.searchParams.set("error", "account_already_linked_to_different_user");
-          res.writeHead(302, { Location: errUrl.toString() });
-          res.end();
-          return;
-        }
-        if (!target.linkedProviders.some((entry) => entry.providerId === flow.provider)) {
-          target.linkedProviders.push({
-            providerId: flow.provider,
-            accountId,
-            linkedAt: Date.now(),
-          });
-        }
-        pushAllSessions();
-        const redirectUrl = new URL(flow.callbackURL);
-        res.writeHead(302, { Location: redirectUrl.toString() });
-        res.end();
-        return;
-      }
-
-      let user = findUserByProvider(flow.provider, accountId);
-      if (!user) {
-        const emailOwner = findUserByEmail(email);
-        if (emailOwner) {
-          const errUrl = new URL(flow.errorCallbackURL);
-          errUrl.searchParams.set("error", "account_not_linked");
-          res.writeHead(302, { Location: errUrl.toString() });
-          res.end();
-          return;
-        }
-        userSeq += 1;
-        user = {
-          id: `user_${userSeq}`,
-          handle: `p_${userSeq.toString(16).padStart(8, "0")}`,
-          email,
-          displayName,
-          emailCodeEnabled: false,
-          suspended: false,
-          linkedProviders: [{ providerId: flow.provider, accountId, linkedAt: Date.now() }],
-        };
-        usersById.set(user.id, user);
-      }
-      const session = createSessionFor(user);
-      const ott = `ott_${randomBytes(12).toString("hex")}`;
-      ottMap.set(ott, session.token);
-      const redirectUrl = new URL(flow.callbackURL);
-      redirectUrl.searchParams.set("ott", ott);
+      const ticketCode = `oauth_${randomBytes(16).toString("hex")}`;
+      oauthTickets.set(ticketCode, {
+        provider: flow.provider,
+        state,
+        accountId: outcome.accountId ?? `${flow.provider}-1`,
+        email: (outcome.email ?? "member@example.test").trim().toLowerCase(),
+        name: outcome.name ?? "Synthetic Member",
+        ...(flow.linkUserId ? { linkUserId: flow.linkUserId } : {}),
+      });
+      const redirectUrl = new URL(flow.redirectTo);
+      redirectUrl.searchParams.set(COMMUNITY_OAUTH_CODE_PARAM, ticketCode);
       res.writeHead(302, { Location: redirectUrl.toString() });
       res.end();
-      return;
-    }
-
-    if (
-      pathname === "/api/community-auth/cross-domain/one-time-token/verify" &&
-      req.method === "POST"
-    ) {
-      const body = z.object({ token: z.string() }).safeParse(await readJsonBody(req));
-      const sessionToken = body.success ? ottMap.get(body.data.token) : undefined;
-      if (!body.success || !sessionToken) {
-        sendJson(req, res, 400, { code: "INVALID_TOKEN" });
-        return;
-      }
-      ottMap.delete(body.data.token);
-      const resolved = resolveSessionByToken(sessionToken);
-      if (!resolved) {
-        sendJson(req, res, 400, { code: "INVALID_TOKEN" });
-        return;
-      }
-      sendJson(
-        req,
-        res,
-        200,
-        {
-          session: resolved.session,
-          user: {
-            id: resolved.user.id,
-            email: resolved.user.email,
-            name: resolved.user.displayName,
-            emailVerified: true,
-          },
-        },
-        {
-          "Set-Better-Auth-Cookie": `kanvil-community.session_token=${resolved.session.token}; Path=/; HttpOnly`,
-        },
-      );
-      return;
-    }
-
-    if (
-      pathname === "/api/community-auth/email-otp/send-verification-otp" &&
-      req.method === "POST"
-    ) {
-      if (!authMethods.emailCode) {
-        sendJson(req, res, 403, { code: "EMAIL_CODES_UNAVAILABLE" });
-        return;
-      }
-      const body = z
-        .object({ email: z.email(), type: z.enum(["sign-in", "email-verification"]) })
-        .safeParse(await readJsonBody(req));
-      if (!body.success) {
-        sendJson(req, res, 400, { code: "INVALID_REQUEST" });
-        return;
-      }
-      const normalized = body.data.email.trim().toLowerCase();
-      if (body.data.type === "sign-in") {
-        const challenge = randomBytes(32).toString("hex");
-        const existing = findUserByEmail(normalized);
-        if (existing && !existing.emailCodeEnabled) {
-          signInOtpChallenges.set(challenge, {
-            code: null,
-            email: normalized,
-            attempts: 0,
-            maxAttempts: 3,
-          });
-          sendJson(req, res, 200, { success: true, challenge });
-          return;
-        }
-        const code = String(100000 + (((emailCodes.length + 1) * 13579) % 899999));
-        signInOtpChallenges.set(challenge, {
-          code,
-          email: normalized,
-          attempts: 0,
-          maxAttempts: 3,
-        });
-        emailCodes.push({ email: normalized, purpose: body.data.type, code });
-        sendJson(req, res, 200, { success: true, challenge });
-        return;
-      }
-      const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
-      if (!resolved || resolved.user.email !== normalized) {
-        sendJson(req, res, 403, { code: "FORBIDDEN" });
-        return;
-      }
-      const code = String(100000 + (((emailCodes.length + 1) * 13579) % 899999));
-      linkOtpStore.set(normalized, {
-        code,
-        email: normalized,
-      });
-      emailCodes.push({ email: normalized, purpose: body.data.type, code });
-      sendJson(req, res, 200, { success: true });
-      return;
-    }
-
-    if (pathname === "/api/community-auth/sign-in/email-otp" && req.method === "POST") {
-      const body = z
-        .object({ email: z.email(), otp: z.string(), challenge: z.string().min(1).optional() })
-        .safeParse(await readJsonBody(req));
-      if (!body.success) {
-        sendJson(req, res, 400, { code: "INVALID_OTP" });
-        return;
-      }
-      const normalized = body.data.email.trim().toLowerCase();
-      const challenge = body.data.challenge?.trim();
-      const record = challenge ? signInOtpChallenges.get(challenge) : undefined;
-      if (!challenge || !record || record.email !== normalized) {
-        sendJson(req, res, 400, { code: "INVALID_OTP" });
-        return;
-      }
-      if (record.attempts >= record.maxAttempts) {
-        sendJson(req, res, 403, { code: "TOO_MANY_ATTEMPTS" });
-        return;
-      }
-      if (!record.code || record.code !== body.data.otp.trim()) {
-        record.attempts += 1;
-        sendJson(req, res, 400, { code: "INVALID_OTP" });
-        return;
-      }
-      signInOtpChallenges.delete(challenge);
-      let user = findUserByEmail(normalized);
-      if (!user) {
-        userSeq += 1;
-        user = {
-          id: `user_${userSeq}`,
-          handle: `p_${userSeq.toString(16).padStart(8, "0")}`,
-          email: normalized,
-          displayName: "Community member",
-          emailCodeEnabled: true,
-          suspended: false,
-          linkedProviders: [],
-        };
-        usersById.set(user.id, user);
-      } else if (!user.emailCodeEnabled) {
-        sendJson(req, res, 400, { code: "INVALID_OTP" });
-        return;
-      }
-      const session = createSessionFor(user);
-      sendJson(
-        req,
-        res,
-        200,
-        {
-          token: session.token,
-          user: {
-            id: user.id,
-            email: user.email,
-            name: user.displayName,
-            emailVerified: true,
-          },
-        },
-        {
-          "Set-Better-Auth-Cookie": `kanvil-community.session_token=${session.token}; Path=/; HttpOnly`,
-        },
-      );
-      return;
-    }
-
-    if (pathname === "/api/community-auth/email-otp/verify-email" && req.method === "POST") {
-      const resolved = resolveSessionByToken(extractSessionTokenFromHeaders(req));
-      const body = z
-        .object({ email: z.email(), otp: z.string() })
-        .safeParse(await readJsonBody(req));
-      if (!resolved || !body.success) {
-        sendJson(req, res, 400, { code: "INVALID_OTP" });
-        return;
-      }
-      const normalized = body.data.email.trim().toLowerCase();
-      if (resolved.user.email !== normalized) {
-        sendJson(req, res, 403, { code: "FORBIDDEN" });
-        return;
-      }
-      const record = linkOtpStore.get(normalized);
-      if (!record || record.code !== body.data.otp.trim()) {
-        sendJson(req, res, 400, { code: "INVALID_OTP" });
-        return;
-      }
-      linkOtpStore.delete(normalized);
-      resolved.user.emailCodeEnabled = true;
-      pushAllSessions();
-      sendJson(req, res, 200, { status: true });
       return;
     }
 
@@ -3890,6 +3625,691 @@ export async function startCommunityFixture(
             });
             pushAllSessions();
           };
+
+          const makeTokenBundle = (authSession: FixtureSession, user: FixtureUser) => ({
+            accessToken: makeFakeJwt(user.id, authSession.id, authSession.token),
+            refreshToken: authSession.token,
+            refreshTokenExpiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+            userId: user.id,
+          });
+
+          if (message.udfPath === "auth:refreshSession") {
+            const arg = z.object({ refreshToken: z.string() }).safeParse(message.args?.[0]);
+            const resolved = arg.success ? resolveSessionByToken(arg.data.refreshToken) : null;
+            if (!resolved) {
+              finishMutation({ kind: "noSession" });
+              return;
+            }
+            finishMutation({
+              kind: "rotated",
+              tokens: makeTokenBundle(resolved.session, resolved.user),
+            });
+            return;
+          }
+
+          if (message.udfPath === "auth:signOut") {
+            const arg = z
+              .object({ refreshToken: z.string().optional() })
+              .safeParse(message.args?.[0]);
+            const tokenToRevoke =
+              (arg.success ? arg.data.refreshToken : undefined) ?? session.sessionToken;
+            if (tokenToRevoke) {
+              authSessionsByToken.delete(tokenToRevoke);
+              for (const ws of sessions) {
+                if (ws.sessionToken === tokenToRevoke) ws.sessionToken = null;
+              }
+            }
+            finishMutation(null);
+            return;
+          }
+
+          if (message.udfPath === "auth:ensureParticipant") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              finishMutation(null);
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            finishMutation({
+              handle: resolved.user.handle,
+              displayName: resolved.user.displayName,
+            });
+            return;
+          }
+
+          if (
+            message.udfPath === "auth:startSignInWithGithub" ||
+            message.udfPath === "auth:startSignInWithGoogle" ||
+            message.udfPath === "auth:startLinkWithGithub" ||
+            message.udfPath === "auth:startLinkWithGoogle"
+          ) {
+            const provider: "github" | "google" = message.udfPath.endsWith("Github")
+              ? "github"
+              : "google";
+            const isLink = message.udfPath.includes("Link");
+            if (!authMethods.providers.includes(provider)) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "provider_not_configured",
+                "This sign-in method is not enabled.",
+              );
+              return;
+            }
+            let linkUserId: string | undefined;
+            if (isLink) {
+              const resolved = resolveSessionByToken(session.sessionToken);
+              if (!resolved) {
+                mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+                return;
+              }
+              if (resolved.user.suspended) {
+                mutationFailure(
+                  socket,
+                  message.requestId,
+                  "account_suspended",
+                  "This account is suspended.",
+                );
+                return;
+              }
+              linkUserId = resolved.user.id;
+            }
+            const arg = z.object({ redirectTo: z.string() }).safeParse(message.args?.[0]);
+            const redirectTo = arg.success ? arg.data.redirectTo : staticOrigin;
+            const state = randomBytes(12).toString("hex");
+            pendingOAuth.set(state, {
+              provider,
+              redirectTo: new URL(redirectTo, staticOrigin).toString(),
+              ...(linkUserId ? { linkUserId } : {}),
+            });
+            finishMutation({
+              redirect: `${convexUrl}/fake-oauth/${provider}?state=${state}`,
+              state,
+            });
+            return;
+          }
+
+          if (
+            message.udfPath === "auth:completeSignInWithGithub" ||
+            message.udfPath === "auth:completeSignInWithGoogle"
+          ) {
+            const provider: "github" | "google" = message.udfPath.endsWith("Github")
+              ? "github"
+              : "google";
+            const arg = z
+              .object({ code: z.string(), state: z.string() })
+              .safeParse(message.args?.[0]);
+            const ticket = arg.success ? oauthTickets.get(arg.data.code) : undefined;
+            if (
+              !arg.success ||
+              !ticket ||
+              ticket.provider !== provider ||
+              ticket.state !== arg.data.state
+            ) {
+              finishMutation({ status: "error", userError: { error: "INVALID_CODE" } });
+              return;
+            }
+            oauthTickets.delete(arg.data.code);
+            let user = findUserByProvider(provider, ticket.accountId);
+            if (!user) {
+              const existingByEmail = findUserByEmail(ticket.email);
+              if (existingByEmail) {
+                finishMutation({ status: "error", userError: { error: "ACCOUNT_NOT_LINKED" } });
+                return;
+              }
+              userSeq += 1;
+              user = {
+                id: `user_${userSeq}`,
+                handle: `p_${userSeq.toString(16).padStart(8, "0")}`,
+                email: ticket.email,
+                displayName: ticket.name,
+                emailLinkEnabled: false,
+                suspended: false,
+                linkedProviders: [
+                  { providerId: provider, accountId: ticket.accountId, linkedAt: Date.now() },
+                ],
+              };
+              usersById.set(user.id, user);
+            }
+            const authSession = createSessionFor(user);
+            finishMutation({
+              status: "complete",
+              tokens: makeTokenBundle(authSession, user),
+            });
+            return;
+          }
+
+          if (
+            message.udfPath === "auth:completeLinkWithGithub" ||
+            message.udfPath === "auth:completeLinkWithGoogle"
+          ) {
+            const provider: "github" | "google" = message.udfPath.endsWith("Github")
+              ? "github"
+              : "google";
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              finishMutation({ status: "error", userError: { error: "UNAUTHORIZED" } });
+              return;
+            }
+            if (resolved.user.suspended) {
+              finishMutation({ status: "error", userError: { error: "ACCOUNT_SUSPENDED" } });
+              return;
+            }
+            const arg = z
+              .object({ code: z.string(), state: z.string() })
+              .safeParse(message.args?.[0]);
+            const ticket = arg.success ? oauthTickets.get(arg.data.code) : undefined;
+            if (
+              !arg.success ||
+              !ticket ||
+              ticket.provider !== provider ||
+              ticket.state !== arg.data.state ||
+              !ticket.linkUserId
+            ) {
+              finishMutation({ status: "error", userError: { error: "INVALID_CODE" } });
+              return;
+            }
+            if (ticket.linkUserId !== resolved.user.id) {
+              finishMutation({ status: "error", userError: { error: "UNAUTHORIZED" } });
+              return;
+            }
+            oauthTickets.delete(arg.data.code);
+            const existingOwner = findUserByProvider(provider, ticket.accountId);
+            if (existingOwner && existingOwner.id !== resolved.user.id) {
+              finishMutation({
+                status: "error",
+                userError: { error: "ACCOUNT_ALREADY_LINKED_TO_DIFFERENT_USER" },
+              });
+              return;
+            }
+            if (!resolved.user.linkedProviders.some((entry) => entry.providerId === provider)) {
+              resolved.user.linkedProviders.push({
+                providerId: provider,
+                accountId: ticket.accountId,
+                linkedAt: Date.now(),
+              });
+            }
+            finishMutation({ status: "complete" });
+            return;
+          }
+
+          if (message.udfPath === "auth:sendEmailMagicLink") {
+            if (!authMethods.emailLink) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "email_links_unavailable",
+                "Email sign-in links are not enabled.",
+              );
+              return;
+            }
+            const arg = z.object({ email: z.string() }).safeParse(message.args?.[0]);
+            const normalized = arg.success ? arg.data.email.trim().toLowerCase() : "";
+            if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+              finishMutation({ success: false, userError: { error: "INVALID_EMAIL" } });
+              return;
+            }
+            const browserSecret = randomBytes(24).toString("base64url");
+            const existing = findUserByEmail(normalized);
+            if (existing && !existing.emailLinkEnabled) {
+              finishMutation({ success: true, browserSecret });
+              return;
+            }
+            const code = randomBytes(24).toString("base64url");
+            pendingMagicLinks.set(browserSecret, {
+              code,
+              email: normalized,
+              purpose: "sign-in",
+            });
+            emailLinks.push({
+              email: normalized,
+              purpose: "sign-in",
+              code,
+              url: `${staticOrigin}/sign-in-with-link?code=${encodeURIComponent(code)}`,
+            });
+            finishMutation({ success: true, browserSecret });
+            return;
+          }
+
+          if (message.udfPath === "auth:signInWithEmailMagicLink") {
+            const arg = z
+              .object({ emailCode: z.string(), browserSecret: z.string() })
+              .safeParse(message.args?.[0]);
+            const pending = arg.success ? pendingMagicLinks.get(arg.data.browserSecret) : undefined;
+            if (!arg.success || !pending || pending.purpose !== "sign-in") {
+              finishMutation({ status: "error", userError: { error: "INVALID_CHALLENGE" } });
+              return;
+            }
+            if (pending.code !== arg.data.emailCode) {
+              finishMutation({ status: "error", userError: { error: "INCORRECT_CODE" } });
+              return;
+            }
+            pendingMagicLinks.delete(arg.data.browserSecret);
+            let user = findUserByEmail(pending.email);
+            if (!user) {
+              userSeq += 1;
+              user = {
+                id: `user_${userSeq}`,
+                handle: `p_${userSeq.toString(16).padStart(8, "0")}`,
+                email: pending.email,
+                displayName: "Community member",
+                emailLinkEnabled: true,
+                suspended: false,
+                linkedProviders: [],
+              };
+              usersById.set(user.id, user);
+            } else if (!user.emailLinkEnabled) {
+              finishMutation({ status: "error", userError: { error: "INVALID_CHALLENGE" } });
+              return;
+            }
+            const authSession = createSessionFor(user);
+            finishMutation({
+              status: "complete",
+              tokens: makeTokenBundle(authSession, user),
+            });
+            return;
+          }
+
+          if (message.udfPath === "auth:startLinkEmail") {
+            if (!authMethods.emailLink) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "email_links_unavailable",
+                "Email sign-in links are not enabled.",
+              );
+              return;
+            }
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const browserSecret = randomBytes(24).toString("base64url");
+            const code = randomBytes(24).toString("base64url");
+            pendingMagicLinks.set(browserSecret, {
+              code,
+              email: resolved.user.email,
+              purpose: "link",
+              userId: resolved.user.id,
+            });
+            emailLinks.push({
+              email: resolved.user.email,
+              purpose: "link",
+              code,
+              url: `${staticOrigin}/sign-in-with-link?mode=link&code=${encodeURIComponent(code)}`,
+            });
+            finishMutation({ success: true, browserSecret });
+            return;
+          }
+
+          if (message.udfPath === "auth:completeLinkEmail") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({ emailCode: z.string(), browserSecret: z.string() })
+              .safeParse(message.args?.[0]);
+            const pending = arg.success ? pendingMagicLinks.get(arg.data.browserSecret) : undefined;
+            if (!arg.success || !pending || pending.purpose !== "link") {
+              finishMutation({ status: "error", userError: { error: "INVALID_CHALLENGE" } });
+              return;
+            }
+            if (pending.userId !== resolved.user.id) {
+              finishMutation({ status: "error", userError: { error: "WRONG_USER" } });
+              return;
+            }
+            if (pending.code !== arg.data.emailCode) {
+              finishMutation({ status: "error", userError: { error: "INCORRECT_CODE" } });
+              return;
+            }
+            pendingMagicLinks.delete(arg.data.browserSecret);
+            resolved.user.emailLinkEnabled = true;
+            finishMutation({ status: "complete" });
+            return;
+          }
+
+          if (message.udfPath === "auth:startPasskeySignIn") {
+            if (!authMethods.passkey) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "passkeys_unavailable",
+                "Passkey sign-in is not enabled.",
+              );
+              return;
+            }
+            const rpId = new URL(staticOrigin).hostname;
+            const challenge = randomBytes(32).toString("base64url");
+            passkeyChallenges.set(challenge, { type: "authentication" });
+            finishMutation({
+              options: {
+                challenge,
+                timeout: 540_000,
+                rpId,
+                allowCredentials: [],
+                userVerification: "required",
+              },
+            });
+            return;
+          }
+
+          if (message.udfPath === "auth:finishPasskeySignIn") {
+            if (!authMethods.passkey) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "passkeys_unavailable",
+                "Passkey sign-in is not enabled.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                response: z.object({
+                  id: z.string().min(1),
+                  response: z.object({ clientDataJSON: z.string().min(1) }),
+                }),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              finishMutation({ status: "error", userError: { error: "PROTOCOL_ERROR" } });
+              return;
+            }
+            let clientData: {
+              type?: string | undefined;
+              challenge?: string | undefined;
+              origin?: string | undefined;
+            };
+            try {
+              clientData = z
+                .object({
+                  type: z.string().optional(),
+                  challenge: z.string().optional(),
+                  origin: z.string().optional(),
+                })
+                .parse(
+                  JSON.parse(
+                    Buffer.from(arg.data.response.response.clientDataJSON, "base64url").toString(
+                      "utf8",
+                    ),
+                  ),
+                );
+            } catch {
+              finishMutation({ status: "error", userError: { error: "PROTOCOL_ERROR" } });
+              return;
+            }
+            const pending = clientData.challenge
+              ? passkeyChallenges.get(clientData.challenge)
+              : undefined;
+            if (clientData.challenge) passkeyChallenges.delete(clientData.challenge);
+            if (!pending || pending.type !== "authentication") {
+              finishMutation({ status: "error", userError: { error: "CHALLENGE_EXPIRED" } });
+              return;
+            }
+            if (clientData.type !== "webauthn.get" || clientData.origin !== staticOrigin) {
+              finishMutation({ status: "error", userError: { error: "PROTOCOL_ERROR" } });
+              return;
+            }
+            const match = Array.from(passkeysById.values()).find(
+              (entry) => entry.credentialID === arg.data.response.id,
+            );
+            const user = match ? usersById.get(match.userId) : undefined;
+            if (!match || !user) {
+              finishMutation({ status: "error", userError: { error: "UNKNOWN_CREDENTIAL" } });
+              return;
+            }
+            const authSession = createSessionFor(user);
+            finishMutation({
+              status: "complete",
+              tokens: makeTokenBundle(authSession, user),
+            });
+            return;
+          }
+
+          if (message.udfPath === "auth:startAddPasskey") {
+            if (!authMethods.passkey) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "passkeys_unavailable",
+                "Passkey sign-in is not enabled.",
+              );
+              return;
+            }
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const rpId = new URL(staticOrigin).hostname;
+            const challenge = randomBytes(32).toString("base64url");
+            passkeyChallenges.set(challenge, {
+              type: "registration",
+              userId: resolved.user.id,
+            });
+            const excludeCredentials = Array.from(passkeysById.values())
+              .filter((entry) => entry.userId === resolved.user.id)
+              .map((entry) => ({
+                id: entry.credentialID,
+                type: "public-key" as const,
+              }));
+            finishMutation({
+              options: {
+                rp: { id: rpId, name: "Kanvil Community" },
+                user: {
+                  id: Buffer.from(resolved.user.id, "utf8").toString("base64url"),
+                  name: resolved.user.email,
+                  displayName: resolved.user.displayName,
+                },
+                challenge,
+                pubKeyCredParams: [
+                  { type: "public-key", alg: -7 },
+                  { type: "public-key", alg: -257 },
+                ],
+                timeout: 540_000,
+                excludeCredentials,
+                authenticatorSelection: {
+                  residentKey: "required",
+                  requireResidentKey: true,
+                  userVerification: "required",
+                },
+                attestation: "none",
+                extensions: {},
+              },
+            });
+            return;
+          }
+
+          if (message.udfPath === "auth:finishAddPasskey") {
+            if (!authMethods.passkey) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "passkeys_unavailable",
+                "Passkey sign-in is not enabled.",
+              );
+              return;
+            }
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({
+                name: z.string().optional(),
+                response: z.object({
+                  id: z.string().min(1),
+                  response: z.object({ clientDataJSON: z.string().min(1) }),
+                }),
+              })
+              .safeParse(message.args?.[0]);
+            if (!arg.success) {
+              finishMutation({ success: false, userError: { error: "PROTOCOL_ERROR" } });
+              return;
+            }
+            const trimmedName = arg.data.name?.trim();
+            if (trimmedName !== undefined && trimmedName.length > 80) {
+              finishMutation({ success: false, userError: { error: "INVALID_NAME" } });
+              return;
+            }
+            let clientData: {
+              type?: string | undefined;
+              challenge?: string | undefined;
+              origin?: string | undefined;
+            };
+            try {
+              clientData = z
+                .object({
+                  type: z.string().optional(),
+                  challenge: z.string().optional(),
+                  origin: z.string().optional(),
+                })
+                .parse(
+                  JSON.parse(
+                    Buffer.from(arg.data.response.response.clientDataJSON, "base64url").toString(
+                      "utf8",
+                    ),
+                  ),
+                );
+            } catch {
+              finishMutation({ success: false, userError: { error: "PROTOCOL_ERROR" } });
+              return;
+            }
+            const pending = clientData.challenge
+              ? passkeyChallenges.get(clientData.challenge)
+              : undefined;
+            if (clientData.challenge) passkeyChallenges.delete(clientData.challenge);
+            if (
+              !pending ||
+              pending.type !== "registration" ||
+              pending.userId !== resolved.user.id
+            ) {
+              finishMutation({ success: false, userError: { error: "CHALLENGE_EXPIRED" } });
+              return;
+            }
+            if (clientData.type !== "webauthn.create" || clientData.origin !== staticOrigin) {
+              finishMutation({ success: false, userError: { error: "PROTOCOL_ERROR" } });
+              return;
+            }
+            passkeySeq += 1;
+            const created: FixturePasskey = {
+              id: `pk_${passkeySeq}`,
+              userId: resolved.user.id,
+              credentialID: arg.data.response.id,
+              ...(trimmedName ? { name: trimmedName } : {}),
+              createdAt: fixtureNow(),
+            };
+            passkeysById.set(created.id, created);
+            finishMutation({ success: true, passkeyId: created.id });
+            return;
+          }
+
+          if (message.udfPath === "auth:renamePasskey") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z
+              .object({ passkeyId: z.string(), name: z.string() })
+              .safeParse(message.args?.[0]);
+            const trimmed = arg.success ? arg.data.name.trim() : "";
+            if (!arg.success || !trimmed || trimmed.length > 80) {
+              finishMutation({ success: false, userError: { error: "INVALID_NAME" } });
+              return;
+            }
+            const existing = passkeysById.get(arg.data.passkeyId);
+            if (!existing || existing.userId !== resolved.user.id) {
+              finishMutation({ success: false, userError: { error: "PASSKEY_NOT_FOUND" } });
+              return;
+            }
+            existing.name = trimmed;
+            finishMutation({ success: true });
+            return;
+          }
+
+          if (message.udfPath === "auth:deletePasskey") {
+            const resolved = resolveSessionByToken(session.sessionToken);
+            if (!resolved) {
+              mutationFailure(socket, message.requestId, "unauthenticated", "Sign in required.");
+              return;
+            }
+            if (resolved.user.suspended) {
+              mutationFailure(
+                socket,
+                message.requestId,
+                "account_suspended",
+                "This account is suspended.",
+              );
+              return;
+            }
+            const arg = z.object({ passkeyId: z.string() }).safeParse(message.args?.[0]);
+            const existing = arg.success ? passkeysById.get(arg.data.passkeyId) : undefined;
+            if (!arg.success || !existing || existing.userId !== resolved.user.id) {
+              finishMutation({ success: false, userError: { error: "PASSKEY_NOT_FOUND" } });
+              return;
+            }
+            passkeysById.delete(existing.id);
+            finishMutation({ success: true });
+            return;
+          }
 
           if (message.udfPath === "portal:submitFeedback") {
             const resolved = resolveSessionByToken(session.sessionToken);
@@ -6241,7 +6661,7 @@ export async function startCommunityFixture(
             fixturePreferences.set(resolved.user.id, next);
             finishMutation({
               ...next,
-              mailConfigured: authMethods.emailCode,
+              mailConfigured: authMethods.emailLink,
             });
             return;
           }
@@ -6942,7 +7362,8 @@ export async function startCommunityFixture(
   });
 
   const staticPort = await listenLoopback(staticServer);
-  staticOrigin = `http://127.0.0.1:${staticPort}`;
+  const publicHost = options.host ?? "127.0.0.1";
+  staticOrigin = `http://${publicHost}:${staticPort}`;
 
   return {
     url: `${staticOrigin}/`,
@@ -7179,8 +7600,8 @@ export async function startCommunityFixture(
     setNextOAuthOutcome(outcome: ScriptedOAuthOutcome) {
       nextOAuthOutcome = outcome;
     },
-    getEmailCodes() {
-      return emailCodes;
+    getEmailLinks() {
+      return emailLinks;
     },
     getNotificationEmails() {
       return capturedNotificationEmails;
@@ -7228,7 +7649,7 @@ export async function startCommunityFixture(
         handle: `p_${userSeq.toString(16).padStart(8, "0")}`,
         email: input.email.trim().toLowerCase(),
         displayName: input.displayName,
-        emailCodeEnabled: true,
+        emailLinkEnabled: true,
         suspended: false,
         linkedProviders: [],
       };

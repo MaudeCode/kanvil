@@ -1,7 +1,10 @@
-import { communityAuthBasePath } from "./auth.config";
 import { createResendMailAdapter, type CommunityMailAdapter } from "./mail";
 
 export type CommunitySocialProviderId = "github" | "google";
+
+// Must match `@convex-dev/auth`'s `OAUTH_CODE_PARAM` / `OAUTH_ERROR_PARAM` (`lib/oauthParams.ts`).
+export const COMMUNITY_OAUTH_CODE_PARAM = "convexAuthCode";
+export const COMMUNITY_OAUTH_ERROR_PARAM = "convexAuthError";
 
 export interface CommunityAuthEnvInput {
   readonly COMMUNITY_SITE_URL?: string | undefined;
@@ -20,7 +23,8 @@ export interface CommunityAuthEnvInput {
 
 export interface CommunityAuthMethods {
   readonly providers: readonly { readonly id: CommunitySocialProviderId }[];
-  readonly emailCode: boolean;
+  readonly emailLink: boolean;
+  readonly passkey: boolean;
 }
 
 export interface ResolvedCommunityAuthConfig {
@@ -34,6 +38,8 @@ export interface ResolvedCommunityAuthConfig {
   readonly github: { readonly clientId: string; readonly clientSecret: string } | null;
   readonly google: { readonly clientId: string; readonly clientSecret: string } | null;
   readonly mailAdapter: CommunityMailAdapter | null;
+  readonly resendApiKey: string | null;
+  readonly emailFrom: string | null;
   readonly bootstrapToken: string | null;
   readonly methods: CommunityAuthMethods;
   readonly callbacks: {
@@ -151,7 +157,7 @@ export function readCommunityAuthConfig(
   if (!siteUrlConfigured) {
     issues.push("COMMUNITY_SITE_URL must be configured as an exact http or https origin.");
   }
-  const siteUrl = parsedSiteUrl ?? "http://127.0.0.1:5174";
+  const siteUrl = parsedSiteUrl ?? "http://localhost:5174";
 
   const parsedConvexSiteUrl = parseExactHttpOrigin(env.CONVEX_SITE_URL);
   const convexSiteUrlConfigured = parsedConvexSiteUrl !== null;
@@ -201,13 +207,14 @@ export function readCommunityAuthConfig(
       ? { clientId: googleClientId, clientSecret: googleClientSecret }
       : null;
 
+  const resendApiKey = nonEmpty(env.COMMUNITY_RESEND_API_KEY);
+  const emailFrom = nonEmpty(env.COMMUNITY_EMAIL_FROM);
+  const resendApiUrl = nonEmpty(env.COMMUNITY_RESEND_API_URL);
+
   let mailAdapter: CommunityMailAdapter | null;
   if (overrides.mailAdapter !== undefined) {
     mailAdapter = overrides.mailAdapter;
   } else {
-    const resendApiKey = nonEmpty(env.COMMUNITY_RESEND_API_KEY);
-    const emailFrom = nonEmpty(env.COMMUNITY_EMAIL_FROM);
-    const resendApiUrl = nonEmpty(env.COMMUNITY_RESEND_API_URL);
     if ((resendApiKey !== null) !== (emailFrom !== null)) {
       issues.push("COMMUNITY_RESEND_API_KEY and COMMUNITY_EMAIL_FROM must be set together.");
     }
@@ -232,8 +239,6 @@ export function readCommunityAuthConfig(
   const bootstrapToken =
     rawBootstrapToken && rawBootstrapToken.length >= 32 ? rawBootstrapToken : null;
 
-  const callbackBase = convexSiteUrlConfigured ? `${convexSiteUrl}${communityAuthBasePath}` : null;
-
   return {
     siteUrl,
     siteUrlConfigured,
@@ -245,14 +250,18 @@ export function readCommunityAuthConfig(
     github,
     google,
     mailAdapter,
+    resendApiKey,
+    emailFrom,
     bootstrapToken,
     methods: {
       providers,
-      emailCode: mailAdapter !== null,
+      emailLink: mailAdapter !== null,
+      passkey:
+        siteUrlConfigured && secretConfigured && (providers.length > 0 || mailAdapter !== null),
     },
     callbacks: {
-      github: callbackBase ? `${callbackBase}/callback/github` : null,
-      google: callbackBase ? `${callbackBase}/callback/google` : null,
+      github: convexSiteUrlConfigured ? `${convexSiteUrl}/oauth/github/callback` : null,
+      google: convexSiteUrlConfigured ? `${convexSiteUrl}/oauth/google/callback` : null,
     },
     issues,
   };

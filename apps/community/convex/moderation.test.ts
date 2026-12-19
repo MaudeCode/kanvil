@@ -1,13 +1,15 @@
-import { register as registerBetterAuth } from "@convex-dev/better-auth/test";
+import {
+  communityConvexModules as modules,
+  extractMagicLinkUrl,
+  registerConvexAuth,
+  signInMemberWithMagicLink,
+} from "../scripts/test-convex-auth";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { api, internal } from "./_generated/api";
-import { communityAuthBasePath } from "./auth.config";
 import { COMMUNITY_ATTACHMENTS_BASE_PATH } from "./policy";
 import schema from "./schema";
-
-const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 
 const siteUrl = "https://community.example.test";
 const convexSiteUrl = "https://community-convex.example.test";
@@ -24,13 +26,6 @@ const resendPayloadSchema = z.object({
   to: z.array(z.string()),
   text: z.string(),
 });
-
-const sessionResponseSchema = z
-  .object({
-    session: z.object({ id: z.string(), token: z.string(), userId: z.string() }),
-    user: z.object({ id: z.string(), email: z.string(), name: z.string() }),
-  })
-  .nullable();
 
 const errorDataSchema = z.object({
   code: z.string(),
@@ -66,13 +61,13 @@ function createHarness() {
     process.env[key] = value;
   }
 
-  const sentCodes: string[] = [];
+  const sentLinks: string[] = [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const req = new Request(input, init);
     if (req.url === "https://api.resend.com/emails") {
       const parsed = resendPayloadSchema.parse(await req.json());
-      const match = /\b(\d{6})\b/.exec(parsed.text);
-      if (match?.[1]) sentCodes.push(match[1]);
+      const link = extractMagicLinkUrl(parsed.text);
+      if (link) sentLinks.push(link);
       return new Response(JSON.stringify({ id: "msg_test" }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -82,58 +77,17 @@ function createHarness() {
   });
 
   const t = convexTest(schema, modules);
-  registerBetterAuth(t);
-
-  const authFetch = (path: string, init: { method?: string; body?: unknown; cookie?: string }) =>
-    t.fetch(`${communityAuthBasePath}${path}`, {
-      method: init.method ?? "GET",
-      headers: {
-        origin: siteUrl,
-        ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
-        ...(init.cookie ? { cookie: init.cookie } : {}),
-      },
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
+  registerConvexAuth(t);
 
   async function registerVerifiedMember(email: string, displayName: string) {
-    const sendRes = await authFetch("/email-otp/send-verification-otp", {
-      method: "POST",
-      body: { email, type: "sign-in" },
-    });
-    expect(sendRes.status).toBe(200);
-    const { challenge } = z
-      .object({ success: z.literal(true), challenge: z.string().min(1) })
-      .parse(await sendRes.json());
-    const otp = sentCodes.at(-1);
-    expect(otp).toMatch(/^\d{6}$/);
-
-    const verifyRes = await authFetch("/sign-in/email-otp", {
-      method: "POST",
-      body: { email, otp, challenge },
-    });
-    expect(verifyRes.status).toBe(200);
-    const cookie = verifyRes.headers
-      .getSetCookie()
-      .map((entry) => entry.split(";")[0] ?? "")
-      .filter(Boolean)
-      .join("; ");
-
-    const sessionRes = await authFetch("/get-session", { cookie });
-    const session = sessionResponseSchema.parse(await sessionRes.json());
-    expect(session).not.toBeNull();
-
-    const client = t.withIdentity({
-      subject: session!.user.id,
-      sessionId: session!.session.id,
-    });
-    const participant = await client.mutation(api.participants.updateDisplayName, { displayName });
+    const signed = await signInMemberWithMagicLink(t, email, sentLinks, { displayName });
+    expect(signed.participant).not.toBeNull();
     return {
-      userId: session!.user.id,
-      sessionId: session!.session.id,
-      cookie,
-      handle: participant.handle,
-      displayName: participant.displayName,
-      client,
+      userId: signed.authUserId,
+      sessionId: signed.sessionId,
+      handle: signed.participant!.handle,
+      displayName: signed.participant!.displayName,
+      client: signed.client,
     };
   }
 

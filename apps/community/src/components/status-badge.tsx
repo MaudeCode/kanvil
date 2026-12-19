@@ -175,11 +175,11 @@ export function VotePill({
       onClick={(event) => event.stopPropagation()}
       className={`inline-flex shrink-0 items-center justify-center rounded-lg border font-medium tabular-nums transition-colors ${
         compact
-          ? "min-h-7 flex-row gap-0.5 px-0.5 py-0.5 text-xs"
+          ? "min-h-7 flex-row gap-0.5 px-1 py-0.5 text-xs"
           : "w-12 flex-col gap-0.5 px-1 py-1 text-xs"
       } ${
         upActive
-          ? "border-primary/45 bg-primary/8"
+          ? "border-primary/45 bg-primary/10 shadow-[0_1px_8px_-3px_color-mix(in_oklab,var(--primary)_40%,transparent)]"
           : downActive
             ? "border-destructive/40 bg-destructive/8"
             : "border-border/80 bg-background/70"

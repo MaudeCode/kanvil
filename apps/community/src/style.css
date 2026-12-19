@@ -4,30 +4,42 @@
 @import "@fontsource-variable/geist";
 @import "@kanvil/ui/tokens.css";
 
+:root {
+  --community-surface-1: oklch(0.98 0.003 260);
+  --community-surface-2: oklch(0.955 0.004 260);
+  --community-hairline: oklch(0.89 0.006 260);
+}
+
+.dark {
+  --community-surface-1: oklch(0.22 0.006 260);
+  --community-surface-2: oklch(0.26 0.007 260);
+  --community-hairline: oklch(1 0 0 / 12%);
+}
+
 .community-canvas {
   background-image:
     radial-gradient(
-      ellipse 78% 360px at 50% -110px,
-      color-mix(in oklab, var(--primary) 12%, transparent),
-      transparent 72%
+      ellipse 72% 320px at 50% -100px,
+      color-mix(in oklab, var(--primary) 13%, transparent),
+      transparent 74%
     ),
     radial-gradient(
-      ellipse 42% 240px at 85% -80px,
-      color-mix(in oklab, var(--primary) 7%, transparent),
-      transparent 70%
+      ellipse 38% 220px at 88% -70px,
+      color-mix(in oklab, var(--primary) 8%, transparent),
+      transparent 72%
     );
 }
 
 .dark .community-canvas {
   background-image:
     radial-gradient(
-      ellipse 78% 380px at 50% -120px,
-      color-mix(in oklab, var(--primary) 20%, transparent),
+      ellipse 72% 340px at 50% -110px,
+      color-mix(in oklab, var(--primary) 22%, transparent),
       transparent 74%
     ),
     radial-gradient(
-      ellipse 42% 260px at 85% -90px,
-      color-mix(in oklab, var(--primary) 11%, transparent),
+      ellipse 38% 240px at 88% -80px,
+      color-mix(in oklab, var(--primary) 12%, transparent),
       transparent 72%
     );
 }
@@ -41,4 +53,23 @@
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.28),
     0 2px 10px -3px color-mix(in oklab, var(--primary) 55%, transparent);
+}
+
+.community-surface {
+  background-color: var(--community-surface-1);
+}
+
+.community-row-highlight {
+  position: relative;
+  background-color: color-mix(in oklab, var(--primary) 6%, transparent);
+}
+
+.community-row-highlight::before {
+  content: "";
+  position: absolute;
+  inset-block: 6px;
+  left: 0;
+  width: 2px;
+  border-radius: 9999px;
+  background-color: var(--primary);
 }

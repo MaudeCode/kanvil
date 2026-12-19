@@ -45,6 +45,16 @@ export const feedbackStatuses: readonly FeedbackStatus[] = [
 export const portalViews = ["feedback", "roadmap", "changelog"] as const;
 export type PortalView = (typeof portalViews)[number];
 
+export const manageSections = [
+  "moderation",
+  "boards",
+  "accounts",
+  "limits",
+  "notifications",
+  "audit",
+] as const;
+export type ManageSection = (typeof manageSections)[number];
+
 export interface BoardFilterState {
   sort: FeedbackSort;
   q: string;
@@ -54,6 +64,8 @@ export interface BoardFilterState {
 }
 
 export interface ManageFilterState {
+  section: ManageSection;
+  boardDetailSlug?: string | null;
   q: string;
   board: string | null;
   action: CommunityAuditAction | null;
@@ -72,6 +84,7 @@ export type PortalRouteState =
   | ({ kind: "manage" } & ManageFilterState)
   | ({ kind: "following" } & FollowingFilterState)
   | { kind: "unsubscribe"; token: string }
+  | { kind: "sign-in-with-link"; code: string; mode: "sign-in" | "link" }
   | ({ kind: "board"; boardSlug: string; view: PortalView } & BoardFilterState)
   | { kind: "item"; boardSlug: string; itemSlug: string };
 
@@ -96,9 +109,19 @@ const isModerationDisposition = (value: string | null): value is ModerationDispo
 const isNotificationDeliveryStatus = (value: string | null): value is NotificationDeliveryStatus =>
   notificationDeliveryStatuses.some((candidate) => candidate === value);
 
+const isManageSection = (value: string | undefined): value is ManageSection =>
+  manageSections.some((candidate) => candidate === value);
+
 export const managePath = "/manage";
+export function manageSectionPath(section: ManageSection, boardDetailSlug?: string | null): string {
+  if (section === "boards" && boardDetailSlug) {
+    return `${managePath}/boards/${encodeURIComponent(boardDetailSlug)}`;
+  }
+  return section === "moderation" ? managePath : `${managePath}/${section}`;
+}
 export const followingPath = "/following";
 export const unsubscribePath = "/unsubscribe";
+export const signInWithLinkPath = "/sign-in-with-link";
 
 function decodeSegment(segment: string): string {
   try {
@@ -177,14 +200,34 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
     const rawType = params.get("type");
     const rawDisposition = params.get("disposition");
     const rawDeliveryStatus = params.get("deliveryStatus");
+    const action = isAuditAction(rawAction) ? rawAction : null;
+    const type = isModerationFilterType(rawType) ? rawType : null;
+    const disposition = isModerationDisposition(rawDisposition) ? rawDisposition : null;
+    const deliveryStatus = isNotificationDeliveryStatus(rawDeliveryStatus)
+      ? rawDeliveryStatus
+      : null;
+    const explicitSection = isManageSection(segments[1]) ? segments[1] : null;
+    const boardDetailSlug =
+      explicitSection === "boards" && segments[2] ? segments[2].trim() || null : null;
+    const inferredSection: ManageSection =
+      explicitSection ??
+      (type || disposition
+        ? "moderation"
+        : deliveryStatus
+          ? "notifications"
+          : action
+            ? "audit"
+            : "moderation");
     return {
       kind: "manage",
+      section: inferredSection,
+      ...(boardDetailSlug ? { boardDetailSlug } : {}),
       q,
       board: rawBoard.length > 0 ? rawBoard : null,
-      action: isAuditAction(rawAction) ? rawAction : null,
-      type: isModerationFilterType(rawType) ? rawType : null,
-      disposition: isModerationDisposition(rawDisposition) ? rawDisposition : null,
-      deliveryStatus: isNotificationDeliveryStatus(rawDeliveryStatus) ? rawDeliveryStatus : null,
+      action,
+      type,
+      disposition,
+      deliveryStatus,
     };
   }
 
@@ -202,6 +245,16 @@ export function parsePortalLocation(pathname: string, search: string): PortalRou
     return {
       kind: "unsubscribe",
       token,
+    };
+  }
+
+  if (segments[0] === "sign-in-with-link") {
+    const code = (params.get("code") ?? "").trim();
+    const mode = params.get("mode") === "link" ? "link" : "sign-in";
+    return {
+      kind: "sign-in-with-link",
+      code,
+      mode,
     };
   }
 
@@ -239,6 +292,7 @@ export function serializePortalLocation(state: PortalRouteState): string {
   }
 
   if (state.kind === "manage") {
+    const base = manageSectionPath(state.section, state.boardDetailSlug);
     if (state.q.trim()) params.set("q", state.q.trim());
     if (state.board) params.set("board", state.board);
     if (state.action) params.set("action", state.action);
@@ -246,7 +300,7 @@ export function serializePortalLocation(state: PortalRouteState): string {
     if (state.disposition) params.set("disposition", state.disposition);
     if (state.deliveryStatus) params.set("deliveryStatus", state.deliveryStatus);
     const query = params.toString();
-    return query ? `${managePath}?${query}` : managePath;
+    return query ? `${base}?${query}` : base;
   }
 
   if (state.kind === "following") {
@@ -260,6 +314,13 @@ export function serializePortalLocation(state: PortalRouteState): string {
     if (state.token.trim()) params.set("token", state.token.trim());
     const query = params.toString();
     return query ? `${unsubscribePath}?${query}` : unsubscribePath;
+  }
+
+  if (state.kind === "sign-in-with-link") {
+    if (state.mode === "link") params.set("mode", "link");
+    if (state.code.trim()) params.set("code", state.code.trim());
+    const query = params.toString();
+    return query ? `${signInWithLinkPath}?${query}` : signInWithLinkPath;
   }
 
   if (state.kind === "item") {

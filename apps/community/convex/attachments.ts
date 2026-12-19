@@ -1,9 +1,8 @@
 import { v } from "convex/values";
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { httpAction, internalMutation, internalQuery, mutation } from "./_generated/server";
-import { createAuth } from "./auth";
 import { readCommunityAuthConfig } from "./authEnv";
 import {
   assertNotSuspendedOnBoard,
@@ -1258,7 +1257,7 @@ function buildCorsHeaders(request: Request): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Headers": "Authorization, better-auth-cookie, content-type",
+    "Access-Control-Allow-Headers": "Authorization, content-type",
     "Access-Control-Allow-Methods": "GET, OPTIONS",
     Vary: "Origin",
   };
@@ -1288,30 +1287,15 @@ function responseHeaders(
 
 async function resolveHttpViewerAuthUserId(
   ctx: Parameters<Parameters<typeof httpAction>[0]>[0],
-  request: Request,
 ): Promise<string | null> {
   try {
+    // getAuthUserId's upstream type expects GenericQueryCtx["runQuery"] rather than ActionCtx["runQuery"].
     const identity = await ctx.auth.getUserIdentity();
-    if (identity?.subject) {
-      return identity.subject;
-    }
-  } catch {
-    // Fall through to session cookie resolution.
-  }
-
-  const rawCookie = request.headers.get("cookie");
-  const crossDomainCookie = request.headers.get("better-auth-cookie");
-  if (!rawCookie && !crossDomainCookie) {
-    return null;
-  }
-  try {
-    const headers = new Headers(request.headers);
-    if (crossDomainCookie && !rawCookie) {
-      headers.set("cookie", crossDomainCookie);
-    }
-    const auth = createAuth(ctx);
-    const session = await auth.api.getSession({ headers });
-    return session?.user?.id ?? null;
+    if (!identity?.subject) return null;
+    const session = await ctx.runQuery(components.auth.public.getSession, {
+      sessionId: identity.subject,
+    });
+    return session?.userId ?? null;
   } catch {
     return null;
   }
@@ -1337,7 +1321,7 @@ export const serveAttachment = httpAction(async (ctx, request) => {
     return new Response("Not found", { status: 404, headers: responseHeaders(request) });
   }
 
-  const viewerAuthUserId = await resolveHttpViewerAuthUserId(ctx, request);
+  const viewerAuthUserId = await resolveHttpViewerAuthUserId(ctx);
 
   if (rest.startsWith("staged/")) {
     const rawStagedId = rest.slice("staged/".length);

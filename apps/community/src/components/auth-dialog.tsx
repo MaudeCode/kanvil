@@ -1,11 +1,38 @@
 import { useState, type FormEvent } from "react";
-import { AlertCircle, Bell, Check, Link2, LogIn, LogOut, Mail, Shield, User } from "lucide-react";
-import { signInMethodLabels } from "@kanvil/contracts";
-import { t } from "@kanvil/contracts/i18n";
+import { useAuthActions } from "@convex-dev/auth/react";
+import type {
+  AuthenticationResponseJSON,
+  AuthenticatorTransport,
+  RegistrationResponseJSON,
+} from "@simplewebauthn/browser";
+import { useMutation } from "convex/react";
+import {
+  AlertCircle,
+  Bell,
+  Check,
+  KeyRound,
+  Link2,
+  LogIn,
+  LogOut,
+  Mail,
+  Pencil,
+  Shield,
+  Trash2,
+  User,
+  X,
+} from "lucide-react";
+import { formatDate, t } from "@kanvil/contracts/i18n";
 import { Alert, AlertDescription } from "@kanvil/ui/alert";
 import { Badge } from "@kanvil/ui/badge";
 import { Button } from "@kanvil/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@kanvil/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@kanvil/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,15 +44,24 @@ import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
 import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
+import { api } from "../../convex/_generated/api";
 import type { CommunityAuthMethods, CommunitySocialProviderId } from "../../convex/authEnv.ts";
 import type { PublicParticipant } from "../../convex/participantsHelpers.ts";
 import {
   currentSafeReturnPath,
   extractAuthErrorCode,
-  extractOtpChallenge,
+  isPasskeySupported,
   mapCommunityAuthError,
-  type CommunityAuthClient,
+  savePendingMagicLink,
+  savePendingOAuthFlow,
 } from "../lib/auth-client.ts";
+import { useToast } from "../lib/toast.tsx";
+
+export interface ViewerPasskey {
+  id: string;
+  name?: string;
+  createdAt: number;
+}
 
 export interface ViewerAccess {
   suspended: boolean;
@@ -40,15 +76,72 @@ export interface AuthenticatedViewer {
   authenticated: true;
   participant: PublicParticipant;
   email: string;
-  emailCodeEnabled: boolean;
+  emailLinkEnabled: boolean;
   linkedProviders: readonly { providerId: CommunitySocialProviderId; linkedAt: number }[];
+  passkeys?: readonly ViewerPasskey[];
   access?: ViewerAccess;
 }
 
 export type PortalViewer = { authenticated: false; participant: null } | AuthenticatedViewer;
 
+const socialProviderLabels: Record<CommunitySocialProviderId, string> = {
+  github: "GitHub",
+  google: "Google",
+};
+
 function providerName(id: CommunitySocialProviderId): string {
-  return signInMethodLabels[id] ?? id;
+  return socialProviderLabels[id] ?? id;
+}
+
+const validTransports: readonly AuthenticatorTransport[] = [
+  "ble",
+  "hybrid",
+  "internal",
+  "nfc",
+  "usb",
+];
+
+function isAuthenticatorTransport(value: string): value is AuthenticatorTransport {
+  return validTransports.some((candidate) => candidate === value);
+}
+
+function toAuthenticatorTransports(
+  transports: readonly string[] | undefined,
+): AuthenticatorTransport[] | undefined {
+  if (!transports || transports.length === 0) return undefined;
+  const filtered = transports.filter(isAuthenticatorTransport);
+  return filtered.length > 0 ? filtered : undefined;
+}
+
+function toPasskeyRegistrationPayload(response: RegistrationResponseJSON) {
+  return {
+    id: response.id,
+    rawId: response.rawId,
+    type: "public-key" as const,
+    response: {
+      clientDataJSON: response.response.clientDataJSON,
+      attestationObject: response.response.attestationObject,
+      ...(response.response.transports ? { transports: [...response.response.transports] } : {}),
+    },
+    clientExtensionResults: {},
+  };
+}
+
+function toPasskeyAuthenticationPayload(response: AuthenticationResponseJSON) {
+  return {
+    id: response.id,
+    rawId: response.rawId,
+    type: "public-key" as const,
+    response: {
+      clientDataJSON: response.response.clientDataJSON,
+      authenticatorData: response.response.authenticatorData,
+      signature: response.response.signature,
+      ...(response.response.userHandle !== undefined
+        ? { userHandle: response.response.userHandle }
+        : {}),
+    },
+    clientExtensionResults: {},
+  };
 }
 
 function ParticipantAvatar({ participant }: { participant: PublicParticipant }) {
@@ -76,19 +169,25 @@ function ParticipantAvatar({ participant }: { participant: PublicParticipant }) 
 export function AuthHeaderControls({
   methods,
   viewer,
+  activeRoute,
   onOpenSignIn,
   onOpenAccount,
   onOpenFollowing,
   onOpenManage,
+  onPrewarmFollowing,
+  onPrewarmManage,
   onSignOut,
   signingOut,
 }: {
   methods: CommunityAuthMethods | undefined;
   viewer: PortalViewer | undefined;
+  activeRoute?: "following" | "manage" | undefined;
   onOpenSignIn: () => void;
   onOpenAccount: () => void;
   onOpenFollowing?: () => void;
   onOpenManage?: () => void;
+  onPrewarmFollowing?: () => void;
+  onPrewarmManage?: () => void;
   onSignOut: () => void;
   signingOut: boolean;
 }) {
@@ -101,51 +200,89 @@ export function AuthHeaderControls({
         !access.suspended &&
         (access.isOwner || access.maintainerBoardIds.length > 0 || access.canClaimBootstrap),
       );
+    const showFollowing = Boolean(onOpenFollowing && !access?.suspended);
     return (
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <IconButton label={t("community.auth.accountMenu")}>
-              <ParticipantAvatar participant={viewer.participant} />
-            </IconButton>
-          }
-        />
-        <DropdownMenuContent align="end" className="w-52">
-          <div className="flex items-center justify-between gap-2 px-2 py-1">
-            <p dir="auto" className="m-0 truncate text-xs leading-snug font-medium text-foreground">
-              {viewer.participant.displayName}
-            </p>
-            {access?.suspended && (
-              <Badge variant="destructive">{t("community.manage.suspendedBadge")}</Badge>
+      <div className="flex items-center gap-0.5">
+        {showManage && onOpenManage && (
+          <IconButton
+            label={t("community.manage.menuItem")}
+            onClick={onOpenManage}
+            onPointerEnter={onPrewarmManage}
+            onFocus={onPrewarmManage}
+            className={
+              activeRoute === "manage"
+                ? "hidden bg-primary/10 text-primary sm:inline-flex"
+                : "hidden sm:inline-flex"
+            }
+          >
+            <Shield />
+          </IconButton>
+        )}
+        {showFollowing && onOpenFollowing && (
+          <IconButton
+            label={t("community.notifications.menuItem")}
+            onClick={onOpenFollowing}
+            onPointerEnter={onPrewarmFollowing}
+            onFocus={onPrewarmFollowing}
+            className={
+              activeRoute === "following"
+                ? "hidden bg-primary/10 text-primary sm:inline-flex"
+                : "hidden sm:inline-flex"
+            }
+          >
+            <Bell />
+          </IconButton>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <IconButton label={t("community.auth.accountMenu")}>
+                <ParticipantAvatar participant={viewer.participant} />
+              </IconButton>
+            }
+          />
+          <DropdownMenuContent align="end" className="w-52">
+            <div className="flex items-center justify-between gap-2 px-2 py-1">
+              <p
+                dir="auto"
+                className="m-0 truncate text-xs leading-snug font-medium text-foreground"
+              >
+                {viewer.participant.displayName}
+              </p>
+              {access?.suspended && (
+                <Badge variant="destructive">{t("community.manage.suspendedBadge")}</Badge>
+              )}
+            </div>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={onOpenAccount} className="gap-2">
+              <User className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span>{t("community.auth.accountSettings")}</span>
+            </DropdownMenuItem>
+            {showFollowing && onOpenFollowing && (
+              <DropdownMenuItem onClick={onOpenFollowing} className="gap-2">
+                <Bell className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span>{t("community.notifications.menuItem")}</span>
+              </DropdownMenuItem>
             )}
-          </div>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={onOpenAccount} className="gap-2">
-            <User className="size-4 text-muted-foreground" aria-hidden="true" />
-            <span>{t("community.auth.accountSettings")}</span>
-          </DropdownMenuItem>
-          {onOpenFollowing && !access?.suspended && (
-            <DropdownMenuItem onClick={onOpenFollowing} className="gap-2">
-              <Bell className="size-4 text-muted-foreground" aria-hidden="true" />
-              <span>{t("community.notifications.menuItem")}</span>
+            {showManage && onOpenManage && (
+              <DropdownMenuItem onClick={onOpenManage} className="gap-2">
+                <Shield className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span>{t("community.manage.menuItem")}</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem disabled={signingOut} onClick={onSignOut} className="gap-2">
+              <LogOut className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span>{t("community.auth.signOut")}</span>
             </DropdownMenuItem>
-          )}
-          {showManage && onOpenManage && (
-            <DropdownMenuItem onClick={onOpenManage} className="gap-2">
-              <Shield className="size-4 text-muted-foreground" aria-hidden="true" />
-              <span>{t("community.manage.menuItem")}</span>
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem disabled={signingOut} onClick={onSignOut} className="gap-2">
-            <LogOut className="size-4 text-muted-foreground" aria-hidden="true" />
-            <span>{t("community.auth.signOut")}</span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     );
   }
 
-  const hasAnyMethod = Boolean(methods && (methods.providers.length > 0 || methods.emailCode));
+  const hasAnyMethod = Boolean(
+    methods && (methods.providers.length > 0 || methods.emailLink || methods.passkey),
+  );
   if (!hasAnyMethod) return null;
 
   return (
@@ -159,7 +296,6 @@ export function AuthDialog({
   open,
   onOpenChange,
   methods,
-  authClient,
   initialError,
   onClearInitialError,
   onSignedIn,
@@ -167,109 +303,57 @@ export function AuthDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   methods: CommunityAuthMethods;
-  authClient: CommunityAuthClient;
   initialError: string | null;
   onClearInitialError: () => void;
   onSignedIn: () => void;
 }) {
+  const { setSession } = useAuthActions();
+  const startGithub = useMutation(api.auth.startSignInWithGithub);
+  const startGoogle = useMutation(api.auth.startSignInWithGoogle);
+  const sendMagicLink = useMutation(api.auth.sendEmailMagicLink);
+  const startPasskey = useMutation(api.auth.startPasskeySignIn);
+  const finishPasskey = useMutation(api.auth.finishPasskeySignIn);
+
   const [email, setEmail] = useState("");
-  const [code, setCode] = useState("");
-  const [challenge, setChallenge] = useState<string | null>(null);
-  const [step, setStep] = useState<"email" | "code">("email");
+  const [step, setStep] = useState<"email" | "sent">("email");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const displayedError = localError ?? (initialError ? mapCommunityAuthError(initialError) : null);
+  const showPasskey = methods.passkey && isPasskeySupported();
 
   function resetDialogState() {
-    setCode("");
-    setChallenge(null);
     setStep("email");
     setPendingAction(null);
     setLocalError(null);
   }
 
-  async function startSocial(provider: CommunitySocialProviderId) {
-    setPendingAction(provider);
-    setLocalError(null);
-    onClearInitialError();
-    const returnPath = currentSafeReturnPath();
-    try {
-      const result = await authClient.signIn.social({
-        provider,
-        callbackURL: returnPath,
-        errorCallbackURL: returnPath,
-        disableRedirect: true,
-      });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
-        setPendingAction(null);
-        return;
-      }
-      if (result.data && "url" in result.data && typeof result.data.url === "string") {
-        window.location.assign(result.data.url);
-        return;
-      }
-      setPendingAction(null);
-    } catch (error) {
-      setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
-      setPendingAction(null);
-    }
-  }
-
-  async function handleSendCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = email.trim();
-    if (!trimmed) return;
-    setPendingAction("send-code");
+  async function handlePasskeySignIn() {
+    setPendingAction("passkey");
     setLocalError(null);
     onClearInitialError();
     try {
-      const result = await authClient.emailOtp.sendVerificationOtp({
-        email: trimmed,
-        type: "sign-in",
+      const [{ options }, { startAuthentication }] = await Promise.all([
+        startPasskey({}),
+        import("@simplewebauthn/browser"),
+      ]);
+      const assertion = await startAuthentication({
+        optionsJSON: {
+          challenge: options.challenge,
+          timeout: options.timeout,
+          rpId: options.rpId,
+          allowCredentials: [],
+          userVerification: options.userVerification,
+        },
       });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
-        return;
-      }
-      const nextChallenge = extractOtpChallenge(result.data);
-      if (!nextChallenge) {
-        setLocalError(mapCommunityAuthError("provider_failed"));
-        return;
-      }
-      setEmail(trimmed);
-      setChallenge(nextChallenge);
-      setCode("");
-      setStep("code");
-    } catch (error) {
-      setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
-    } finally {
-      setPendingAction(null);
-    }
-  }
-
-  async function handleVerifyCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const otp = code.trim();
-    if (!otp) return;
-    if (!challenge) {
-      setLocalError(mapCommunityAuthError("otp_expired"));
-      return;
-    }
-    setPendingAction("verify-code");
-    setLocalError(null);
-    onClearInitialError();
-    try {
-      const result = await authClient.signIn.emailOtp({
-        email: email.trim(),
-        otp,
-        challenge,
+      const result = await finishPasskey({
+        response: toPasskeyAuthenticationPayload(assertion),
       });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
+      if (result.status === "error") {
+        setLocalError(mapCommunityAuthError(result.userError.error));
         return;
       }
+      await setSession(result.tokens);
       resetDialogState();
       onSignedIn();
       onOpenChange(false);
@@ -280,30 +364,71 @@ export function AuthDialog({
     }
   }
 
-  async function handleResend() {
-    setPendingAction("send-code");
+  async function startSocial(provider: CommunitySocialProviderId) {
+    setPendingAction(provider);
     setLocalError(null);
+    onClearInitialError();
+    const returnPath = currentSafeReturnPath();
+    const redirectTo = `${window.location.origin}${returnPath}`;
     try {
-      const result = await authClient.emailOtp.sendVerificationOtp({
-        email: email.trim(),
-        type: "sign-in",
+      const started =
+        provider === "github"
+          ? await startGithub({ redirectTo })
+          : await startGoogle({ redirectTo });
+      savePendingOAuthFlow({
+        provider,
+        mode: "sign-in",
+        state: started.state,
+        returnPath,
       });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
+      window.location.assign(started.redirect);
+    } catch (error) {
+      setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
+      setPendingAction(null);
+    }
+  }
+
+  async function sendLinkForEmail(targetEmail: string) {
+    setPendingAction("send-link");
+    setLocalError(null);
+    onClearInitialError();
+    const returnPath = currentSafeReturnPath();
+    try {
+      const result = await sendMagicLink({ email: targetEmail });
+      if (!result.success) {
+        setLocalError(
+          mapCommunityAuthError(
+            result.userError.error,
+            "retryAfterMs" in result.userError ? result.userError.retryAfterMs : undefined,
+          ),
+        );
         return;
       }
-      const nextChallenge = extractOtpChallenge(result.data);
-      if (!nextChallenge) {
-        setLocalError(mapCommunityAuthError("provider_failed"));
-        return;
-      }
-      setChallenge(nextChallenge);
-      setCode("");
+      savePendingMagicLink({
+        browserSecret: result.browserSecret,
+        mode: "sign-in",
+        returnPath,
+      });
+      setEmail(targetEmail);
+      setStep("sent");
     } catch (error) {
       setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
     } finally {
       setPendingAction(null);
     }
+  }
+
+  async function handleSendLink(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = email.trim();
+    if (!trimmed) return;
+    await sendLinkForEmail(trimmed);
+  }
+
+  async function handleResend() {
+    const trimmed = email.trim();
+    if (!trimmed) return;
+    await sendLinkForEmail(trimmed);
   }
 
   return (
@@ -317,9 +442,12 @@ export function AuthDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t("community.auth.signIn")}</DialogTitle>
+          <DialogTitle>{t("community.auth.signInOrCreate")}</DialogTitle>
+          {step === "email" && (
+            <DialogDescription>{t("community.auth.newAccountHint")}</DialogDescription>
+          )}
         </DialogHeader>
 
         {displayedError && (
@@ -329,7 +457,7 @@ export function AuthDialog({
           </Alert>
         )}
 
-        {methods.providers.length > 0 && (
+        {(methods.providers.length > 0 || showPasskey) && (
           <div className="flex flex-col gap-2">
             {methods.providers.map((provider) => {
               const busy = pendingAction === provider.id;
@@ -349,10 +477,26 @@ export function AuthDialog({
                 </Button>
               );
             })}
+            {showPasskey && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pendingAction !== null}
+                onClick={() => void handlePasskeySignIn()}
+                className="w-full justify-center"
+              >
+                {pendingAction === "passkey" ? (
+                  <Spinner />
+                ) : (
+                  <KeyRound className="size-4" aria-hidden="true" />
+                )}
+                <span>{t("community.auth.signInWithPasskey")}</span>
+              </Button>
+            )}
           </div>
         )}
 
-        {methods.providers.length > 0 && methods.emailCode && (
+        {(methods.providers.length > 0 || showPasskey) && methods.emailLink && (
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <Separator className="flex-1" />
             <span>{t("shell.auth.or")}</span>
@@ -360,8 +504,8 @@ export function AuthDialog({
           </div>
         )}
 
-        {methods.emailCode && step === "email" && (
-          <form onSubmit={(event) => void handleSendCode(event)} className="flex flex-col gap-3">
+        {methods.emailLink && step === "email" && (
+          <form onSubmit={(event) => void handleSendLink(event)} className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               <label htmlFor="community-auth-email" className="text-xs font-medium text-foreground">
                 {t("community.auth.emailLabel")}
@@ -370,7 +514,7 @@ export function AuthDialog({
                 id="community-auth-email"
                 name="email"
                 type="email"
-                autoComplete="email"
+                autoComplete={showPasskey ? "email webauthn" : "email"}
                 required
                 placeholder={t("community.auth.emailPlaceholder")}
                 value={email}
@@ -385,40 +529,22 @@ export function AuthDialog({
                 disabled={pendingAction !== null}
                 className="w-full sm:w-auto"
               >
-                {pendingAction === "send-code" && <Spinner />}
+                {pendingAction === "send-link" && <Spinner />}
                 <span>
-                  {pendingAction === "send-code"
+                  {pendingAction === "send-link"
                     ? t("community.auth.sendingCode")
-                    : t("community.auth.sendCode")}
+                    : t("community.auth.sendLink")}
                 </span>
               </Button>
             </DialogFooter>
           </form>
         )}
 
-        {methods.emailCode && step === "code" && (
-          <form onSubmit={(event) => void handleVerifyCode(event)} className="flex flex-col gap-3">
-            <p className="text-xs text-muted-foreground">
-              {t("community.auth.codeSent", { email })}
+        {methods.emailLink && step === "sent" && (
+          <div className="flex flex-col gap-3">
+            <p role="status" className="m-0 text-sm text-muted-foreground">
+              {t("community.auth.linkSent", { email })}
             </p>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="community-auth-code" className="text-xs font-medium text-foreground">
-                {t("community.auth.codeLabel")}
-              </label>
-              <Input
-                id="community-auth-code"
-                name="otp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                required
-                maxLength={6}
-                placeholder={t("community.auth.codePlaceholder")}
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                disabled={pendingAction !== null}
-              />
-            </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <Button
                 type="button"
@@ -427,8 +553,6 @@ export function AuthDialog({
                 disabled={pendingAction !== null}
                 onClick={() => {
                   setStep("email");
-                  setChallenge(null);
-                  setCode("");
                   setLocalError(null);
                 }}
               >
@@ -441,25 +565,11 @@ export function AuthDialog({
                 disabled={pendingAction !== null}
                 onClick={() => void handleResend()}
               >
-                {t("community.auth.resendCode")}
+                {pendingAction === "send-link" && <Spinner />}
+                <span>{t("community.auth.resendLink")}</span>
               </Button>
             </div>
-            <DialogFooter className="py-3">
-              <Button
-                type="submit"
-                variant="default"
-                disabled={pendingAction !== null}
-                className="w-full sm:w-auto"
-              >
-                {pendingAction === "verify-code" && <Spinner />}
-                <span>
-                  {pendingAction === "verify-code"
-                    ? t("community.auth.verifyingCode")
-                    : t("community.auth.verifyCode")}
-                </span>
-              </Button>
-            </DialogFooter>
-          </form>
+          </div>
         )}
       </DialogContent>
     </Dialog>
@@ -471,7 +581,6 @@ export function AccountDialog({
   onOpenChange,
   viewer,
   methods,
-  authClient,
   onUpdateDisplayName,
   onOpenFollowing,
   initialError,
@@ -481,22 +590,36 @@ export function AccountDialog({
   onOpenChange: (open: boolean) => void;
   viewer: AuthenticatedViewer;
   methods: CommunityAuthMethods;
-  authClient: CommunityAuthClient;
   onUpdateDisplayName: (displayName: string) => Promise<void>;
   onOpenFollowing?: () => void;
   initialError: string | null;
   onClearInitialError: () => void;
 }) {
+  const toast = useToast();
+  const startLinkGithub = useMutation(api.auth.startLinkWithGithub);
+  const startLinkGoogle = useMutation(api.auth.startLinkWithGoogle);
+  const startLinkEmail = useMutation(api.auth.startLinkEmail);
+  const startAddPasskey = useMutation(api.auth.startAddPasskey);
+  const finishAddPasskey = useMutation(api.auth.finishAddPasskey);
+  const renamePasskey = useMutation(api.auth.renamePasskey);
+  const deletePasskey = useMutation(api.auth.deletePasskey);
+
   const [displayName, setDisplayName] = useState(viewer.participant.displayName);
   const [savingName, setSavingName] = useState(false);
   const [savedName, setSavedName] = useState(false);
   const [linkingProvider, setLinkingProvider] = useState<string | null>(null);
-  const [emailLinkStep, setEmailLinkStep] = useState<"idle" | "code">("idle");
-  const [emailLinkCode, setEmailLinkCode] = useState("");
+  const [emailLinkSent, setEmailLinkSent] = useState(false);
+  const [newPasskeyName, setNewPasskeyName] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState<string | null>(null);
+  const [editingPasskeyId, setEditingPasskeyId] = useState<string | null>(null);
+  const [editingPasskeyName, setEditingPasskeyName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
 
   const displayedError = localError ?? (initialError ? mapCommunityAuthError(initialError) : null);
   const linkedSet = new Set(viewer.linkedProviders.map((entry) => entry.providerId));
+  const passkeys = viewer.passkeys ?? [];
+  const passkeysSupported = isPasskeySupported();
+  const isSuspended = Boolean(viewer.access?.suspended);
 
   async function handleSaveDisplayName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -519,70 +642,149 @@ export function AccountDialog({
     setLocalError(null);
     onClearInitialError();
     const returnPath = currentSafeReturnPath();
+    const redirectTo = `${window.location.origin}${returnPath}`;
     try {
-      const result = await authClient.linkSocial({
+      const started =
+        provider === "github"
+          ? await startLinkGithub({ redirectTo })
+          : await startLinkGoogle({ redirectTo });
+      savePendingOAuthFlow({
         provider,
-        callbackURL: returnPath,
-        errorCallbackURL: returnPath,
-        disableRedirect: true,
+        mode: "link",
+        state: started.state,
+        returnPath,
       });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
-        setLinkingProvider(null);
-        return;
-      }
-      if (result.data && "url" in result.data && typeof result.data.url === "string") {
-        window.location.assign(result.data.url);
-        return;
-      }
-      setLinkingProvider(null);
+      window.location.assign(started.redirect);
     } catch (error) {
       setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
       setLinkingProvider(null);
     }
   }
 
-  async function handleSendEmailLinkCode() {
-    setLinkingProvider("email-code");
+  async function handleSendEmailLinkVerification() {
+    setLinkingProvider("email-link");
+    setLocalError(null);
+    onClearInitialError();
+    const returnPath = currentSafeReturnPath();
+    try {
+      const result = await startLinkEmail({});
+      if (!result.success) {
+        setLocalError(
+          mapCommunityAuthError(
+            result.userError.error,
+            "retryAfterMs" in result.userError ? result.userError.retryAfterMs : undefined,
+          ),
+        );
+        return;
+      }
+      savePendingMagicLink({
+        browserSecret: result.browserSecret,
+        mode: "link",
+        returnPath,
+      });
+      setEmailLinkSent(true);
+    } catch (error) {
+      setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
+    } finally {
+      setLinkingProvider(null);
+    }
+  }
+
+  async function handleAddPasskey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!passkeysSupported || isSuspended) return;
+    setPasskeyBusy("add");
+    setLocalError(null);
+    onClearInitialError();
+    const trimmed = newPasskeyName.trim();
+    try {
+      const [{ options }, { startRegistration }] = await Promise.all([
+        startAddPasskey({}),
+        import("@simplewebauthn/browser"),
+      ]);
+      const registration = await startRegistration({
+        optionsJSON: {
+          rp: options.rp,
+          user: options.user,
+          challenge: options.challenge,
+          pubKeyCredParams: options.pubKeyCredParams.map((param) => ({
+            type: "public-key" as const,
+            alg: param.alg,
+          })),
+          timeout: options.timeout,
+          excludeCredentials: options.excludeCredentials.map((cred) => {
+            const transports = toAuthenticatorTransports(cred.transports);
+            return {
+              id: cred.id,
+              type: "public-key" as const,
+              ...(transports ? { transports } : {}),
+            };
+          }),
+          authenticatorSelection: options.authenticatorSelection,
+          attestation: options.attestation,
+          extensions: options.extensions,
+        },
+      });
+      const result = await finishAddPasskey({
+        response: toPasskeyRegistrationPayload(registration),
+        ...(trimmed ? { name: trimmed } : {}),
+      });
+      if (!result.success) {
+        setLocalError(mapCommunityAuthError(result.userError.error));
+        return;
+      }
+      setNewPasskeyName("");
+      toast.show(t("community.auth.passkeyAdded"));
+    } catch (error) {
+      setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
+    } finally {
+      setPasskeyBusy(null);
+    }
+  }
+
+  async function handleRenamePasskey(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    const trimmed = editingPasskeyName.trim();
+    if (!trimmed || isSuspended) return;
+    setPasskeyBusy(`rename:${id}`);
     setLocalError(null);
     onClearInitialError();
     try {
-      const result = await authClient.emailOtp.sendVerificationOtp({
-        email: viewer.email,
-        type: "email-verification",
-      });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
+      const result = await renamePasskey({ passkeyId: id, name: trimmed });
+      if (!result.success) {
+        setLocalError(mapCommunityAuthError(result.userError.error));
         return;
       }
-      setEmailLinkStep("code");
-      setEmailLinkCode("");
+      setEditingPasskeyId(null);
+      setEditingPasskeyName("");
+      toast.show(t("community.auth.passkeyRenamed"));
     } catch (error) {
       setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
     } finally {
-      setLinkingProvider(null);
+      setPasskeyBusy(null);
     }
   }
 
-  async function handleVerifyEmailLinkCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setLinkingProvider("email-code");
+  async function handleDeletePasskey(id: string) {
+    if (isSuspended) return;
+    setPasskeyBusy(`delete:${id}`);
     setLocalError(null);
+    onClearInitialError();
     try {
-      const result = await authClient.emailOtp.verifyEmail({
-        email: viewer.email,
-        otp: emailLinkCode.trim(),
-      });
-      if (result.error) {
-        setLocalError(mapCommunityAuthError(extractAuthErrorCode(result.error)));
+      const result = await deletePasskey({ passkeyId: id });
+      if (!result.success) {
+        setLocalError(mapCommunityAuthError(result.userError.error));
         return;
       }
-      setEmailLinkStep("idle");
-      setEmailLinkCode("");
+      if (editingPasskeyId === id) {
+        setEditingPasskeyId(null);
+        setEditingPasskeyName("");
+      }
+      toast.show(t("community.auth.passkeyRemoved"));
     } catch (error) {
       setLocalError(mapCommunityAuthError(extractAuthErrorCode(error)));
     } finally {
-      setLinkingProvider(null);
+      setPasskeyBusy(null);
     }
   }
 
@@ -593,6 +795,10 @@ export function AccountDialog({
         if (!nextOpen) {
           setLocalError(null);
           setSavedName(false);
+          setEmailLinkSent(false);
+          setEditingPasskeyId(null);
+          setEditingPasskeyName("");
+          setNewPasskeyName("");
           onClearInitialError();
         } else {
           setDisplayName(viewer.participant.displayName);
@@ -600,7 +806,7 @@ export function AccountDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("community.auth.accountSettings")}</DialogTitle>
         </DialogHeader>
@@ -655,7 +861,7 @@ export function AccountDialog({
           </div>
         </form>
 
-        {(methods.providers.length > 0 || methods.emailCode) && (
+        {(methods.providers.length > 0 || methods.emailLink) && (
           <>
             <Separator />
             <section className="flex flex-col gap-2.5">
@@ -695,13 +901,13 @@ export function AccountDialog({
                     </div>
                   );
                 })}
-                {methods.emailCode && (
-                  <div className="flex flex-col gap-2.5 py-2.5 first:pt-0 last:pb-0">
+                {methods.emailLink && (
+                  <div className="flex flex-col gap-2 py-2.5 first:pt-0 last:pb-0">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-sm font-medium text-foreground">
-                        {t("community.auth.emailCodeLabel")}
+                        {t("community.auth.linkEmailLabel")}
                       </span>
-                      {viewer.emailCodeEnabled ? (
+                      {viewer.emailLinkEnabled ? (
                         <Badge variant="secondary">{t("community.auth.emailCodeEnabled")}</Badge>
                       ) : (
                         <Button
@@ -709,48 +915,176 @@ export function AccountDialog({
                           variant="outline"
                           size="sm"
                           disabled={linkingProvider !== null}
-                          onClick={() => void handleSendEmailLinkCode()}
+                          onClick={() => void handleSendEmailLinkVerification()}
                         >
-                          {linkingProvider === "email-code" ? (
+                          {linkingProvider === "email-link" ? (
                             <Spinner />
                           ) : (
                             <Mail className="size-3.5" aria-hidden="true" />
                           )}
-                          <span>{t("community.auth.linkEmailCode")}</span>
+                          <span>{t("community.auth.enableEmailLink")}</span>
                         </Button>
                       )}
                     </div>
-                    {!viewer.emailCodeEnabled && emailLinkStep === "code" && (
-                      <form
-                        onSubmit={(event) => void handleVerifyEmailLinkCode(event)}
-                        className="flex items-center gap-2"
-                      >
-                        <Input
-                          aria-label={t("community.auth.codeLabel")}
-                          name="linkOtp"
-                          type="text"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          required
-                          maxLength={6}
-                          placeholder={t("community.auth.codePlaceholder")}
-                          value={emailLinkCode}
-                          onChange={(event) => setEmailLinkCode(event.target.value)}
-                          disabled={linkingProvider !== null}
-                        />
-                        <Button
-                          type="submit"
-                          variant="default"
-                          size="sm"
-                          disabled={linkingProvider !== null}
-                        >
-                          {t("community.auth.verifyCode")}
-                        </Button>
-                      </form>
+                    {!viewer.emailLinkEnabled && emailLinkSent && (
+                      <p role="status" className="m-0 text-xs text-muted-foreground">
+                        {t("community.auth.linkEmailSent")}
+                      </p>
                     )}
                   </div>
                 )}
               </div>
+            </section>
+          </>
+        )}
+        {methods.passkey && (
+          <>
+            <Separator />
+            <section className="flex flex-col gap-2.5">
+              <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+                {t("community.auth.passkeysHeading")}
+              </h2>
+              {passkeys.length > 0 ? (
+                <div className="flex flex-col divide-y divide-border/50">
+                  {passkeys.map((entry) => {
+                    const label = entry.name || t("community.auth.passkeyDefaultName");
+                    const isEditing = editingPasskeyId === entry.id;
+                    const busyRename = passkeyBusy === `rename:${entry.id}`;
+                    const busyDelete = passkeyBusy === `delete:${entry.id}`;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                      >
+                        {isEditing ? (
+                          <form
+                            onSubmit={(event) => void handleRenamePasskey(event, entry.id)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5"
+                          >
+                            <Input
+                              aria-label={t("community.auth.passkeyNameLabel")}
+                              name="passkeyName"
+                              type="text"
+                              required
+                              maxLength={80}
+                              value={editingPasskeyName}
+                              onChange={(event) => setEditingPasskeyName(event.target.value)}
+                              disabled={passkeyBusy !== null}
+                              className="h-8 text-sm"
+                            />
+                            <IconButton
+                              type="submit"
+                              label={t("community.auth.saveDisplayName")}
+                              disabled={passkeyBusy !== null || !editingPasskeyName.trim()}
+                            >
+                              {busyRename ? <Spinner /> : <Check />}
+                            </IconButton>
+                            <IconButton
+                              type="button"
+                              label={t("common.action.cancel")}
+                              disabled={passkeyBusy !== null}
+                              onClick={() => {
+                                setEditingPasskeyId(null);
+                                setEditingPasskeyName("");
+                              }}
+                            >
+                              <X />
+                            </IconButton>
+                          </form>
+                        ) : (
+                          <>
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <KeyRound
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    dir="auto"
+                                    className="truncate text-sm font-medium text-foreground"
+                                  >
+                                    {label}
+                                  </span>
+                                </div>
+                                <p className="m-0 text-xs text-muted-foreground tabular-nums">
+                                  {formatDate(entry.createdAt, { dateStyle: "medium" })}
+                                </p>
+                              </div>
+                            </div>
+                            {!isSuspended && (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <IconButton
+                                  label={t("community.auth.renamePasskey", { name: label })}
+                                  disabled={passkeyBusy !== null}
+                                  onClick={() => {
+                                    setEditingPasskeyId(entry.id);
+                                    setEditingPasskeyName(entry.name ?? "");
+                                  }}
+                                >
+                                  <Pencil />
+                                </IconButton>
+                                <IconButton
+                                  label={t("community.auth.removePasskey", { name: label })}
+                                  disabled={passkeyBusy !== null}
+                                  onClick={() => void handleDeletePasskey(entry.id)}
+                                >
+                                  {busyDelete ? <Spinner /> : <Trash2 />}
+                                </IconButton>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="m-0 text-xs text-muted-foreground">
+                  {t("community.auth.noPasskeys")}
+                </p>
+              )}
+              {!isSuspended &&
+                (passkeysSupported ? (
+                  <form
+                    onSubmit={(event) => void handleAddPasskey(event)}
+                    className="flex items-center gap-2 pt-1"
+                  >
+                    <Input
+                      aria-label={t("community.auth.passkeyNameLabel")}
+                      name="newPasskeyName"
+                      type="text"
+                      maxLength={80}
+                      placeholder={t("community.auth.passkeyNamePlaceholder")}
+                      value={newPasskeyName}
+                      onChange={(event) => setNewPasskeyName(event.target.value)}
+                      disabled={passkeyBusy !== null}
+                      className="h-8 text-sm"
+                    />
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      size="sm"
+                      disabled={passkeyBusy !== null}
+                      className="shrink-0"
+                    >
+                      {passkeyBusy === "add" ? (
+                        <Spinner />
+                      ) : (
+                        <KeyRound className="size-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {passkeyBusy === "add"
+                          ? t("community.auth.addingPasskey")
+                          : t("community.auth.addPasskey")}
+                      </span>
+                    </Button>
+                  </form>
+                ) : (
+                  <p className="m-0 text-xs text-muted-foreground">
+                    {t("community.auth.passkeyUnsupported")}
+                  </p>
+                ))}
             </section>
           </>
         )}

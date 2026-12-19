@@ -1,858 +1,1056 @@
-import type { GenericActionCtx } from "convex/server";
-import type { GenericCtx } from "@convex-dev/better-auth";
-import { convex, crossDomain } from "@convex-dev/better-auth/plugins";
-import { betterAuth } from "better-auth/minimal";
-import {
-  APIError,
-  createAuthEndpoint,
-  createAuthMiddleware,
-  formCsrfMiddleware,
-  getSessionFromCtx,
-} from "better-auth/api";
-import { setSessionCookie } from "better-auth/cookies";
-import { parseUserOutput } from "better-auth/db";
-import { emailOTP } from "better-auth/plugins/email-otp";
-import type { OAuth2Tokens } from "better-auth/oauth2";
-import { verifyGoogleIdToken } from "better-auth/social-providers";
+import { setupConvexAuth } from "@convex-dev/auth/server";
+import { createFunctionHandle } from "convex/server";
 import { v } from "convex/values";
 import { z } from "zod";
 import { components, internal } from "./_generated/api";
-import type { DataModel } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
-import { communityAuthBasePath, createCommunityAuthConfig } from "./auth.config";
-import { authComponent } from "./authComponent";
 import {
   readCommunityAuthConfig,
   validateCommunityRedirectUrl,
-  type CommunityAuthEnvInput,
   type CommunitySocialProviderId,
 } from "./authEnv";
+import { OAUTH_ONLY_NOTICE_SUBJECT, OAUTH_ONLY_NOTICE_TEXT } from "./authMail";
 import {
   enforceWriteRateLimit,
   ensureParticipantRecord,
   getBootstrapAvailability,
+  requireAuthenticatedActor,
   resolveActor,
+  sha256Hex,
 } from "./authz";
-import type { CommunityMailAdapter } from "./mail";
 import {
   convexId,
   publicParticipantValidator,
-  sanitizeAvatarUrl,
-  sanitizePublicDisplayName,
   toPublicParticipant,
   type PublicParticipant,
 } from "./participantsHelpers";
 import { communityError } from "./policy";
-import { redactLogValue, redactSensitiveText } from "./redaction";
 
-export { authComponent };
-export const { onCreate, onUpdate, onDelete } = authComponent.triggersApi();
+export const COMMUNITY_PASSKEY_MAX_NAME_LENGTH = 80;
+export const COMMUNITY_MAX_PASSKEYS_PER_USER = 20;
 
-export const COMMUNITY_COOKIE_PREFIX = "kanvil-community";
-export const COMMUNITY_OTP_EXPIRES_SECONDS = 600;
-export const COMMUNITY_OTP_MAX_ATTEMPTS = 3;
-export const COMMUNITY_OTP_SEND_MAX_REQUESTS = 3;
-export const COMMUNITY_OTP_SEND_SOURCE_MAX_REQUESTS = 10;
-export const COMMUNITY_OTP_SEND_GLOBAL_MAX_REQUESTS = 30;
-export const COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS = 5;
-export const COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS = 20;
-export const COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS = 60;
-export const COMMUNITY_OTP_WINDOW_MS = 15 * 60_000;
+const EMAIL_MAGIC_LINK_PURPOSE = "community/emailMagicLink/signIn";
+const EMAIL_MAGIC_LINK_OAUTH_NOTICE_PURPOSE = "community/emailMagicLink/oauthOnlyNotice";
+const EMAIL_MAGIC_LINK_TTL_MS = 10 * 60 * 1000;
+const OAUTH_LINK_REQUEST_TTL_MS = 10 * 60 * 1000;
+const PASSKEY_SIGN_IN_PURPOSE = "community/passkey/signIn";
+const PASSKEY_TIMEOUT_MS = 9 * 60 * 1000;
+const PASSKEY_SUPPORTED_ALGORITHMS = [-7, -257] as const;
 
-const allowedEmailOtpPaths = new Set([
-  "/email-otp/send-verification-otp",
-  "/sign-in/email-otp",
-  "/email-otp/verify-email",
-]);
+const SESSION_TTL = {
+  accessTokenTtlSeconds: 60,
+  refreshInactivityTimeoutSeconds: 30 * 24 * 60 * 60,
+  sessionMaxLifetimeSeconds: 30 * 24 * 60 * 60,
+} as const;
 
-const googleProfileSchema = z.object({
-  sub: z.string().min(1),
-  aud: z.string(),
-  azp: z.string().default(""),
-  iss: z.string(),
-  iat: z.number(),
-  exp: z.number(),
-  email: z.email(),
-  email_verified: z.boolean(),
-  name: z.string().default(""),
-  given_name: z.string().default(""),
-  family_name: z.string().default(""),
-  picture: z.string().default(""),
+const auth = setupConvexAuth({
+  component: components.auth,
+  usersTable: "participants",
+  ...SESSION_TTL,
 });
 
-const sendOtpBodySchema = z.object({
-  email: z.email(),
-  type: z.enum(["sign-in", "email-verification"]),
+export const { signOut, refreshSession, isAuthenticated } = auth;
+
+const tokenBundleValidator = v.object({
+  accessToken: v.string(),
+  refreshToken: v.string(),
+  refreshTokenExpiresAt: v.number(),
+  userId: v.string(),
 });
 
-const verifyOtpBodySchema = z.object({
-  email: z.email(),
-  otp: z.string().min(1),
-  challenge: z.string().min(1).max(256).optional(),
+const oauthErrorCodeValidator = v.union(
+  v.literal("INVALID_CODE"),
+  v.literal("EMAIL_NOT_VERIFIED"),
+  v.literal("ACCOUNT_NOT_LINKED"),
+  v.literal("ACCOUNT_ALREADY_LINKED_TO_DIFFERENT_USER"),
+  v.literal("ACCOUNT_SUSPENDED"),
+  v.literal("UNAUTHORIZED"),
+  v.literal("PROVIDER_NOT_CONFIGURED"),
+);
+
+const oauthCompleteResultValidator = v.union(
+  v.object({
+    status: v.literal("complete"),
+    tokens: tokenBundleValidator,
+  }),
+  v.object({
+    status: v.literal("error"),
+    userError: v.object({ error: oauthErrorCodeValidator }),
+  }),
+);
+
+const oauthLinkCompleteResultValidator = v.union(
+  v.object({
+    status: v.literal("complete"),
+  }),
+  v.object({
+    status: v.literal("error"),
+    userError: v.object({ error: oauthErrorCodeValidator }),
+  }),
+);
+
+const passkeyDescriptorValidator = v.object({
+  id: v.string(),
+  type: v.literal("public-key"),
+  transports: v.optional(v.array(v.string())),
 });
 
-const signInEmailOtpEndpointBodySchema = z
-  .object({
-    email: z.string(),
-    otp: z.string(),
+const passkeyRequestOptionsValidator = v.object({
+  challenge: v.string(),
+  timeout: v.number(),
+  rpId: v.string(),
+  allowCredentials: v.array(passkeyDescriptorValidator),
+  userVerification: v.literal("required"),
+});
+
+const passkeyCreationOptionsValidator = v.object({
+  rp: v.object({ id: v.string(), name: v.string() }),
+  user: v.object({ id: v.string(), name: v.string(), displayName: v.string() }),
+  challenge: v.string(),
+  pubKeyCredParams: v.array(
+    v.object({
+      type: v.literal("public-key"),
+      alg: v.number(),
+    }),
+  ),
+  timeout: v.number(),
+  excludeCredentials: v.array(passkeyDescriptorValidator),
+  authenticatorSelection: v.object({
+    residentKey: v.literal("required"),
+    requireResidentKey: v.literal(true),
+    userVerification: v.literal("required"),
+  }),
+  attestation: v.literal("none"),
+  extensions: v.object({}),
+});
+
+const passkeyRegistrationResponseValidator = v.object({
+  id: v.string(),
+  rawId: v.string(),
+  type: v.literal("public-key"),
+  response: v.object({
+    clientDataJSON: v.string(),
+    attestationObject: v.string(),
+    transports: v.optional(v.array(v.string())),
+  }),
+  clientExtensionResults: v.object({}),
+});
+
+const passkeyAuthenticationResponseValidator = v.object({
+  id: v.string(),
+  rawId: v.string(),
+  type: v.literal("public-key"),
+  response: v.object({
+    clientDataJSON: v.string(),
+    authenticatorData: v.string(),
+    signature: v.string(),
+    userHandle: v.optional(v.string()),
+  }),
+  clientExtensionResults: v.object({}),
+});
+
+const githubPayloadSchema = z.object({
+  userInfoResponses: z.object({
+    user: z.object({
+      id: z.union([z.number(), z.string()]),
+      login: z.string().min(1),
+      name: z.string().nullish(),
+      email: z.string().nullish(),
+      avatar_url: z.string().nullish(),
+    }),
+    emails: z
+      .array(
+        z.object({
+          email: z.string(),
+          primary: z.boolean().optional(),
+          verified: z.boolean().optional(),
+        }),
+      )
+      .optional(),
+  }),
+});
+
+const googlePayloadSchema = z.object({
+  claims: z.object({
+    sub: z.string().min(1),
+    email: z.string().optional(),
+    email_verified: z.boolean().optional(),
     name: z.string().optional(),
-    image: z.string().optional(),
-  })
-  .and(z.record(z.string(), z.unknown()));
-
-const verifyEmailSuccessSchema = z.object({
-  status: z.literal(true),
-  user: z.object({ id: z.string() }),
+    picture: z.string().optional(),
+  }),
 });
 
-const redirectBodySchema = z.object({
-  provider: z.string().optional(),
-  callbackURL: z.string().optional(),
-  newUserCallbackURL: z.string().optional(),
-  errorCallbackURL: z.string().optional(),
-});
-
-const linkedAccountRecordSchema = z.object({
-  providerId: z.string(),
-  createdAt: z.number(),
-});
-
-const linkedAccountsPageSchema = z.object({
-  page: z.array(linkedAccountRecordSchema),
-});
-
-function isActionCtx(ctx: GenericCtx<DataModel>): ctx is GenericActionCtx<DataModel> {
-  return "runAction" in ctx && typeof ctx.runAction === "function";
-}
-
-async function resolveSession(hookCtx: Parameters<typeof getSessionFromCtx>[0]) {
-  const existingHeaders = hookCtx.request?.headers ?? hookCtx.headers;
-  const crossDomainCookie = existingHeaders?.get("better-auth-cookie");
-  if (crossDomainCookie && !existingHeaders?.get("cookie")) {
-    const merged = new Headers(existingHeaders);
-    merged.append("cookie", crossDomainCookie);
-    return await getSessionFromCtx({ ...hookCtx, headers: merged });
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i] ?? 0);
   }
-  return await getSessionFromCtx(hookCtx);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function extractClientSource(headers: Headers | undefined): string | null {
-  if (!headers) return null;
-  const cfIp = headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
-  const realIp = headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-  const forwardedFor = headers.get("x-forwarded-for");
-  if (forwardedFor) {
-    const first = forwardedFor.split(",")[0]?.trim();
-    if (first) return first;
+function base64UrlDecode(value: string): Uint8Array {
+  const base64 = value
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .padEnd(Math.ceil(value.length / 4) * 4, "=");
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
   }
-  return null;
+  return bytes;
 }
 
-async function sha256Hex(raw: string): Promise<string> {
-  const bytes = new TextEncoder().encode(raw);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+function generateRandomToken(): string {
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-async function hashBucketValue(prefix: string, raw: string): Promise<string> {
-  return `${prefix}:${await sha256Hex(raw.trim().toLowerCase())}`;
+async function sha256Base64Url(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return base64UrlEncode(new Uint8Array(digest));
 }
 
-async function hashOpaqueToken(prefix: string, raw: string): Promise<string> {
-  return `${prefix}:${await sha256Hex(`${prefix}:${raw}`)}`;
-}
-
-function generateOpaqueChallenge(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function generateSixDigitOtp(): string {
-  const limit = Math.floor(0x1_0000_0000 / 1_000_000) * 1_000_000;
-  const buf = new Uint32Array(1);
-  for (;;) {
-    crypto.getRandomValues(buf);
-    const value = buf[0] ?? 0;
-    if (value < limit) {
-      return String(value % 1_000_000).padStart(6, "0");
-    }
-  }
-}
-
-async function sendCommunityOtpEmail(
-  mailAdapter: CommunityMailAdapter,
-  input: { email: string; otp: string; purpose: "sign-in" | "email-verification" },
-): Promise<void> {
-  const subject =
-    input.purpose === "email-verification"
-      ? "Confirm email sign-in for Kanvil Community"
-      : "Your Kanvil Community sign-in code";
-  const actionText =
-    input.purpose === "email-verification"
-      ? "Your code to enable email sign-in"
-      : "Your sign-in code";
-  const minutes = Math.round(COMMUNITY_OTP_EXPIRES_SECONDS / 60);
-  await mailAdapter.send({
-    to: input.email,
-    subject,
-    text: `${actionText} is ${input.otp}. It works once for this email address and expires in ${minutes} minutes.\n\nIf you did not request this code, you can ignore this email.`,
-  });
-}
-
-function otpIdentifier(type: "sign-in" | "email-verification", email: string): string {
-  return `${type}-otp-${email.trim().toLowerCase()}`;
-}
-
-export interface CreateCommunityAuthOptions {
-  env?: CommunityAuthEnvInput;
-  mailAdapter?: CommunityMailAdapter | null;
-  now?: () => number;
-  logSink?: (level: string, message: string, args: unknown[]) => void;
-}
-
-export function createCommunityAuth(
-  ctx: GenericCtx<DataModel>,
-  options: CreateCommunityAuthOptions = {},
-) {
-  const config = readCommunityAuthConfig(
-    options.env,
-    options.mailAdapter !== undefined ? { mailAdapter: options.mailAdapter } : {},
+// Mirrors `@convex-dev/auth` 2.1.0 `lib/oauth/crypto.ts` (pinned exact in apps/community/package.json).
+// Verified end-to-end against the real component callback route in `auth.test.ts`.
+export async function decryptOAuthTicketPayload(
+  ticketCode: string,
+  encrypted: string,
+): Promise<string> {
+  const keyBytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`convex-auth-ticket-payload:${ticketCode}`),
   );
+  const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
+  const combined = base64UrlDecode(encrypted);
+  const plaintext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: combined.slice(0, 12) },
+    key,
+    combined.slice(12),
+  );
+  return new TextDecoder().decode(plaintext);
+}
+
+function normalizeEmailAddress(email: string): string {
+  return email.trim().toLowerCase().normalize("NFC");
+}
+
+function requireConfiguredAuth() {
+  const config = readCommunityAuthConfig();
   if (!config.siteUrlConfigured) {
     throw new Error("COMMUNITY_SITE_URL must be configured as an exact http or https origin");
   }
+  // Fail closed when COMMUNITY_AUTH_SECRET is unset because notification unsubscribe links require it.
   if (!config.secretConfigured) {
     throw new Error("COMMUNITY_AUTH_SECRET must be at least 32 characters");
   }
-  const now = options.now ?? (() => Date.now());
-  const pendingSendSlot = new Map<string, { bucketKeys: string[]; timestampMs: number }>();
-  const pendingVerifySlot = new Map<string, { bucketKeys: string[]; timestampMs: number }>();
-  let verifiedSignInEmail: string | null = null;
-  let pendingEmailLinkUserId: string | null = null;
-  let mailDeliveryFailed = false;
-
-  const log = (level: string, message: string, ...args: unknown[]) => {
-    const safeMessage = redactSensitiveText(message);
-    const safeArgs = args.map((entry) => redactLogValue(entry));
-    if (options.logSink) {
-      options.logSink(level, safeMessage, safeArgs);
-      return;
-    }
-    if (level === "error") {
-      console.error(`[community-auth] ${safeMessage}`, ...safeArgs);
-    }
-  };
-
-  const baseEmailOtpPlugin = emailOTP({
-    disableSignUp: false,
-    expiresIn: COMMUNITY_OTP_EXPIRES_SECONDS,
-    otpLength: 6,
-    allowedAttempts: COMMUNITY_OTP_MAX_ATTEMPTS,
-    storeOTP: "hashed",
-    resendStrategy: "rotate",
-    sendVerificationOTP: async ({ email, otp, type }, requestCtx) => {
-      if (!config.mailAdapter) {
-        throw new APIError("FORBIDDEN", {
-          code: "EMAIL_CODES_UNAVAILABLE",
-          message: "Email sign-in codes are not enabled",
-        });
-      }
-      const purpose = type === "email-verification" ? "email-verification" : "sign-in";
-      try {
-        await sendCommunityOtpEmail(config.mailAdapter, { email, otp, purpose });
-      } catch (error) {
-        mailDeliveryFailed = true;
-        const normalized = email.trim().toLowerCase();
-        const slot = pendingSendSlot.get(`${purpose}:${normalized}`);
-        if (slot && isActionCtx(ctx)) {
-          await ctx.runMutation(internal.participants.releaseRateLimit, slot);
-        }
-        if (requestCtx?.context?.internalAdapter) {
-          await requestCtx.context.internalAdapter.deleteVerificationByIdentifier(
-            otpIdentifier(purpose, normalized),
-          );
-        }
-        log("error", "Community email code delivery failed", error);
-      }
-    },
-  });
-
-  const communityEmailOtpPlugin = {
-    ...baseEmailOtpPlugin,
-    endpoints: {
-      ...baseEmailOtpPlugin.endpoints,
-      signInEmailOTP: createAuthEndpoint(
-        "/sign-in/email-otp",
-        {
-          method: "POST",
-          body: signInEmailOtpEndpointBodySchema,
-        },
-        async (endpointCtx) => {
-          const email = endpointCtx.body.email.trim().toLowerCase();
-          if (verifiedSignInEmail !== email) {
-            throw new APIError("BAD_REQUEST", {
-              code: "INVALID_OTP",
-              message: "Invalid or expired code",
-            });
-          }
-          verifiedSignInEmail = null;
-
-          let userRecord = await endpointCtx.context.internalAdapter.findUserByEmail(email);
-          let verifiedUser = userRecord?.user ?? null;
-          if (!verifiedUser) {
-            try {
-              verifiedUser = await endpointCtx.context.internalAdapter.createUser(
-                {
-                  email,
-                  emailVerified: true,
-                  name: endpointCtx.body.name || "",
-                  ...(endpointCtx.body.image !== undefined
-                    ? { image: endpointCtx.body.image }
-                    : {}),
-                },
-                { method: "email-otp" },
-              );
-            } catch {
-              userRecord = await endpointCtx.context.internalAdapter.findUserByEmail(email);
-              verifiedUser = userRecord?.user ?? null;
-              if (!verifiedUser) {
-                throw new APIError("INTERNAL_SERVER_ERROR", {
-                  code: "INTERNAL_SERVER_ERROR",
-                  message: "Sign-in could not be completed",
-                });
-              }
-              const hasSocialAccount = userRecord?.accounts.some(
-                (account) => account.providerId === "github" || account.providerId === "google",
-              );
-              if (hasSocialAccount && isActionCtx(ctx)) {
-                const participant = await ctx.runQuery(internal.participants.getByAuthUserId, {
-                  authUserId: verifiedUser.id,
-                });
-                if (!participant?.emailCodeEnabled) {
-                  throw new APIError("BAD_REQUEST", {
-                    code: "INVALID_OTP",
-                    message: "Invalid or expired code",
-                  });
-                }
-              }
-            }
-          } else if (!verifiedUser.emailVerified) {
-            const accounts = await endpointCtx.context.internalAdapter.findAccounts(
-              verifiedUser.id,
-            );
-            for (const account of accounts) {
-              await endpointCtx.context.internalAdapter.deleteAccount(account.id);
-            }
-            await endpointCtx.context.internalAdapter.deleteUserSessions(verifiedUser.id);
-            const updated = await endpointCtx.context.internalAdapter.updateUser(verifiedUser.id, {
-              emailVerified: true,
-            });
-            if (!updated) {
-              throw new APIError("BAD_REQUEST", {
-                code: "INVALID_OTP",
-                message: "Invalid or expired code",
-              });
-            }
-            verifiedUser = updated;
-          }
-
-          const session = await endpointCtx.context.internalAdapter.createSession(verifiedUser.id);
-          await setSessionCookie(endpointCtx, { session, user: verifiedUser });
-          return endpointCtx.json({
-            token: session.token,
-            user: parseUserOutput(endpointCtx.context.options, verifiedUser),
-          });
-        },
-      ),
-    },
-  };
-
-  return betterAuth({
-    appName: "Kanvil Community",
-    baseURL: config.convexSiteUrl,
-    basePath: communityAuthBasePath,
-    secret: config.secret,
-    trustedOrigins: [...config.trustedOrigins],
-    database: authComponent.adapter(ctx),
-    advanced: {
-      cookiePrefix: COMMUNITY_COOKIE_PREFIX,
-    },
-    logger: {
-      level: "error",
-      log,
-    },
-    emailAndPassword: {
-      enabled: false,
-    },
-    socialProviders: {
-      github: {
-        enabled: config.github !== null,
-        clientId: config.github?.clientId ?? "",
-        clientSecret: config.github?.clientSecret ?? "",
-        disableSignUp: false,
-        disableIdTokenSignIn: true,
-      },
-      google: {
-        enabled: config.google !== null,
-        clientId: config.google?.clientId ?? "",
-        clientSecret: config.google?.clientSecret ?? "",
-        disableSignUp: false,
-        disableIdTokenSignIn: true,
-        // Verify Google ID token signature, issuer, audience, and expiry before trusting the identity.
-        getUserInfo: async (tokens: OAuth2Tokens) => {
-          const claims =
-            tokens.idToken && config.google?.clientId
-              ? await verifyGoogleIdToken({
-                  token: tokens.idToken,
-                  audience: config.google.clientId,
-                })
-              : null;
-          const profile = googleProfileSchema.safeParse(claims);
-          if (!profile.success) return null;
-          return {
-            user: {
-              name: profile.data.name,
-              email: profile.data.email,
-              image: profile.data.picture || undefined,
-              emailVerified: profile.data.email_verified,
-            },
-            data: profile.data,
-          };
-        },
-      },
-    },
-    account: {
-      accountLinking: {
-        enabled: true,
-        disableImplicitLinking: true,
-        allowDifferentEmails: true,
-      },
-    },
-    onAPIError: {
-      errorURL: config.siteUrl,
-    },
-    user: {
-      validateUserInfo: async ({ user, source }) => {
-        if (source.method !== "oauth") return undefined;
-        if (!user.email || user.emailVerified !== true) {
-          return {
-            error: "email_not_verified",
-            errorDescription: "The identity provider must verify your email address",
-          };
-        }
-        return undefined;
-      },
-    },
-    hooks: {
-      before: createAuthMiddleware(async (hookCtx) => {
-        // Close all unused email-code and password endpoints.
-        if (
-          hookCtx.path.startsWith("/email-otp/") ||
-          hookCtx.path === "/forget-password/email-otp" ||
-          hookCtx.path === "/sign-up/email" ||
-          hookCtx.path === "/sign-in/email"
-        ) {
-          if (!allowedEmailOtpPaths.has(hookCtx.path)) {
-            throw new APIError("NOT_FOUND", { code: "NOT_FOUND", message: "Not found" });
-          }
-        }
-
-        // Guard social sign-in and explicit linking: only configured providers and safe redirects.
-        if (hookCtx.path === "/sign-in/social" || hookCtx.path === "/link-social") {
-          const parsedBody = redirectBodySchema.safeParse(hookCtx.body);
-          if (!parsedBody.success) {
-            throw new APIError("BAD_REQUEST", {
-              code: "INVALID_REQUEST",
-              message: "Invalid sign-in request",
-            });
-          }
-          const { provider, callbackURL, newUserCallbackURL, errorCallbackURL } = parsedBody.data;
-          if (
-            (provider !== "github" && provider !== "google") ||
-            (provider === "github" && !config.github) ||
-            (provider === "google" && !config.google)
-          ) {
-            throw new APIError("FORBIDDEN", {
-              code: "PROVIDER_NOT_CONFIGURED",
-              message: "This sign-in method is not enabled",
-            });
-          }
-
-          if (hookCtx.path === "/link-social") {
-            const session = await resolveSession(hookCtx);
-            if (!session?.user) {
-              throw new APIError("UNAUTHORIZED", {
-                code: "UNAUTHORIZED",
-                message: "Sign in before linking another provider",
-              });
-            }
-          }
-
-          const bodyObject =
-            typeof hookCtx.body === "object" && hookCtx.body !== null ? hookCtx.body : null;
-          for (const [field, value] of [
-            ["callbackURL", callbackURL],
-            ["newUserCallbackURL", newUserCallbackURL],
-            ["errorCallbackURL", errorCallbackURL],
-          ] as const) {
-            if (value === undefined) continue;
-            const safeUrl = validateCommunityRedirectUrl(
-              value,
-              config.siteUrl,
-              config.trustedOrigins,
-            );
-            if (!safeUrl) {
-              throw new APIError("BAD_REQUEST", {
-                code: "INVALID_REDIRECT",
-                message: "Redirect target is not allowed",
-              });
-            }
-            if (bodyObject) {
-              Reflect.set(bodyObject, field, safeUrl);
-            }
-          }
-          return undefined;
-        }
-
-        // Email code endpoints require a configured mail adapter.
-        if (allowedEmailOtpPaths.has(hookCtx.path)) {
-          if (!config.mailAdapter) {
-            throw new APIError("FORBIDDEN", {
-              code: "EMAIL_CODES_UNAVAILABLE",
-              message: "Email sign-in codes are not enabled",
-            });
-          }
-        }
-
-        if (hookCtx.path === "/email-otp/send-verification-otp") {
-          const parsed = sendOtpBodySchema.safeParse(hookCtx.body);
-          if (!parsed.success) {
-            throw new APIError("BAD_REQUEST", {
-              code: "INVALID_REQUEST",
-              message: "Enter a valid email address",
-            });
-          }
-          const normalizedEmail = parsed.data.email.trim().toLowerCase();
-          if (typeof hookCtx.body === "object" && hookCtx.body !== null) {
-            Reflect.set(hookCtx.body, "email", normalizedEmail);
-          }
-
-          if (parsed.data.type === "email-verification") {
-            const session = await resolveSession(hookCtx);
-            if (!session?.user || session.user.email.trim().toLowerCase() !== normalizedEmail) {
-              throw new APIError("FORBIDDEN", {
-                code: "FORBIDDEN",
-                message: "Sign in to link email codes for your account",
-              });
-            }
-          } else {
-            await formCsrfMiddleware(hookCtx);
-          }
-
-          // Bound code requests per email, per source, and instance-wide before checking account existence.
-          const timestampMs = now();
-          let sendSlot: { bucketKeys: string[]; timestampMs: number } | null = null;
-          if (isActionCtx(ctx)) {
-            const emailBucketKey = await hashBucketValue(
-              `otp-send:${parsed.data.type}`,
-              normalizedEmail,
-            );
-            const buckets = [
-              {
-                bucketKey: emailBucketKey,
-                maxRequests: COMMUNITY_OTP_SEND_MAX_REQUESTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              },
-              {
-                bucketKey: "otp-send:global",
-                maxRequests: COMMUNITY_OTP_SEND_GLOBAL_MAX_REQUESTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              },
-            ];
-            const clientSource = extractClientSource(hookCtx.request?.headers ?? hookCtx.headers);
-            if (clientSource) {
-              buckets.push({
-                bucketKey: await hashBucketValue("otp-send:source", clientSource),
-                maxRequests: COMMUNITY_OTP_SEND_SOURCE_MAX_REQUESTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              });
-            }
-            const limit = await ctx.runMutation(internal.participants.consumeRateLimit, {
-              buckets,
-              nowMs: timestampMs,
-            });
-            if (!limit.allowed) {
-              throw new APIError("TOO_MANY_REQUESTS", {
-                code: "RATE_LIMITED",
-                message: "Too many code requests. Try again later.",
-              });
-            }
-            sendSlot = {
-              bucketKeys: buckets.map((bucket) => bucket.bucketKey),
-              timestampMs,
-            };
-            if (parsed.data.type === "email-verification") {
-              pendingSendSlot.set(`${parsed.data.type}:${normalizedEmail}`, sendSlot);
-            }
-          }
-
-          // Bind sign-in codes to a requester-scoped challenge so third-party guesses without
-          // that challenge cannot exhaust a member's verification budget or burn their active code.
-          if (parsed.data.type === "sign-in") {
-            if (!isActionCtx(ctx) || !config.mailAdapter) {
-              throw new APIError("INTERNAL_SERVER_ERROR", {
-                code: "INTERNAL_SERVER_ERROR",
-                message: "Sign-in could not be completed",
-              });
-            }
-            const challenge = generateOpaqueChallenge();
-            const challengeHash = await hashOpaqueToken("otp-challenge", challenge);
-            const emailHash = await hashBucketValue("otp-email", normalizedEmail);
-            const expiresAt = timestampMs + COMMUNITY_OTP_EXPIRES_SECONDS * 1000;
-
-            const existing = await hookCtx.context.internalAdapter.findUserByEmail(normalizedEmail);
-            if (existing) {
-              const participant = await ctx.runQuery(internal.participants.getByAuthUserId, {
-                authUserId: existing.user.id,
-              });
-              // Prevent email-only takeover of an existing OAuth-only account without leaking existence:
-              // store a decoy challenge with identical response shape and attempt-lockout behavior.
-              if (!participant?.emailCodeEnabled) {
-                await ctx.runMutation(internal.participants.createOtpChallenge, {
-                  challengeHash,
-                  emailHash,
-                  purpose: "sign-in",
-                  maxAttempts: COMMUNITY_OTP_MAX_ATTEMPTS,
-                  nowMs: timestampMs,
-                  expiresAt,
-                });
-                return hookCtx.json({ success: true, challenge });
-              }
-            }
-
-            const otp = generateSixDigitOtp();
-            try {
-              await sendCommunityOtpEmail(config.mailAdapter, {
-                email: existing?.user.email ?? normalizedEmail,
-                otp,
-                purpose: "sign-in",
-              });
-            } catch (error) {
-              if (sendSlot) {
-                await ctx.runMutation(internal.participants.releaseRateLimit, sendSlot);
-              }
-              log("error", "Community email code delivery failed", error);
-              throw new APIError("SERVICE_UNAVAILABLE", {
-                code: "EMAIL_DELIVERY_FAILED",
-                message: "Could not send verification code. Try again.",
-              });
-            }
-
-            const otpHash = await hashOpaqueToken(`otp-code:${challengeHash}`, otp);
-            await ctx.runMutation(internal.participants.createOtpChallenge, {
-              challengeHash,
-              emailHash,
-              purpose: "sign-in",
-              otpHash,
-              maxAttempts: COMMUNITY_OTP_MAX_ATTEMPTS,
-              nowMs: timestampMs,
-              expiresAt,
-            });
-            return hookCtx.json({ success: true, challenge });
-          }
-          return undefined;
-        }
-
-        if (hookCtx.path === "/sign-in/email-otp" || hookCtx.path === "/email-otp/verify-email") {
-          const parsed = verifyOtpBodySchema.safeParse(hookCtx.body);
-          if (!parsed.success) {
-            throw new APIError("BAD_REQUEST", {
-              code: "INVALID_OTP",
-              message: "Invalid or expired code",
-            });
-          }
-          const normalizedEmail = parsed.data.email.trim().toLowerCase();
-          const normalizedOtp = parsed.data.otp.trim();
-          if (typeof hookCtx.body === "object" && hookCtx.body !== null) {
-            Reflect.set(hookCtx.body, "email", normalizedEmail);
-            Reflect.set(hookCtx.body, "otp", normalizedOtp);
-            Reflect.deleteProperty(hookCtx.body, "challenge");
-          }
-
-          if (hookCtx.path === "/email-otp/verify-email") {
-            const session = await resolveSession(hookCtx);
-            if (!session?.user || session.user.email.trim().toLowerCase() !== normalizedEmail) {
-              throw new APIError("FORBIDDEN", {
-                code: "FORBIDDEN",
-                message: "Sign in to link email codes for your account",
-              });
-            }
-            pendingEmailLinkUserId = session.user.id;
-          }
-
-          const verifyPurpose =
-            hookCtx.path === "/sign-in/email-otp" ? "sign-in" : "email-verification";
-          const timestampMs = now();
-
-          // Enforce cross-address (per-source and instance-wide) verification limits on both paths.
-          // Only authenticated email-verification uses a per-email bucket; unauthenticated sign-in
-          // binds attempt budgets to the requester-scoped challenge to prevent targeted lockout.
-          if (isActionCtx(ctx)) {
-            const buckets = [
-              {
-                bucketKey: "otp-verify:global",
-                maxRequests: COMMUNITY_OTP_VERIFY_GLOBAL_MAX_ATTEMPTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              },
-            ];
-            if (verifyPurpose === "email-verification") {
-              buckets.unshift({
-                bucketKey: await hashBucketValue(`otp-verify:${verifyPurpose}`, normalizedEmail),
-                maxRequests: COMMUNITY_OTP_VERIFY_MAX_ATTEMPTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              });
-            }
-            const clientSource = extractClientSource(hookCtx.request?.headers ?? hookCtx.headers);
-            if (clientSource) {
-              buckets.push({
-                bucketKey: await hashBucketValue("otp-verify:source", clientSource),
-                maxRequests: COMMUNITY_OTP_VERIFY_SOURCE_MAX_ATTEMPTS,
-                windowMs: COMMUNITY_OTP_WINDOW_MS,
-              });
-            }
-            const limit = await ctx.runMutation(internal.participants.consumeRateLimit, {
-              buckets,
-              nowMs: timestampMs,
-            });
-            if (!limit.allowed) {
-              throw new APIError("TOO_MANY_REQUESTS", {
-                code: "TOO_MANY_ATTEMPTS",
-                message: "Too many verification attempts. Request a new code later.",
-              });
-            }
-            pendingVerifySlot.set(`${verifyPurpose}:${normalizedEmail}`, {
-              bucketKeys: buckets.map((bucket) => bucket.bucketKey),
-              timestampMs,
-            });
-          }
-
-          if (hookCtx.path === "/sign-in/email-otp") {
-            if (!isActionCtx(ctx)) {
-              throw new APIError("INTERNAL_SERVER_ERROR", {
-                code: "INTERNAL_SERVER_ERROR",
-                message: "Sign-in could not be completed",
-              });
-            }
-            const challenge = parsed.data.challenge?.trim();
-            if (!challenge) {
-              throw new APIError("BAD_REQUEST", {
-                code: "INVALID_OTP",
-                message: "Invalid or expired code",
-              });
-            }
-            const challengeHash = await hashOpaqueToken("otp-challenge", challenge);
-            const emailHash = await hashBucketValue("otp-email", normalizedEmail);
-            const otpHash = await hashOpaqueToken(`otp-code:${challengeHash}`, normalizedOtp);
-            const verification = await ctx.runMutation(internal.participants.verifyOtpChallenge, {
-              challengeHash,
-              emailHash,
-              purpose: "sign-in",
-              otpHash,
-              nowMs: timestampMs,
-            });
-            if (verification.status === "expired") {
-              throw new APIError("BAD_REQUEST", {
-                code: "OTP_EXPIRED",
-                message: "Invalid or expired code",
-              });
-            }
-            if (verification.status === "locked") {
-              throw new APIError("FORBIDDEN", {
-                code: "TOO_MANY_ATTEMPTS",
-                message: "Too many verification attempts. Request a new code later.",
-              });
-            }
-            if (verification.status !== "verified") {
-              throw new APIError("BAD_REQUEST", {
-                code: "INVALID_OTP",
-                message: "Invalid or expired code",
-              });
-            }
-
-            const existing = await hookCtx.context.internalAdapter.findUserByEmail(normalizedEmail);
-            if (existing) {
-              const participant = await ctx.runQuery(internal.participants.getByAuthUserId, {
-                authUserId: existing.user.id,
-              });
-              if (!participant?.emailCodeEnabled) {
-                throw new APIError("BAD_REQUEST", {
-                  code: "INVALID_OTP",
-                  message: "Invalid or expired code",
-                });
-              }
-            }
-
-            // Challenge + OTP are atomically verified and consumed; pass only the per-request
-            // verified email to the isolated signInEmailOTP endpoint (no shared verification row).
-            verifiedSignInEmail = normalizedEmail;
-          }
-        }
-        return undefined;
-      }),
-      after: createAuthMiddleware(async (hookCtx) => {
-        if (hookCtx.path === "/email-otp/send-verification-otp" && mailDeliveryFailed) {
-          mailDeliveryFailed = false;
-          throw new APIError("SERVICE_UNAVAILABLE", {
-            code: "EMAIL_DELIVERY_FAILED",
-            message: "Could not send verification code. Try again.",
-          });
-        }
-        if (!isActionCtx(ctx)) return;
-        if (hookCtx.path === "/sign-in/email-otp" && hookCtx.context.newSession?.user) {
-          const user = hookCtx.context.newSession.user;
-          const slot = pendingVerifySlot.get(`sign-in:${user.email.trim().toLowerCase()}`);
-          if (slot) {
-            await ctx.runMutation(internal.participants.releaseRateLimit, slot);
-          }
-          await ctx.runMutation(internal.participants.markEmailCodeEnabled, {
-            authUserId: user.id,
-            name: user.name,
-            avatarUrl: user.image ?? null,
-            nowMs: now(),
-          });
-        } else if (hookCtx.path === "/email-otp/verify-email" && pendingEmailLinkUserId) {
-          const userId = pendingEmailLinkUserId;
-          pendingEmailLinkUserId = null;
-          const verified = verifyEmailSuccessSchema.safeParse(hookCtx.context.returned);
-          if (verified.success && verified.data.user.id === userId) {
-            for (const [key, slot] of pendingVerifySlot.entries()) {
-              if (key.startsWith("email-verification:")) {
-                await ctx.runMutation(internal.participants.releaseRateLimit, slot);
-              }
-            }
-            await ctx.runMutation(internal.participants.markEmailCodeEnabled, {
-              authUserId: userId,
-              nowMs: now(),
-            });
-          }
-        }
-      }),
-    },
-    plugins: [
-      convex({
-        authConfig: createCommunityAuthConfig(config.convexSiteUrl),
-        options: { basePath: communityAuthBasePath },
-      }),
-      crossDomain({ siteUrl: config.siteUrl }),
-      communityEmailOtpPlugin,
-    ],
-  });
+  return config;
 }
 
-export const createAuth = (ctx: GenericCtx<DataModel>) => createCommunityAuth(ctx);
+function resolvePasskeyRpAndOrigins(config: ReturnType<typeof requireConfiguredAuth>) {
+  const rpId = new URL(config.siteUrl).hostname;
+  const allowedOrigins = config.trustedOrigins.filter((origin) => {
+    try {
+      const host = new URL(origin).hostname;
+      return host === rpId || host.endsWith(`.${rpId}`);
+    } catch {
+      return false;
+    }
+  });
+  return {
+    rpId,
+    rpName: "Kanvil Community",
+    expectedOrigin: allowedOrigins.length > 0 ? allowedOrigins : [config.siteUrl],
+  };
+}
+
+async function buildEmailSenderConfig(config: ReturnType<typeof requireConfiguredAuth>): Promise<{
+  kind: "resend";
+  sendEmailHandle: string;
+  from: string;
+  apiKey: string;
+  initialBackoffMs: number;
+  retryAttempts: number;
+}> {
+  if (!config.methods.emailLink || !config.resendApiKey || !config.emailFrom) {
+    throw communityError("email_links_unavailable", "Email sign-in links are not enabled.");
+  }
+  const sendEmailHandle = await createFunctionHandle(internal.authMail.sendAuthEmail);
+  return {
+    kind: "resend",
+    sendEmailHandle,
+    from: config.emailFrom,
+    apiKey: config.resendApiKey,
+    initialBackoffMs: 30_000,
+    retryAttempts: 5,
+  };
+}
+
+async function startOAuthFlow(
+  ctx: MutationCtx,
+  provider: CommunitySocialProviderId,
+  redirectTo: string,
+  requireSession: boolean,
+): Promise<{ redirect: string; state: string }> {
+  const config = requireConfiguredAuth();
+  if ((provider === "github" && !config.github) || (provider === "google" && !config.google)) {
+    throw communityError("provider_not_configured", "This sign-in method is not enabled.");
+  }
+  let linkingAuthUserId: string | null = null;
+  if (requireSession) {
+    const actor = await requireAuthenticatedActor(ctx);
+    linkingAuthUserId = actor.authUserId;
+  }
+  const safeRedirect = validateCommunityRedirectUrl(
+    redirectTo,
+    config.siteUrl,
+    config.trustedOrigins,
+  );
+  if (!safeRedirect) {
+    throw communityError("invalid_redirect", "Redirect target is not allowed.");
+  }
+  const state = generateRandomToken();
+  const stateHash = await sha256Hex(state);
+  const codeVerifier = generateRandomToken();
+  const requestArgs = {
+    stateHash,
+    redirectTo: safeRedirect,
+    codeVerifier,
+  };
+  if (linkingAuthUserId !== null) {
+    const now = Date.now();
+    // Opportunistically prune expired link-binding rows before inserting the new one.
+    const expiredLinks = await ctx.db
+      .query("oauthLinkRequests")
+      .withIndex("by_expires_at", (q) => q.lt("expiresAt", now))
+      .take(25);
+    for (const row of expiredLinks) {
+      await ctx.db.delete(convexId(row));
+    }
+    await ctx.db.insert("oauthLinkRequests", {
+      stateHash,
+      authUserId: linkingAuthUserId,
+      provider,
+      expiresAt: now + OAUTH_LINK_REQUEST_TTL_MS,
+    });
+  }
+
+  const component = provider === "github" ? components.authGithub : components.authGoogle;
+  const { clientId, callbackUrl } = await ctx.runMutation(
+    component.provider["_internal_dangerous_createAuthorizationRequest"],
+    requestArgs,
+  );
+  const endpoint =
+    provider === "github"
+      ? "https://github.com/login/oauth/authorize"
+      : "https://accounts.google.com/o/oauth2/v2/auth";
+  const scopes = provider === "github" ? "read:user user:email" : "openid email profile";
+
+  const url = new URL(endpoint);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", callbackUrl);
+  url.searchParams.set("state", state);
+  url.searchParams.set("code_challenge", await sha256Base64Url(codeVerifier));
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("scope", scopes);
+  return { redirect: url.toString(), state };
+}
+
+interface NormalizedSocialIdentity {
+  readonly id: string;
+  readonly email: string | undefined;
+  readonly emailVerified: boolean;
+  readonly displayName: string | undefined;
+  readonly avatarUrl: string | undefined;
+}
+
+async function claimAndNormalizeOAuthTicket(
+  ctx: MutationCtx,
+  provider: CommunitySocialProviderId,
+  args: { code: string; state: string },
+): Promise<NormalizedSocialIdentity | null> {
+  const component = provider === "github" ? components.authGithub : components.authGoogle;
+  const ticket = await ctx.runMutation(component.provider.claimTicket, {
+    ticketCodeHash: await sha256Hex(args.code),
+    stateHash: await sha256Hex(args.state),
+  });
+  if (!ticket) return null;
+  const decrypted = await decryptOAuthTicketPayload(args.code, ticket.encryptedPayload);
+  const rawPayload: unknown = JSON.parse(decrypted);
+
+  if (provider === "github") {
+    const parsed = githubPayloadSchema.parse(rawPayload);
+    const { user, emails = [] } = parsed.userInfoResponses;
+    const verifiedEntry =
+      emails.find((entry) => entry.primary && entry.verified) ??
+      emails.find((entry) => entry.verified);
+    return {
+      id: String(user.id),
+      email: verifiedEntry?.email ?? user.email ?? undefined,
+      emailVerified: verifiedEntry !== undefined,
+      displayName: user.name ?? user.login,
+      avatarUrl: user.avatar_url ?? undefined,
+    };
+  }
+
+  const parsed = googlePayloadSchema.parse(rawPayload);
+  return {
+    id: parsed.claims.sub,
+    email: parsed.claims.email,
+    emailVerified: parsed.claims.email_verified === true,
+    displayName: parsed.claims.name,
+    avatarUrl: parsed.claims.picture,
+  };
+}
+
+interface TokenBundle {
+  accessToken: string;
+  refreshToken: string;
+  refreshTokenExpiresAt: number;
+  userId: string;
+}
+
+type OAuthErrorCode =
+  | "INVALID_CODE"
+  | "EMAIL_NOT_VERIFIED"
+  | "ACCOUNT_NOT_LINKED"
+  | "ACCOUNT_ALREADY_LINKED_TO_DIFFERENT_USER"
+  | "ACCOUNT_SUSPENDED"
+  | "UNAUTHORIZED"
+  | "PROVIDER_NOT_CONFIGURED";
+
+type OAuthCompleteResult =
+  | { status: "complete"; tokens: TokenBundle }
+  | { status: "error"; userError: { error: OAuthErrorCode } };
+
+type MagicLinkCompleteResult =
+  | { status: "complete"; tokens: TokenBundle }
+  | { status: "error"; userError: { error: "INVALID_CHALLENGE" } | { error: "INCORRECT_CODE" } };
+
+async function completeOAuthSignIn(
+  ctx: MutationCtx,
+  provider: CommunitySocialProviderId,
+  args: { code: string; state: string },
+): Promise<OAuthCompleteResult> {
+  const config = requireConfiguredAuth();
+  if ((provider === "github" && !config.github) || (provider === "google" && !config.google)) {
+    return { status: "error" as const, userError: { error: "PROVIDER_NOT_CONFIGURED" as const } };
+  }
+  const identity = await claimAndNormalizeOAuthTicket(ctx, provider, args);
+  if (!identity) {
+    return { status: "error" as const, userError: { error: "INVALID_CODE" as const } };
+  }
+
+  const component = provider === "github" ? components.authGithub : components.authGoogle;
+  const componentPath = provider === "github" ? "authGithub" : "authGoogle";
+  const existingUserId = await ctx.runQuery(component.provider.getUserIdByAccount, {
+    providerAccountId: identity.id,
+  });
+
+  if (existingUserId !== null) {
+    const tokens = await ctx.runMutation(components.auth.public["_internal_dangerous_signIn"], {
+      claims: { method: provider, profile: { id: identity.id } },
+      componentPath,
+      userId: existingUserId,
+      ...SESSION_TTL,
+    });
+    return { status: "complete" as const, tokens };
+  }
+
+  // New sign-ups require a verified email; returning linked users already signed in above.
+  if (!identity.email || !identity.emailVerified) {
+    return { status: "error" as const, userError: { error: "EMAIL_NOT_VERIFIED" as const } };
+  }
+
+  // Enforce explicit linking: never silently merge into an existing account sharing this email.
+  const normalizedEmail = normalizeEmailAddress(identity.email);
+  const existingByEmail = await ctx.db
+    .query("participants")
+    .withIndex("by_private_email", (q) => q.eq("privateEmail", normalizedEmail))
+    .unique();
+  if (existingByEmail) {
+    return { status: "error" as const, userError: { error: "ACCOUNT_NOT_LINKED" as const } };
+  }
+
+  const createUserHandle = await createFunctionHandle(internal.authMail.createParticipantUser);
+  const tokens = await ctx.runMutation(components.auth.public["_internal_dangerous_signUp"], {
+    claims: {
+      method: provider,
+      profile: {
+        email: normalizedEmail,
+        ...(identity.displayName ? { displayName: identity.displayName } : {}),
+        ...(identity.avatarUrl ? { avatarUrl: identity.avatarUrl } : {}),
+        emailLinkEnabled: false,
+        providerId: provider,
+      },
+    },
+    componentPath,
+    createUserHandle,
+    ...SESSION_TTL,
+  });
+  await ctx.runMutation(component.provider["_internal_dangerous_createAccount"], {
+    providerAccountId: identity.id,
+    userId: tokens.userId,
+  });
+  return { status: "complete" as const, tokens };
+}
+
+async function completeOAuthLink(
+  ctx: MutationCtx,
+  provider: CommunitySocialProviderId,
+  args: { code: string; state: string },
+) {
+  const config = requireConfiguredAuth();
+  if ((provider === "github" && !config.github) || (provider === "google" && !config.google)) {
+    return { status: "error" as const, userError: { error: "PROVIDER_NOT_CONFIGURED" as const } };
+  }
+  const actor = await resolveActor(ctx);
+  if (!actor.authenticated) {
+    return { status: "error" as const, userError: { error: "UNAUTHORIZED" as const } };
+  }
+  if (actor.suspended) {
+    return { status: "error" as const, userError: { error: "ACCOUNT_SUSPENDED" as const } };
+  }
+
+  const now = Date.now();
+  const stateHash = await sha256Hex(args.state);
+  const linkRequest = await ctx.db
+    .query("oauthLinkRequests")
+    .withIndex("by_state_hash", (q) => q.eq("stateHash", stateHash))
+    .unique();
+  if (!linkRequest || linkRequest.provider !== provider || linkRequest.expiresAt <= now) {
+    if (linkRequest) {
+      await ctx.db.delete(convexId(linkRequest));
+    }
+    return { status: "error" as const, userError: { error: "INVALID_CODE" as const } };
+  }
+  if (linkRequest.authUserId !== actor.authUserId) {
+    await ctx.db.delete(convexId(linkRequest));
+    return { status: "error" as const, userError: { error: "UNAUTHORIZED" as const } };
+  }
+  await ctx.db.delete(convexId(linkRequest));
+
+  const identity = await claimAndNormalizeOAuthTicket(ctx, provider, args);
+  if (!identity) {
+    return { status: "error" as const, userError: { error: "INVALID_CODE" as const } };
+  }
+  // Explicit linking requires a verified email; returning sign-in trusts the already-linked account.
+  if (!identity.email || !identity.emailVerified) {
+    return { status: "error" as const, userError: { error: "EMAIL_NOT_VERIFIED" as const } };
+  }
+
+  const component = provider === "github" ? components.authGithub : components.authGoogle;
+  const existingOwner = await ctx.runQuery(component.provider.getUserIdByAccount, {
+    providerAccountId: identity.id,
+  });
+  if (existingOwner !== null && existingOwner !== actor.authUserId) {
+    return {
+      status: "error" as const,
+      userError: { error: "ACCOUNT_ALREADY_LINKED_TO_DIFFERENT_USER" as const },
+    };
+  }
+
+  if (existingOwner === null) {
+    await ctx.runMutation(component.provider["_internal_dangerous_createAccount"], {
+      providerAccountId: identity.id,
+      userId: actor.authUserId,
+    });
+  }
+  const participant = await ensureParticipantRecord(ctx, actor, now);
+  const currentLinks = participant.linkedProviders ?? [];
+  if (!currentLinks.some((entry) => entry.providerId === provider)) {
+    await ctx.db.patch(convexId(participant), {
+      linkedProviders: [...currentLinks, { providerId: provider, linkedAt: now }],
+      updatedAt: now,
+    });
+  }
+  return { status: "complete" as const };
+}
+
+export const startSignInWithGithub = mutation({
+  args: { redirectTo: v.string() },
+  returns: v.object({ redirect: v.string(), state: v.string() }),
+  handler: async (ctx, args) => await startOAuthFlow(ctx, "github", args.redirectTo, false),
+});
+
+export const completeSignInWithGithub = mutation({
+  args: { code: v.string(), state: v.string() },
+  returns: oauthCompleteResultValidator,
+  handler: async (ctx, args) => await completeOAuthSignIn(ctx, "github", args),
+});
+
+export const startLinkWithGithub = mutation({
+  args: { redirectTo: v.string() },
+  returns: v.object({ redirect: v.string(), state: v.string() }),
+  handler: async (ctx, args) => await startOAuthFlow(ctx, "github", args.redirectTo, true),
+});
+
+export const completeLinkWithGithub = mutation({
+  args: { code: v.string(), state: v.string() },
+  returns: oauthLinkCompleteResultValidator,
+  handler: async (ctx, args) => await completeOAuthLink(ctx, "github", args),
+});
+
+export const startSignInWithGoogle = mutation({
+  args: { redirectTo: v.string() },
+  returns: v.object({ redirect: v.string(), state: v.string() }),
+  handler: async (ctx, args) => await startOAuthFlow(ctx, "google", args.redirectTo, false),
+});
+
+export const completeSignInWithGoogle = mutation({
+  args: { code: v.string(), state: v.string() },
+  returns: oauthCompleteResultValidator,
+  handler: async (ctx, args) => await completeOAuthSignIn(ctx, "google", args),
+});
+
+export const startLinkWithGoogle = mutation({
+  args: { redirectTo: v.string() },
+  returns: v.object({ redirect: v.string(), state: v.string() }),
+  handler: async (ctx, args) => await startOAuthFlow(ctx, "google", args.redirectTo, true),
+});
+
+export const completeLinkWithGoogle = mutation({
+  args: { code: v.string(), state: v.string() },
+  returns: oauthLinkCompleteResultValidator,
+  handler: async (ctx, args) => await completeOAuthLink(ctx, "google", args),
+});
+
+// Email Magic Link (passwordless single-use link bound to the requesting browser)
+export const sendEmailMagicLink = mutation({
+  args: { email: v.string() },
+  returns: v.union(
+    v.object({ success: v.literal(true), browserSecret: v.string() }),
+    v.object({
+      success: v.literal(false),
+      userError: v.union(
+        v.object({ error: v.literal("INVALID_EMAIL") }),
+        v.object({ error: v.literal("RATE_LIMITED"), retryAfterMs: v.number() }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const config = requireConfiguredAuth();
+    const emailSender = await buildEmailSenderConfig(config);
+    const trimmed = args.email.trim();
+    const normalized = normalizeEmailAddress(trimmed);
+
+    // Always invoke `custom.start` so OAuth-only accounts consume identical email + IP
+    // rate-limit tokens (preventing a rate-limit enumeration side channel). For OAuth-only
+    // accounts we use a non-redeemable purpose and send a helpful provider notice instead of
+    // a sign-in link, so the user is never left waiting for an email that never arrives.
+    const existingParticipant = await ctx.db
+      .query("participants")
+      .withIndex("by_private_email", (q) => q.eq("privateEmail", normalized))
+      .unique();
+    const isOAuthOnly = Boolean(existingParticipant && !existingParticipant.emailLinkEnabled);
+
+    const started = await ctx.runMutation(components.authEmail.challenge.custom.start, {
+      email: trimmed,
+      purpose: isOAuthOnly ? EMAIL_MAGIC_LINK_OAUTH_NOTICE_PURPOSE : EMAIL_MAGIC_LINK_PURPOSE,
+      expectedUserId: null,
+      url: `${config.siteUrl}/sign-in-with-link`,
+      emailSender,
+      ttlMs: EMAIL_MAGIC_LINK_TTL_MS,
+      subject: isOAuthOnly ? OAUTH_ONLY_NOTICE_SUBJECT : "Your Kanvil Community sign-in link",
+      intro: isOAuthOnly
+        ? OAUTH_ONLY_NOTICE_TEXT
+        : "Open this link to sign in to Kanvil Community:",
+    });
+    if (!started.success) {
+      return { success: false as const, userError: started.userError };
+    }
+    return { success: true as const, browserSecret: started.browserSecret };
+  },
+});
+
+export const signInWithEmailMagicLink = mutation({
+  args: {
+    emailCode: v.string(),
+    browserSecret: v.string(),
+  },
+  returns: v.union(
+    v.object({
+      status: v.literal("complete"),
+      tokens: tokenBundleValidator,
+    }),
+    v.object({
+      status: v.literal("error"),
+      userError: v.union(
+        v.object({ error: v.literal("INVALID_CHALLENGE") }),
+        v.object({ error: v.literal("INCORRECT_CODE") }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args): Promise<MagicLinkCompleteResult> => {
+    requireConfiguredAuth();
+    const claim = {
+      emailCode: args.emailCode,
+      browserSecret: args.browserSecret,
+      purpose: EMAIL_MAGIC_LINK_PURPOSE,
+    };
+    const peek = await ctx.runQuery(components.authEmail.challenge.custom.peek, {
+      ...claim,
+      currentUserId: null,
+    });
+    if (!peek.success) {
+      if (peek.userError.error === "WRONG_USER") {
+        return { status: "error" as const, userError: { error: "INVALID_CHALLENGE" as const } };
+      }
+      return { status: "error" as const, userError: peek.userError };
+    }
+
+    if (peek.emailOwnerId === null) {
+      const normalized = normalizeEmailAddress(peek.email);
+      const existingOAuthOnly = await ctx.db
+        .query("participants")
+        .withIndex("by_private_email", (q) => q.eq("privateEmail", normalized))
+        .unique();
+      if (existingOAuthOnly && !existingOAuthOnly.emailLinkEnabled) {
+        return { status: "error" as const, userError: { error: "INVALID_CHALLENGE" as const } };
+      }
+
+      const createUserHandle = await createFunctionHandle(internal.authMail.createParticipantUser);
+      const { userId } = await ctx.runMutation(
+        components.auth.public["_internal_dangerous_signUpWithoutSession"],
+        {
+          claims: {
+            method: "emailMagicLink",
+            profile: { email: normalized, emailLinkEnabled: true },
+          },
+          createUserHandle,
+        },
+      );
+      const recorded = await ctx.runMutation(
+        components.authEmail.challenge.custom["_internal_dangerous_completeForNewUser"],
+        { ...claim, userId },
+      );
+      if (!recorded.success) {
+        throw new Error(`Unexpected error recording magic-link email: ${recorded.userError.error}`);
+      }
+      const tokens = await ctx.runMutation(components.auth.public["_internal_dangerous_signIn"], {
+        claims: { method: "emailMagicLink", profile: {} },
+        componentPath: "authEmail",
+        userId,
+        ...SESSION_TTL,
+      });
+      return { status: "complete" as const, tokens };
+    }
+
+    const completed = await ctx.runMutation(components.authEmail.challenge.custom.complete, {
+      ...claim,
+      currentUserId: null,
+    });
+    if (!completed.success || completed.emailOwnerId === null) {
+      return { status: "error" as const, userError: { error: "INVALID_CHALLENGE" as const } };
+    }
+    const tokens = await ctx.runMutation(components.auth.public["_internal_dangerous_signIn"], {
+      claims: { method: "emailMagicLink", profile: {} },
+      componentPath: "authEmail",
+      userId: completed.emailOwnerId,
+      ...SESSION_TTL,
+    });
+    return { status: "complete" as const, tokens };
+  },
+});
+
+export const startLinkEmail = mutation({
+  args: {},
+  returns: v.union(
+    v.object({ success: v.literal(true), browserSecret: v.string() }),
+    v.object({
+      success: v.literal(false),
+      userError: v.union(
+        v.object({ error: v.literal("INVALID_EMAIL") }),
+        v.object({ error: v.literal("RATE_LIMITED"), retryAfterMs: v.number() }),
+        v.object({ error: v.literal("EMAIL_TAKEN") }),
+      ),
+    }),
+  ),
+  handler: async (ctx) => {
+    const config = requireConfiguredAuth();
+    const emailSender = await buildEmailSenderConfig(config);
+    const actor = await requireAuthenticatedActor(ctx);
+    const email = actor.participant?.privateEmail?.trim();
+    if (!email) {
+      throw communityError("email_not_verified", "A verified email address is required.");
+    }
+    const started = await ctx.runMutation(
+      components.authEmail.challenge.addEmail["_internal_dangerous_start"],
+      {
+        userId: actor.authUserId,
+        email,
+        url: `${config.siteUrl}/sign-in-with-link?mode=link`,
+        emailSender,
+      },
+    );
+    if (!started.success) {
+      return { success: false as const, userError: started.userError };
+    }
+    return { success: true as const, browserSecret: started.browserSecret };
+  },
+});
+
+export const completeLinkEmail = mutation({
+  args: {
+    emailCode: v.string(),
+    browserSecret: v.string(),
+  },
+  returns: v.union(
+    v.object({ status: v.literal("complete") }),
+    v.object({
+      status: v.literal("error"),
+      userError: v.union(
+        v.object({ error: v.literal("INVALID_CHALLENGE") }),
+        v.object({ error: v.literal("INCORRECT_CODE") }),
+        v.object({ error: v.literal("EMAIL_TAKEN") }),
+        v.object({ error: v.literal("WRONG_USER") }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    requireConfiguredAuth();
+    const actor = await requireAuthenticatedActor(ctx);
+    const completed = await ctx.runMutation(components.authEmail.challenge.addEmail.complete, {
+      userId: actor.authUserId,
+      emailCode: args.emailCode,
+      browserSecret: args.browserSecret,
+    });
+    if (!completed.success) {
+      return { status: "error" as const, userError: completed.userError };
+    }
+    const now = Date.now();
+    const participant = await ensureParticipantRecord(ctx, actor, now);
+    await ctx.db.patch(convexId(participant), {
+      emailLinkEnabled: true,
+      emailVerified: true,
+      updatedAt: now,
+    });
+    return { status: "complete" as const };
+  },
+});
+
+// Passkeys (WebAuthn via @convex-dev/auth/components/passkey, bound to accounts with a verified email)
+export const startPasskeySignIn = mutation({
+  args: {},
+  returns: v.object({ options: passkeyRequestOptionsValidator }),
+  handler: async (ctx) => {
+    const config = requireConfiguredAuth();
+    if (!config.methods.passkey) {
+      throw communityError("passkeys_unavailable", "Passkey sign-in is not enabled.");
+    }
+    const { rpId } = resolvePasskeyRpAndOrigins(config);
+    const { challenge } = await ctx.runMutation(
+      components.authPasskey.authentication.startAuthentication,
+      { purpose: PASSKEY_SIGN_IN_PURPOSE },
+    );
+    return {
+      options: {
+        challenge: base64UrlEncode(new Uint8Array(challenge)),
+        timeout: PASSKEY_TIMEOUT_MS,
+        rpId,
+        allowCredentials: [],
+        userVerification: "required" as const,
+      },
+    };
+  },
+});
+
+export const finishPasskeySignIn = mutation({
+  args: { response: passkeyAuthenticationResponseValidator },
+  returns: v.union(
+    v.object({
+      status: v.literal("complete"),
+      tokens: tokenBundleValidator,
+    }),
+    v.object({
+      status: v.literal("error"),
+      userError: v.union(
+        v.object({ error: v.literal("UNKNOWN_CREDENTIAL") }),
+        v.object({ error: v.literal("CHALLENGE_EXPIRED") }),
+        v.object({ error: v.literal("PROTOCOL_ERROR") }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const config = requireConfiguredAuth();
+    if (!config.methods.passkey) {
+      throw communityError("passkeys_unavailable", "Passkey sign-in is not enabled.");
+    }
+    const { rpId, expectedOrigin } = resolvePasskeyRpAndOrigins(config);
+    const verified = await ctx.runMutation(
+      components.authPasskey.authentication.finishAuthentication,
+      {
+        purpose: PASSKEY_SIGN_IN_PURPOSE,
+        expectedRpId: rpId,
+        expectedOrigin,
+        response: args.response,
+      },
+    );
+    if (!verified.success) {
+      return { status: "error" as const, userError: verified.userError };
+    }
+    const tokens = await ctx.runMutation(components.auth.public["_internal_dangerous_signIn"], {
+      claims: { method: "passkey", profile: {} },
+      componentPath: "authPasskey",
+      userId: verified.userId,
+      ...SESSION_TTL,
+    });
+    return { status: "complete" as const, tokens };
+  },
+});
+
+export const startAddPasskey = mutation({
+  args: {},
+  returns: v.object({ options: passkeyCreationOptionsValidator }),
+  handler: async (ctx) => {
+    const config = requireConfiguredAuth();
+    if (!config.methods.passkey) {
+      throw communityError("passkeys_unavailable", "Passkey sign-in is not enabled.");
+    }
+    const actor = await requireAuthenticatedActor(ctx);
+    const email = actor.participant?.privateEmail?.trim();
+    if (!actor.emailVerified || !email) {
+      throw communityError("email_not_verified", "A verified email address is required.");
+    }
+    const existing = await ctx.runQuery(components.authPasskey.registration.listPasskeys, {
+      userId: actor.authUserId,
+    });
+    if (existing.length >= COMMUNITY_MAX_PASSKEYS_PER_USER) {
+      throw communityError("passkey_limit_reached", "Maximum number of passkeys reached.");
+    }
+    const { rpId, rpName } = resolvePasskeyRpAndOrigins(config);
+    const started = await ctx.runMutation(
+      components.authPasskey.registration.startRegistrationForExistingUser,
+      { verifiedUserId: actor.authUserId },
+    );
+    return {
+      options: {
+        rp: { id: rpId, name: rpName },
+        user: {
+          id: base64UrlEncode(new Uint8Array(started.userHandle)),
+          name: email,
+          displayName: actor.participant?.displayName ?? email,
+        },
+        challenge: base64UrlEncode(new Uint8Array(started.challenge)),
+        pubKeyCredParams: PASSKEY_SUPPORTED_ALGORITHMS.map((alg) => ({
+          type: "public-key" as const,
+          alg,
+        })),
+        timeout: PASSKEY_TIMEOUT_MS,
+        excludeCredentials: started.excludeCredentials.map((cred) => ({
+          id: base64UrlEncode(new Uint8Array(cred.id)),
+          type: "public-key" as const,
+          ...(cred.transports ? { transports: cred.transports } : {}),
+        })),
+        authenticatorSelection: {
+          residentKey: "required" as const,
+          requireResidentKey: true as const,
+          userVerification: "required" as const,
+        },
+        attestation: "none" as const,
+        extensions: {},
+      },
+    };
+  },
+});
+
+export const finishAddPasskey = mutation({
+  args: {
+    response: passkeyRegistrationResponseValidator,
+    name: v.optional(v.string()),
+  },
+  returns: v.union(
+    v.object({ success: v.literal(true), passkeyId: v.string() }),
+    v.object({
+      success: v.literal(false),
+      userError: v.union(
+        v.object({ error: v.literal("CHALLENGE_EXPIRED") }),
+        v.object({ error: v.literal("PROTOCOL_ERROR") }),
+        v.object({ error: v.literal("INVALID_NAME") }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const config = requireConfiguredAuth();
+    if (!config.methods.passkey) {
+      throw communityError("passkeys_unavailable", "Passkey sign-in is not enabled.");
+    }
+    const actor = await requireAuthenticatedActor(ctx);
+    if (!actor.emailVerified || !actor.participant?.privateEmail?.trim()) {
+      throw communityError("email_not_verified", "A verified email address is required.");
+    }
+    const existing = await ctx.runQuery(components.authPasskey.registration.listPasskeys, {
+      userId: actor.authUserId,
+    });
+    if (existing.length >= COMMUNITY_MAX_PASSKEYS_PER_USER) {
+      throw communityError("passkey_limit_reached", "Maximum number of passkeys reached.");
+    }
+    const trimmedName = args.name?.trim();
+    if (trimmedName !== undefined && trimmedName.length > COMMUNITY_PASSKEY_MAX_NAME_LENGTH) {
+      return { success: false as const, userError: { error: "INVALID_NAME" as const } };
+    }
+    const { rpId, expectedOrigin } = resolvePasskeyRpAndOrigins(config);
+    const finished = await ctx.runMutation(
+      components.authPasskey.registration["_internal_dangerous_finishRegistrationForExistingUser"],
+      {
+        expectedRpId: rpId,
+        expectedOrigin,
+        verifiedUserId: actor.authUserId,
+        response: args.response,
+        ...(trimmedName ? { name: trimmedName } : {}),
+      },
+    );
+    if (!finished.success) {
+      return { success: false as const, userError: finished.userError };
+    }
+    return { success: true as const, passkeyId: finished.passkeyId };
+  },
+});
+
+export const renamePasskey = mutation({
+  args: { passkeyId: v.string(), name: v.string() },
+  returns: v.union(
+    v.object({ success: v.literal(true) }),
+    v.object({
+      success: v.literal(false),
+      userError: v.union(
+        v.object({ error: v.literal("PASSKEY_NOT_FOUND") }),
+        v.object({ error: v.literal("INVALID_NAME") }),
+      ),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const actor = await requireAuthenticatedActor(ctx);
+    const trimmed = args.name.trim();
+    if (!trimmed || trimmed.length > COMMUNITY_PASSKEY_MAX_NAME_LENGTH) {
+      return { success: false as const, userError: { error: "INVALID_NAME" as const } };
+    }
+    return await ctx.runMutation(components.authPasskey.registration.renamePasskey, {
+      userId: actor.authUserId,
+      passkeyId: args.passkeyId,
+      name: trimmed,
+    });
+  },
+});
+
+export const deletePasskey = mutation({
+  args: { passkeyId: v.string() },
+  returns: v.union(
+    v.object({ success: v.literal(true) }),
+    v.object({
+      success: v.literal(false),
+      userError: v.object({ error: v.literal("PASSKEY_NOT_FOUND") }),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const actor = await requireAuthenticatedActor(ctx);
+    return await ctx.runMutation(components.authPasskey.registration.deletePasskey, {
+      userId: actor.authUserId,
+      passkeyId: args.passkeyId,
+    });
+  },
+});
 
 export const methods = query({
   args: {},
@@ -862,13 +1060,15 @@ export const methods = query({
         id: v.union(v.literal("github"), v.literal("google")),
       }),
     ),
-    emailCode: v.boolean(),
+    emailLink: v.boolean(),
+    passkey: v.boolean(),
   }),
   handler: async () => {
     const config = readCommunityAuthConfig();
     return {
       providers: config.methods.providers.map((provider) => ({ id: provider.id })),
-      emailCode: config.methods.emailCode,
+      emailLink: config.methods.emailLink,
+      passkey: config.methods.passkey,
     };
   },
 });
@@ -884,11 +1084,18 @@ export const viewer = query({
       authenticated: v.literal(true),
       participant: publicParticipantValidator,
       email: v.string(),
-      emailCodeEnabled: v.boolean(),
+      emailLinkEnabled: v.boolean(),
       linkedProviders: v.array(
         v.object({
           providerId: v.union(v.literal("github"), v.literal("google")),
           linkedAt: v.number(),
+        }),
+      ),
+      passkeys: v.array(
+        v.object({
+          id: v.string(),
+          name: v.optional(v.string()),
+          createdAt: v.number(),
         }),
       ),
       access: v.object({
@@ -902,58 +1109,44 @@ export const viewer = query({
     }),
   ),
   handler: async (ctx) => {
-    const authUser = await authComponent.safeGetAuthUser(ctx);
-    if (!authUser) {
+    const actor = await resolveActor(ctx);
+    if (!actor.authenticated || !actor.participant) {
       return {
         authenticated: false as const,
         participant: null,
       };
     }
-    const authUserId = convexId(authUser);
-    const [actor, bootstrap, accountsRaw] = await Promise.all([
-      resolveActor(ctx),
+    const [bootstrap, rawPasskeys] = await Promise.all([
       getBootstrapAvailability(ctx),
-      ctx.runQuery(components.betterAuth.adapter.findMany, {
-        model: "account",
-        where: [{ field: "userId", value: authUserId }],
-        paginationOpts: { cursor: null, numItems: 20 },
-      }) as Promise<unknown>,
+      ctx.runQuery(components.authPasskey.registration.listPasskeys, {
+        userId: actor.authUserId,
+      }),
     ]);
-    const existing = actor.authenticated ? actor.participant : null;
-    const avatarUrl = sanitizeAvatarUrl(authUser.image);
-    const participant = existing
-      ? toPublicParticipant(existing)
-      : {
-          handle: `p_${authUserId.slice(0, 12)}`,
-          displayName: sanitizePublicDisplayName(authUser.name),
-          ...(avatarUrl ? { avatarUrl } : {}),
-        };
-    const parsedAccounts = linkedAccountsPageSchema.safeParse(accountsRaw);
-    const linkedProviders: { providerId: CommunitySocialProviderId; linkedAt: number }[] = [];
-    if (parsedAccounts.success) {
-      for (const account of parsedAccounts.data.page) {
-        if (account.providerId === "github" || account.providerId === "google") {
-          linkedProviders.push({
-            providerId: account.providerId,
-            linkedAt: account.createdAt,
-          });
-        }
-      }
-    }
+    const participant = toPublicParticipant(actor.participant);
+    const passkeys = rawPasskeys.map((entry) => ({
+      id: entry.passkeyId,
+      ...(entry.name ? { name: entry.name } : {}),
+      createdAt: entry.createdAt,
+    }));
+    passkeys.sort((a, b) => b.createdAt - a.createdAt);
+
     return {
       authenticated: true as const,
       participant,
-      email: authUser.email,
-      emailCodeEnabled: existing?.emailCodeEnabled ?? false,
-      linkedProviders,
+      email: actor.participant.privateEmail ?? "",
+      emailLinkEnabled: actor.participant.emailLinkEnabled,
+      linkedProviders: (actor.participant.linkedProviders ?? []).map((entry) => ({
+        providerId: entry.providerId,
+        linkedAt: entry.linkedAt,
+      })),
+      passkeys,
       access: {
-        suspended: actor.authenticated ? actor.suspended : false,
-        suspendedBoardIds: actor.authenticated ? [...actor.suspendedBoardIds] : [],
-        isOwner: actor.authenticated ? actor.isOwner : false,
-        maintainerBoardIds: actor.authenticated ? [...actor.maintainerBoardIds] : [],
+        suspended: actor.suspended,
+        suspendedBoardIds: [...actor.suspendedBoardIds],
+        isOwner: actor.isOwner,
+        maintainerBoardIds: [...actor.maintainerBoardIds],
         hasOwner: bootstrap.hasOwner,
         canClaimBootstrap:
-          actor.authenticated &&
           !actor.suspended &&
           actor.emailVerified &&
           !bootstrap.hasOwner &&

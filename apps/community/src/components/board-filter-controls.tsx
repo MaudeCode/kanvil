@@ -23,15 +23,19 @@ export function BoardFilterPopover({
   filter,
   categories,
   hasActive,
+  open,
+  onOpenChange,
   onChange,
 }: {
   filter: BoardFilterState;
   categories: readonly string[];
   hasActive: boolean;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
   onChange: (next: BoardFilterState) => void;
 }) {
   return (
-    <Popover>
+    <Popover {...(open !== undefined ? { open } : {})} {...(onOpenChange ? { onOpenChange } : {})}>
       <PopoverTrigger
         render={
           <IconButton

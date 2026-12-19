@@ -1,6 +1,4 @@
 import { v } from "convex/values";
-import { z } from "zod";
-import { components } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -49,12 +47,6 @@ import {
   type CommunityAuditAction,
 } from "./policy";
 import { convexId } from "./participantsHelpers";
-
-const betterAuthUserVerifiedSchema = z
-  .object({
-    emailVerified: z.boolean().optional(),
-  })
-  .nullable();
 
 function generateRandomBootstrapToken(): string {
   const bytes = new Uint8Array(32);
@@ -397,7 +389,8 @@ export const deploymentCheck = internalQuery({
     trustedOrigins: v.array(v.string()),
     methods: v.object({
       providers: v.array(v.union(v.literal("github"), v.literal("google"))),
-      emailCode: v.boolean(),
+      emailLink: v.boolean(),
+      passkey: v.boolean(),
     }),
     callbacks: v.object({
       github: v.union(v.string(), v.null()),
@@ -421,7 +414,8 @@ export const deploymentCheck = internalQuery({
       trustedOrigins: [...config.trustedOrigins],
       methods: {
         providers: config.methods.providers.map((provider) => provider.id),
-        emailCode: config.methods.emailCode,
+        emailLink: config.methods.emailLink,
+        passkey: config.methods.passkey,
       },
       callbacks: {
         github: config.callbacks.github,
@@ -1516,12 +1510,7 @@ export const grantOwner = mutation({
       throw communityError("account_suspended", "Cannot grant ownership to a suspended account.");
     }
 
-    const authUserRaw: unknown = await ctx.runQuery(components.betterAuth.adapter.findOne, {
-      model: "user",
-      where: [{ field: "_id", value: target.authUserId }],
-    });
-    const parsedAuthUser = betterAuthUserVerifiedSchema.safeParse(authUserRaw);
-    if (!parsedAuthUser.success || parsedAuthUser.data?.emailVerified !== true) {
+    if (target.emailVerified !== true || !target.privateEmail?.trim()) {
       throw communityError(
         "email_not_verified",
         "Target account must have a verified email address.",

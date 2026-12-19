@@ -31,7 +31,7 @@ export function BoardDirectoryView({
   const hasFilter = query.trim().length > 0;
 
   return (
-    <section className="flex flex-1 flex-col animate-in fade-in-0">
+    <section className="flex flex-1 flex-col">
       <div className="flex items-end justify-between gap-4 pb-5">
         <div className="flex min-w-0 items-baseline gap-2.5">
           <h1 className="min-w-0 text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
@@ -112,18 +112,35 @@ export function BoardDirectoryView({
                     size="lg"
                   />
                   <div className="min-w-0 flex-1">
-                    <h2
-                      dir="auto"
-                      className="text-[15.5px] font-semibold tracking-[-0.015em] text-foreground transition-colors group-hover:text-primary"
-                    >
-                      {board.name}
-                    </h2>
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <h2
+                        dir="auto"
+                        className="m-0 text-[15.5px] font-semibold tracking-[-0.015em] text-foreground transition-colors group-hover:text-primary"
+                      >
+                        {board.name}
+                      </h2>
+                      <span className="font-mono text-[11px] text-muted-foreground/70">
+                        /{board.slug}
+                      </span>
+                    </div>
                     <p
                       dir="auto"
-                      className="mt-0.5 line-clamp-2 text-[13.5px] leading-relaxed text-muted-foreground"
+                      className="mt-0.5 mb-0 line-clamp-2 text-[13.5px] leading-relaxed text-muted-foreground"
                     >
                       {board.summary}
                     </p>
+                    {board.categories && board.categories.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {board.categories.slice(0, 5).map((category) => (
+                          <span
+                            key={category}
+                            className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                          >
+                            {category}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground tabular-nums">
                     <span className="hidden sm:inline">

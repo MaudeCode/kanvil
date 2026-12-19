@@ -8,6 +8,7 @@ import {
   buildCommunityStatic,
   startCommunityFixture,
   type CommunityBuildArtifact,
+  type CommunityFixture,
 } from "./community-fixture.ts";
 import {
   collectSensitiveEnvEntries,
@@ -25,6 +26,32 @@ function text(catalog: Catalog, key: string): string {
 const de = (key: string) => text(german, key);
 const noHorizontalScroll = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+
+async function completeMagicLinkSignIn(
+  page: Page,
+  fixture: CommunityFixture,
+  email: string,
+  options?: { openFrom?: "banner" | "alert" | "already-open" },
+) {
+  if (options?.openFrom === "alert") {
+    await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
+  } else if (options?.openFrom !== "already-open") {
+    await page
+      .getByRole("navigation", { name: "Portal controls" })
+      .getByRole("button", { name: "Sign in", exact: true })
+      .click();
+  }
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Email").fill(email);
+  const beforeCount = fixture.getEmailLinks().length;
+  await dialog.getByRole("button", { name: "Send sign-in link" }).click();
+  await expect(dialog.getByRole("status")).toContainText(email);
+  await expect.poll(() => fixture.getEmailLinks().length).toBeGreaterThan(beforeCount);
+  const link = fixture.getEmailLinks().at(-1);
+  expect(link?.url).toContain("/sign-in-with-link?code=");
+  await page.goto(link!.url);
+  await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
+}
 
 let artifact: CommunityBuildArtifact;
 
@@ -237,12 +264,25 @@ test("localizes controls, supports keyboard navigation, and fits light, dark, ph
   }
 });
 
-test("supports community email-code registration, explicit OAuth linking with preserved filters, display name separation, sign-out cleanup, and foldable auth dialogs", async ({
+test("supports community magic-link registration, explicit OAuth linking with preserved filters, passkeys, display name separation, sign-out cleanup, and foldable auth dialogs", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
+    host: "localhost",
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
   });
   const privateRequests: string[] = [];
   page.on("request", (request) => {
@@ -260,38 +300,34 @@ test("supports community email-code registration, explicit OAuth linking with pr
     ).toBeVisible();
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     const signInDialog = page.getByRole("dialog");
+    await expect(
+      signInDialog.getByRole("heading", { name: "Sign in or create account", exact: true }),
+    ).toBeVisible();
+    await expect(signInDialog).toContainText(
+      "New accounts are created automatically on first sign-in.",
+    );
     await expect(signInDialog.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
+    await expect(signInDialog.getByRole("button", { name: "Sign in with passkey" })).toBeVisible();
     await expect(signInDialog.getByRole("button", { name: "Continue with Google" })).toHaveCount(0);
 
-    // Email code flow: third-party guesses without the requester's challenge cannot lock out
-    // the member; invalid code shows localized error, valid code creates participant and signs in.
+    // Email magic-link flow: invalid link shows localized error without signing in, valid browser-bound link creates participant and returns to filtered board.
     await signInDialog.getByLabel("Email").fill("community-member@example.test");
-    await signInDialog.getByRole("button", { name: "Send code" }).click();
-    await expect(signInDialog.getByLabel("6-digit code")).toBeVisible();
-    const sentCode = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(sentCode).toMatch(/^\d{6}$/);
+    const beforeLinkCount = fixture.getEmailLinks().length;
+    await signInDialog.getByRole("button", { name: "Send sign-in link" }).click();
+    await expect(signInDialog.getByRole("status")).toContainText(
+      "If email sign-in is available for community-member@example.test, a sign-in link was sent.",
+    );
+    await expect.poll(() => fixture.getEmailLinks().length).toBeGreaterThan(beforeLinkCount);
+    const sentLink = fixture.getEmailLinks().at(-1);
+    expect(sentLink?.url).toContain("/sign-in-with-link?code=");
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const thirdPartyRes = await page.request.post(
-        `${fixture.convexUrl}/api/community-auth/sign-in/email-otp`,
-        {
-          data: {
-            email: "community-member@example.test",
-            otp: "000000",
-            ...(attempt % 2 === 1 ? { challenge: `forged-${attempt}-${"f".repeat(32)}` } : {}),
-          },
-        },
-      );
-      expect(thirdPartyRes.status()).toBe(400);
-    }
+    await page.goto(`${fixture.url}sign-in-with-link?code=invalid-magic-code`);
+    await expect(page.getByRole("alert")).toContainText(
+      "That sign-in link is invalid or expired. Request a new one.",
+    );
 
-    await signInDialog.getByLabel("6-digit code").fill("000000");
-    await signInDialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(signInDialog.getByRole("alert")).toContainText("That code is invalid or expired.");
-
-    await signInDialog.getByLabel("6-digit code").fill(sentCode);
-    await signInDialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(signInDialog).toHaveCount(0);
+    await page.goto(sentLink!.url);
+    await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
 
     // Signed-in header shows Account control (not raw email); URL filter stays intact.
     await expect(page).toHaveURL(/\/xenon\?status=shipped$/);
@@ -338,7 +374,19 @@ test("supports community email-code registration, explicit OAuth linking with pr
     await page.getByRole("button", { name: "Account", exact: true }).click();
     await expect(page.getByRole("menu")).toContainText("Alex Rivera");
     await page.getByRole("menuitem", { name: "Account", exact: true }).click();
-    await expect(page.getByRole("dialog")).toContainText("Connected");
+    const linkedAccountDialog = page.getByRole("dialog");
+    await expect(linkedAccountDialog).toContainText("Connected");
+
+    // Passkeys: register a passkey, rename it, sign out, sign back in with the passkey, then remove it.
+    await expect(linkedAccountDialog).toContainText("No passkeys yet");
+    await linkedAccountDialog.getByLabel("Passkey name").fill("Work Laptop");
+    await linkedAccountDialog.getByRole("button", { name: "Add passkey" }).click();
+    await expect(linkedAccountDialog).toContainText("Work Laptop");
+
+    await linkedAccountDialog.getByRole("button", { name: "Rename Work Laptop" }).click();
+    await linkedAccountDialog.getByLabel("Passkey name").first().fill("Personal MacBook");
+    await linkedAccountDialog.getByRole("button", { name: "Save", exact: true }).last().click();
+    await expect(linkedAccountDialog).toContainText("Personal MacBook");
     await page.keyboard.press("Escape");
 
     // Sign-out invalidates the session, clears private cached auth storage, and keeps guest browsing working.
@@ -346,9 +394,27 @@ test("supports community email-code registration, explicit OAuth linking with pr
     await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
     const remainingAuthKeys = await page.evaluate(() =>
-      Object.keys(window.localStorage).filter((key) => key.startsWith("kanvil-community-auth")),
+      Object.keys(window.localStorage).filter(
+        (key) => key.startsWith("kanvil-community-auth") || key.startsWith("__convexAuth"),
+      ),
     );
     expect(remainingAuthKeys).toEqual([]);
+
+    // Sign back in with the registered passkey and remove it from Account settings.
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Sign in with passkey" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await expect(page.getByRole("menu")).toContainText("Alex Rivera");
+    await page.getByRole("menuitem", { name: "Account", exact: true }).click();
+    const passkeyAccountDialog = page.getByRole("dialog");
+    await passkeyAccountDialog.getByRole("button", { name: "Remove Personal MacBook" }).click();
+    await expect(passkeyAccountDialog).toContainText("No passkeys yet");
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
 
     // OAuth cancellation returns cleanly to the filtered URL with a localized error and no session.
     fixture.setNextOAuthOutcome({ error: "access_denied" });
@@ -368,7 +434,7 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const seeded = fixture.seedParticipant({
     email: "sam-maintainer@example.test",
@@ -383,15 +449,8 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
     ).toBeVisible();
     await expect(page.getByRole("alert")).toContainText("Sign in to manage boards and access.");
 
-    // Sign in as the first user via email code -> receives zero admin rights, sees bootstrap form.
-    await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
-    const signInDialog = page.getByRole("dialog");
-    await signInDialog.getByLabel("Email").fill("owner@example.test");
-    await signInDialog.getByRole("button", { name: "Send code" }).click();
-    const ownerOtp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    await signInDialog.getByLabel("6-digit code").fill(ownerOtp);
-    await signInDialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(signInDialog).toHaveCount(0);
+    // Sign in as the first user via magic link -> receives zero admin rights, sees bootstrap form.
+    await completeMagicLinkSignIn(page, fixture, "owner@example.test", { openFrom: "alert" });
 
     // Submitting a token before an operator arms bootstrap shows localized refusal.
     await page.getByLabel("Bootstrap token").fill("invalid-token-0123456789abcdef");
@@ -408,11 +467,13 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
 
     await page.getByLabel("Bootstrap token").fill(validToken);
     await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
-    await expect(page.getByText("Boards & grants", { exact: true })).toBeVisible();
-    await expect(page.getByText("Accounts & owners", { exact: true })).toBeVisible();
-    await expect(page.getByText("Write limits", { exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Boards & grants/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Accounts & owners/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Write limits/ })).toBeVisible();
 
     // Attempting to revoke the last active owner surfaces the localized last-owner refusal.
+    await page.getByRole("link", { name: /^Accounts & owners/ }).click();
+    await expect(page).toHaveURL(/\/manage\/accounts$/);
     await page
       .getByRole("button", { name: "Revoke owner from Community member", exact: true })
       .click();
@@ -422,6 +483,8 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
     await page.getByRole("alert").getByRole("button", { name: "Close", exact: true }).click();
 
     // Owner grants board-scoped maintainer rights on Xenon to Sam Maintainer.
+    await page.getByRole("link", { name: /^Boards & grants/ }).click();
+    await expect(page).toHaveURL(/\/manage\/boards$/);
     await page.getByRole("button", { name: "Grant maintainer · Xenon", exact: true }).click();
     const grantDialog = page.getByRole("dialog");
     await grantDialog.getByLabel("Existing account").selectOption(seeded.handle);
@@ -432,16 +495,20 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
     ).toBeVisible();
 
     // Owner updates installation write limits and sees saved status.
+    await page.getByRole("link", { name: /^Write limits/ }).click();
+    await expect(page).toHaveURL(/\/manage\/limits$/);
     await page.getByLabel("Account max writes").fill("15");
     await page.getByLabel("Board max writes").fill("60");
     await page.getByRole("button", { name: "Save limits", exact: true }).click();
     await expect(page.getByRole("status")).toContainText("Saved");
 
-    // URL-synced management filters work via the unified Filters popup and removable chips.
+    // URL-synced management filters work via the section-scoped Filters popup and removable chips.
+    await page.getByRole("link", { name: /^Audit trail/ }).click();
+    await expect(page).toHaveURL(/\/manage\/audit$/);
     await page.getByRole("button", { name: "Filters", exact: true }).click();
     await page.getByRole("button", { name: "Xenon", exact: true }).click();
     await page.getByRole("button", { name: "Maintainer granted", exact: true }).click();
-    await expect(page).toHaveURL(/\/manage\?board=xenon&action=board_grant\.grant$/);
+    await expect(page).toHaveURL(/\/manage\/audit\?board=xenon&action=board_grant\.grant$/);
     await page.keyboard.press("Escape");
     await expect(
       page.getByText("Granted maintainer access on Xenon to Sam Maintainer"),
@@ -481,23 +548,19 @@ test("supports owner bootstrap, board-scoped maintainer grants, refusals, URL-fi
 
     // Clear URL filters, sign out owner, sign in as Sam Maintainer -> sees ONLY Xenon, then live revocation refuses session.
     await page.getByRole("button", { name: "Clear filters", exact: true }).click();
-    await expect(page).toHaveURL(/\/manage$/);
+    await expect(page).toHaveURL(/\/manage\/audit$/);
     await page.getByRole("button", { name: "Account", exact: true }).click();
     await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
 
-    await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
-    const samDialog = page.getByRole("dialog");
-    await samDialog.getByLabel("Email").fill("sam-maintainer@example.test");
-    await samDialog.getByRole("button", { name: "Send code" }).click();
-    const samOtp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    await samDialog.getByLabel("6-digit code").fill(samOtp);
-    await samDialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(samDialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, fixture, "sam-maintainer@example.test", {
+      openFrom: "alert",
+    });
 
     await expect(page.getByText("Maintainer", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: /^Boards & grants/ }).click();
     await expect(page.getByText("/xenon", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("/talaria", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("Accounts & owners", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /^Accounts & owners/ })).toHaveCount(0);
 
     // Live revocation of Sam's grant while session stays open immediately shows refusal alert.
     fixture.revokeBoardMaintainerLive("xenon", seeded.handle);
@@ -587,7 +650,7 @@ test("isolates synthetic preview and production builds without secret leaks and 
 
     // 2. Start disposable persisted backend, verify SPA deep-link + asset 404, auth config, and create a saved board.
     primaryFixture = await startCommunityFixture(artifact.distDir, {
-      authMethods: { providers: ["github"], emailCode: true },
+      authMethods: { providers: ["github"], emailLink: true },
       stateFile: primaryStateFile,
     });
 
@@ -603,17 +666,15 @@ test("isolates synthetic preview and production builds without secret leaks and 
     await page.getByRole("alert").getByRole("button", { name: "Sign in", exact: true }).click();
     const signInDialog = page.getByRole("dialog");
     await expect(signInDialog.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
-    await signInDialog.getByLabel("Email").fill("ops-owner@example.test");
-    await signInDialog.getByRole("button", { name: "Send code" }).click();
-    const ownerOtp = primaryFixture.getEmailCodes().at(-1)?.code ?? "";
-    await signInDialog.getByLabel("6-digit code").fill(ownerOtp);
-    await signInDialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(signInDialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, primaryFixture, "ops-owner@example.test", {
+      openFrom: "already-open",
+    });
 
     const bootstrapToken = primaryFixture.issueBootstrapToken();
     await page.getByLabel("Bootstrap token").fill(bootstrapToken);
     await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
-    await expect(page.getByText("Boards & grants", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: /^Boards & grants/ }).click();
+    await expect(page.getByRole("heading", { name: "Boards & grants", exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "New board", exact: true }).click();
     const createDialog = page.getByRole("dialog");
@@ -632,7 +693,7 @@ test("isolates synthetic preview and production builds without secret leaks and 
     primaryFixture = null;
 
     restartedFixture = await startCommunityFixture(artifact.distDir, {
-      authMethods: { providers: ["github"], emailCode: true },
+      authMethods: { providers: ["github"], emailLink: true },
       stateFile: primaryStateFile,
     });
     await page.goto(`${restartedFixture.url}ops-deploy`);
@@ -648,7 +709,7 @@ test("isolates synthetic preview and production builds without secret leaks and 
 
     // 4. Restore snapshot into a fresh empty disposable backend and verify the saved board recovers.
     restoredFixture = await startCommunityFixture(artifact.distDir, {
-      authMethods: { providers: ["github"], emailCode: true },
+      authMethods: { providers: ["github"], emailLink: true },
       stateFile: restoredStateFile,
     });
     await page.goto(`${restoredFixture.url}ops-deploy`);
@@ -675,7 +736,7 @@ test("configures branded product boards with separate maintainers, slug collisio
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const maintAlpha = fixture.seedParticipant({
     email: "alpha-maint@example.test",
@@ -687,22 +748,7 @@ test("configures branded product boards with separate maintainers, slug collisio
   });
 
   async function signInWithEmail(email: string) {
-    const alertSignIn = page
-      .getByRole("alert")
-      .getByRole("button", { name: "Sign in", exact: true });
-    if ((await alertSignIn.count()) > 0) {
-      await alertSignIn.click();
-    } else {
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    }
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, fixture, email);
   }
 
   async function signOut() {
@@ -713,12 +759,12 @@ test("configures branded product boards with separate maintainers, slug collisio
 
   try {
     // 1. Owner bootstraps and creates two branded boards; duplicate slug is rejected.
-    await page.goto(`${fixture.url}manage`);
+    await page.goto(`${fixture.url}manage/boards`);
     await signInWithEmail("boards-owner@example.test");
     const bootstrapToken = fixture.issueBootstrapToken();
     await page.getByLabel("Bootstrap token").fill(bootstrapToken);
     await page.getByRole("button", { name: "Claim ownership", exact: true }).click();
-    await expect(page.getByText("Boards & grants", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Boards & grants", exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "New board", exact: true }).click();
     const createDialog = page.getByRole("dialog");
@@ -810,7 +856,7 @@ test("configures branded product boards with separate maintainers, slug collisio
     await expect(editDialog).toHaveCount(0);
 
     // Verify stable link preserved and one account works seamlessly across Product Alpha and Product Beta.
-    await page.getByRole("link", { name: "Alpha Studio", exact: true }).click();
+    await page.getByRole("button", { name: "Feedback · Alpha Studio", exact: true }).click();
     await expect(page).toHaveURL(/\/product-alpha$/);
     await expect(page.getByRole("banner")).toContainText("Alpha Studio");
     await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
@@ -863,12 +909,11 @@ test("configures branded product boards with separate maintainers, slug collisio
     }
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 4. Owner archives Product Alpha -> disappears from public directory and guest browser deep link returns Project not found.
-    await page.goto(`${fixture.url}manage`);
+    // 4. Owner archives Product Alpha from its per-board settings view -> disappears from public directory and guest deep link returns Project not found.
+    await page.goto(`${fixture.url}manage/boards/product-alpha`);
     await signInWithEmail("boards-owner@example.test");
-    const alphaRow = page.locator("li", { hasText: "/product-alpha" });
-    await alphaRow.getByRole("button", { name: "Archived", exact: true }).click();
-    await expect(alphaRow.getByText("Archived", { exact: true }).first()).toBeVisible();
+    await page.getByRole("switch", { name: "Archived", exact: true }).click();
+    await expect(page.getByText("Archived", { exact: true }).first()).toBeVisible();
     await signOut();
 
     await page.goto(fixture.url);
@@ -891,7 +936,7 @@ test("supports guest search and pagination, sign-in return to composer, live sam
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const privateRequests: string[] = [];
   page.on("request", (request) => {
@@ -985,16 +1030,15 @@ test("supports guest search and pagination, sign-in return to composer, live sam
     await page.getByRole("button", { name: "Remove Search filter", exact: true }).click();
     await expect(page).toHaveURL(/\/xenon\?status=shipped&kind=bug&category=Performance$/);
 
-    // 3. Guest clicks Submit request on the filtered board -> signs in via email code -> returns to filtered URL with composer open.
+    // 3. Guest clicks Submit request on the filtered board -> signs in via magic link -> returns to filtered URL with composer open.
     await page.getByRole("button", { name: "Submit request", exact: true }).click();
     const signInDialog = page.getByRole("dialog");
-    await expect(signInDialog.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-    await signInDialog.getByLabel("Email").fill("reporter@example.test");
-    await signInDialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await signInDialog.getByLabel("6-digit code").fill(otp);
-    await signInDialog.getByRole("button", { name: "Verify code" }).click();
+    await expect(
+      signInDialog.getByRole("heading", { name: "Sign in or create account", exact: true }),
+    ).toBeVisible();
+    await completeMagicLinkSignIn(page, fixture, "reporter@example.test", {
+      openFrom: "already-open",
+    });
 
     await expect(page).toHaveURL(/\/xenon\?status=shipped&kind=bug&category=Performance$/);
     const submitDialog = page.getByRole("dialog");
@@ -1104,7 +1148,7 @@ test("supports reversible up/down voting, bug affected counts, live two-client u
   browser,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: [], emailCode: true },
+    authMethods: { providers: [], emailLink: true },
   });
   fixture.setBoardVotingMode("xenon", "up_down");
 
@@ -1116,15 +1160,7 @@ test("supports reversible up/down voting, bug affected counts, live two-client u
   await pageB.emulateMedia({ reducedMotion: "reduce" });
 
   async function signInViaEmail(targetPage: Page, email: string) {
-    await targetPage.getByRole("button", { name: "Sign in", exact: true }).click();
-    const dialog = targetPage.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(targetPage, fixture, email);
   }
 
   try {
@@ -1149,7 +1185,9 @@ test("supports reversible up/down voting, bug affected counts, live two-client u
 
     await pageA.getByRole("button", { name: `Upvote ${featureTitle}`, exact: true }).click();
     await expect(
-      pageA.getByRole("dialog").getByRole("heading", { name: "Sign in", exact: true }),
+      pageA
+        .getByRole("dialog")
+        .getByRole("heading", { name: "Sign in or create account", exact: true }),
     ).toBeVisible();
     await pageA.keyboard.press("Escape");
     await expect(pageA).toHaveURL(/\/xenon\?sort=top$/);
@@ -1319,7 +1357,7 @@ test("supports chronological discussion with live two-browser replies, board-sco
   browser,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const maintainerSeed = fixture.seedParticipant({
     email: "maint-discuss@example.test",
@@ -1363,18 +1401,7 @@ test("supports chronological discussion with live two-browser replies, board-sco
   }
 
   async function signInEmail(page: Page, email: string) {
-    await page
-      .getByRole("navigation", { name: "Portal controls" })
-      .getByRole("button", { name: "Sign in", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, fixture, email);
   }
 
   try {
@@ -1551,7 +1578,7 @@ test("attaches sanitized screenshots in request and reply composers with preview
   browser,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const tinyPng = await sharp({
     create: { width: 32, height: 24, channels: 4, background: { r: 79, g: 70, b: 229, alpha: 1 } },
@@ -1585,18 +1612,7 @@ test("attaches sanitized screenshots in request and reply composers with preview
   }
 
   async function signInEmail(page: Page, email: string) {
-    await page
-      .getByRole("navigation", { name: "Portal controls" })
-      .getByRole("button", { name: "Sign in", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, fixture, email);
   }
 
   try {
@@ -1767,7 +1783,7 @@ test("reports abuse with duplicate suppression, moderates queue across isolated 
   browser,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const tinyPng = await sharp({
     create: { width: 32, height: 24, channels: 4, background: { r: 79, g: 70, b: 229, alpha: 1 } },
@@ -1801,22 +1817,7 @@ test("reports abuse with duplicate suppression, moderates queue across isolated 
   }
 
   async function signInEmail(page: Page, email: string) {
-    const alertSignIn = page
-      .getByRole("alert")
-      .getByRole("button", { name: "Sign in", exact: true });
-    if ((await alertSignIn.count()) > 0) {
-      await alertSignIn.click();
-    } else {
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    }
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, fixture, email);
   }
 
   try {
@@ -1826,7 +1827,10 @@ test("reports abuse with duplicate suppression, moderates queue across isolated 
     const bootstrapToken = fixture.issueBootstrapToken();
     await modPage.getByLabel("Bootstrap token").fill(bootstrapToken);
     await modPage.getByRole("button", { name: "Claim ownership", exact: true }).click();
-    await expect(modPage.getByText("Boards & grants", { exact: true })).toBeVisible();
+    await modPage.getByRole("link", { name: /^Boards & grants/ }).click();
+    await expect(
+      modPage.getByRole("heading", { name: "Boards & grants", exact: true }),
+    ).toBeVisible();
 
     await modPage.getByRole("button", { name: "Grant maintainer · Xenon", exact: true }).click();
     await modPage
@@ -1919,15 +1923,21 @@ test("reports abuse with duplicate suppression, moderates queue across isolated 
     // 4. Talaria maintainer cannot see Xenon's report; Xenon maintainer sees it with URL filters and hides it with a required reason.
     await modPage.goto(`${fixture.url}manage`);
     await signInEmail(modPage, "talaria-mod@example.test");
-    await expect(modPage.getByText("Moderation queue", { exact: true })).toBeVisible();
+    await expect(
+      modPage.getByRole("heading", { name: "Moderation queue", exact: true }),
+    ).toBeVisible();
     await expect(modPage.getByText("Spammy promo request")).toHaveCount(0);
     await signOutCommunityAccount(modPage);
 
     await modPage.goto(`${fixture.url}manage?board=xenon&type=submission&disposition=open`);
     await signInEmail(modPage, "xenon-mod@example.test");
-    await expect(modPage.getByText("Moderation queue", { exact: true })).toBeVisible();
-    await expect(modPage.getByText("Spammy promo request")).toBeVisible();
-    await expect(modPage.getByText("Contains unsolicited promotional content.")).toBeVisible();
+    await expect(
+      modPage.getByRole("heading", { name: "Moderation queue", exact: true }),
+    ).toBeVisible();
+    await expect(modPage.getByRole("link", { name: "Spammy promo request" })).toBeVisible();
+    await expect(
+      modPage.getByText("Contains unsolicited promotional content.").first(),
+    ).toBeVisible();
 
     // Hide content from the queue -> live disappearance on memberPage's open detail page and HTTP 404 on earlier screenshot URL.
     await modPage.getByRole("button", { name: "Hide content", exact: true }).click();
@@ -1945,7 +1955,7 @@ test("reports abuse with duplicate suppression, moderates queue across isolated 
 
     // 5. Xenon maintainer switches disposition URL filter to Actioned and restores content -> reappears publicly and screenshot returns 200.
     await modPage.goto(`${fixture.url}manage?board=xenon&type=submission&disposition=actioned`);
-    await expect(modPage.getByText("Spammy promo request")).toBeVisible();
+    await expect(modPage.getByRole("link", { name: "Spammy promo request" })).toBeVisible();
     await modPage.getByRole("button", { name: "Restore content", exact: true }).click();
     const restoreDialog = modPage.getByRole("dialog");
     await restoreDialog.getByLabel("Moderation reason").fill("Cleared after moderator review");
@@ -2072,7 +2082,7 @@ test("follows requests explicitly across boards, manages preferences with URL fi
   browser,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const ownerCtx = await browser.newContext({ reducedMotion: "reduce" });
   const followerCtx = await browser.newContext({ reducedMotion: "reduce" });
@@ -2092,18 +2102,7 @@ test("follows requests explicitly across boards, manages preferences with URL fi
   }
 
   async function signInEmail(page: Page, email: string) {
-    await page
-      .getByRole("navigation", { name: "Portal controls" })
-      .getByRole("button", { name: "Sign in", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(page, fixture, email);
   }
 
   try {
@@ -2113,7 +2112,7 @@ test("follows requests explicitly across boards, manages preferences with URL fi
     await signInEmail(ownerPage, "notif-owner@example.test");
     await ownerPage.getByLabel("Bootstrap token").fill(bootstrapToken);
     await ownerPage.getByRole("button", { name: "Claim ownership", exact: true }).click();
-    await expect(ownerPage.getByText("Notification deliveries", { exact: true })).toBeVisible();
+    await expect(ownerPage.getByRole("link", { name: /^Notification deliveries/ })).toBeVisible();
 
     // 2. Follower opens Xenon request, votes (must NOT auto-follow!), then explicitly follows across two boards.
     await followerPage.goto(`${fixture.url}xenon/p/vertical-tab-groups-sync`);
@@ -2278,7 +2277,7 @@ test("consolidates duplicate requests with preview, redirects permalinks and rep
   browser,
 }) => {
   const fixture = await startCommunityFixture(artifact.distDir, {
-    authMethods: { providers: ["github"], emailCode: true },
+    authMethods: { providers: ["github"], emailLink: true },
   });
   const ownerCtx = await browser.newContext({ reducedMotion: "reduce" });
   const memberCtx = await browser.newContext({ reducedMotion: "reduce" });
@@ -2298,18 +2297,7 @@ test("consolidates duplicate requests with preview, redirects permalinks and rep
   }
 
   async function signInEmail(p: Page, email: string) {
-    await p
-      .getByRole("navigation", { name: "Portal controls" })
-      .getByRole("button", { name: "Sign in", exact: true })
-      .click();
-    const dialog = p.getByRole("dialog");
-    await dialog.getByLabel("Email").fill(email);
-    await dialog.getByRole("button", { name: "Send code" }).click();
-    const otp = fixture.getEmailCodes().at(-1)?.code ?? "";
-    expect(otp).toMatch(/^\d{6}$/);
-    await dialog.getByLabel("6-digit code").fill(otp);
-    await dialog.getByRole("button", { name: "Verify code" }).click();
-    await expect(dialog).toHaveCount(0);
+    await completeMagicLinkSignIn(p, fixture, email);
   }
 
   try {
@@ -2320,7 +2308,7 @@ test("consolidates duplicate requests with preview, redirects permalinks and rep
     await signInEmail(ownerPage, "merge-owner@example.test");
     await ownerPage.getByLabel("Bootstrap token").fill(bootstrapToken);
     await ownerPage.getByRole("button", { name: "Claim ownership", exact: true }).click();
-    await expect(ownerPage.getByText("Boards & grants", { exact: true })).toBeVisible();
+    await expect(ownerPage.getByRole("link", { name: /^Boards & grants/ })).toBeVisible();
 
     // Seed two duplicates (A and B) to merge into existing planned canonical item vertical-tab-groups-sync (C).
     const dupA = fixture.seedFeedbackItem({

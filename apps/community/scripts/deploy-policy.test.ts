@@ -253,14 +253,12 @@ describe("community deployment policy and packaging", () => {
     const ok = validateDeploymentConfig(validSelfHostedEnv, { target: "self-hosted" });
     expect(ok.ok).toBe(true);
     expect(ok.summary.callbacks).toEqual({
-      github: "https://auth.feedback.example.test/api/community-auth/callback/github",
-      google: "https://auth.feedback.example.test/api/community-auth/callback/google",
+      github: "https://auth.feedback.example.test/oauth/github/callback",
+      google: "https://auth.feedback.example.test/oauth/google/callback",
     });
     const report = formatConfigCheckReport(ok);
     expect(report).toContain("OK");
-    expect(report).toContain(
-      "https://auth.feedback.example.test/api/community-auth/callback/github",
-    );
+    expect(report).toContain("https://auth.feedback.example.test/oauth/github/callback");
     expect(report).not.toContain(validAuthSecret);
     expect(report).not.toContain(validInstanceSecret);
     expect(report).not.toContain("gh-secret-super-private-value");
@@ -438,12 +436,23 @@ describe("community deployment policy and packaging", () => {
         buildCommand: z.string(),
         outputDirectory: z.string(),
         rewrites: z.array(z.object({ source: z.string(), destination: z.string() })),
+        headers: z.array(
+          z.object({
+            source: z.string(),
+            headers: z.array(z.object({ key: z.string(), value: z.string() })),
+          }),
+        ),
       })
       .parse(JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8")));
     expect(vercelJson.installCommand).toContain("pnpm install --frozen-lockfile");
     expect(vercelJson.buildCommand).toBe("node scripts/vercel-build.ts");
     expect(vercelJson.outputDirectory).toBe("dist");
     expect(vercelJson.rewrites[0]?.destination).toBe("/index.html");
+    const vercelCsp = vercelJson.headers
+      .flatMap((rule) => rule.headers)
+      .find((header) => header.key === "Content-Security-Policy")?.value;
+    expect(vercelCsp).toContain("script-src 'self'");
+    expect(vercelCsp).toContain("frame-ancestors 'none'");
 
     const composeYml = readFileSync(
       new URL("../deploy/self-hosted/compose.yml", import.meta.url),
@@ -462,6 +471,8 @@ describe("community deployment policy and packaging", () => {
     );
     expect(caddyfile).toContain("try_files {path} /index.html");
     expect(caddyfile).toContain("/healthz");
+    expect(caddyfile).toContain("Content-Security-Policy");
+    expect(caddyfile).toContain("script-src 'self'");
 
     const envExample = parseEnvFile(
       readFileSync(new URL("../deploy/self-hosted/.env.example", import.meta.url), "utf8"),

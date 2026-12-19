@@ -17,6 +17,7 @@ import type {
 import { formatCommunityError } from "../lib/auth-client.ts";
 import { commentPath, itemPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { portalCaches, useCachedQuery } from "../lib/portal-cache.ts";
 
 interface DeliveryCursor {
   beforeCreatedAt: number;
@@ -236,11 +237,13 @@ export function NotificationDeliveriesSection({
   boardSlug,
   status,
   needle,
+  showHeading = true,
   onNavigate,
 }: {
   boardSlug: string | undefined;
   status: NotificationDeliveryStatus | null;
   needle: string;
+  showHeading?: boolean;
   onNavigate: (path: string) => void;
 }) {
   const filterKey = `${boardSlug ?? ""}:${status ?? ""}`;
@@ -252,11 +255,15 @@ export function NotificationDeliveriesSection({
   const [retryError, setRetryError] = useState<string | null>(null);
   const retryMutation = useMutation(api.notifications.retryDelivery);
 
-  const firstPage = useQuery(api.notifications.listOperatorDeliveries, {
-    ...(boardSlug ? { boardSlug } : {}),
-    ...(status ? { status } : {}),
-    limit: 25,
-  });
+  const firstPage = useCachedQuery(
+    api.notifications.listOperatorDeliveries,
+    {
+      ...(boardSlug ? { boardSlug } : {}),
+      ...(status ? { status } : {}),
+      limit: 25,
+    },
+    portalCaches.operatorDeliveries,
+  );
 
   const extraCursors = cursorState.key === filterKey ? cursorState.cursors : [];
 
@@ -291,9 +298,11 @@ export function NotificationDeliveriesSection({
   if (firstPage === undefined) {
     return (
       <section className="flex flex-col gap-3">
-        <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-          {t("community.notifications.operatorHeading")}
-        </h2>
+        {showHeading && (
+          <h2 className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+            {t("community.notifications.operatorHeading")}
+          </h2>
+        )}
         <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
           <Spinner />
           <span>{t("community.state.loading")}</span>
@@ -312,25 +321,46 @@ export function NotificationDeliveriesSection({
   ];
 
   return (
-    <section aria-labelledby="notification-deliveries-heading" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section
+      aria-labelledby={showHeading ? "notification-deliveries-heading" : undefined}
+      aria-label={showHeading ? undefined : t("community.notifications.operatorHeading")}
+      className="flex flex-col gap-4"
+    >
+      {showHeading && (
         <h2
           id="notification-deliveries-heading"
           className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase"
         >
           {t("community.notifications.operatorHeading")}
         </h2>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
-          {summaryStatuses.map((key) => (
-            <span key={key}>
-              {t(`community.notifications.deliveryStatus.${key}`)}:{" "}
-              <strong className="font-medium text-foreground">
-                {formatNumber(firstPage.counts[key])}
-              </strong>
-            </span>
-          ))}
-        </div>
-      </div>
+      )}
+      <dl className="m-0 grid grid-cols-2 divide-y divide-border/50 border-y border-border/60 sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+        {summaryStatuses.map((key) => {
+          const active = status === key;
+          const count = firstPage.counts[key];
+          const tone =
+            key === "failed" && count > 0
+              ? "text-destructive"
+              : key === "sent" && count > 0
+                ? "text-[var(--success)]"
+                : key === "retry_scheduled" && count > 0
+                  ? "text-[var(--warning)]"
+                  : "text-foreground";
+          return (
+            <div
+              key={key}
+              className={`flex flex-col items-start gap-0.5 px-3 py-2.5 ${active ? "bg-primary/8" : ""}`}
+            >
+              <dt className="text-[10.5px] font-medium tracking-[0.06em] text-muted-foreground uppercase">
+                {t(`community.notifications.deliveryStatus.${key}`)}
+              </dt>
+              <dd className={`m-0 text-lg font-semibold tabular-nums ${tone}`}>
+                {formatNumber(count)}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
 
       {!firstPage.mailConfigured && (
         <Alert>

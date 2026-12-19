@@ -55,8 +55,9 @@ import {
   type StagedAttachmentDraft,
 } from "../lib/attachments.ts";
 import { extractCommunityError, formatCommunityError } from "../lib/auth-client.ts";
-import { boardPath, commentAnchorId, commentPath } from "../lib/filters.ts";
+import { boardPath, commentAnchorId, commentPath, itemPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { useToast } from "../lib/toast.tsx";
 import type { PortalViewer } from "./auth-dialog.tsx";
 import {
   ModerationReasonDialog,
@@ -287,7 +288,13 @@ function CommentRow({
 
   return (
     <li id={anchorId} tabIndex={-1} className={rowClasses}>
-      <div className={isTeam ? "border-l-2 border-primary/45 pl-3" : undefined}>
+      <div
+        className={
+          isTeam
+            ? "rounded-r-md border-l-2 border-primary/55 bg-primary/[0.03] py-1 pr-2 pl-3.5"
+            : undefined
+        }
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <AuthorMark name={comment.authorName ?? ""} />
@@ -554,6 +561,8 @@ export function FeedbackDetailPage({
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [moderationAction, setModerationAction] = useState<ModerationActionRequest | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const toast = useToast();
   const scrolledTargetRef = useRef<string | null>(null);
 
   const visibleComments: readonly PublicComment[] = discussion
@@ -582,7 +591,7 @@ export function FeedbackDetailPage({
 
   if (!item) {
     return (
-      <section className="flex flex-1 flex-col animate-in fade-in-0">
+      <section className="flex flex-1 flex-col">
         <a
           href={feedbackUrl}
           onClick={(event) => {
@@ -609,6 +618,18 @@ export function FeedbackDetailPage({
   }
 
   const showVoteControls = votingMode !== "disabled";
+
+  const handleCopyItemLink = async () => {
+    try {
+      const absolute = new URL(itemPath(board.slug, item.slug), window.location.origin).href;
+      await navigator.clipboard?.writeText(absolute);
+      setCopiedLink(true);
+      toast.show(t("shell.ui.copied", { value: t("shell.copy.link.copied") }));
+      window.setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  };
   const categoryUrl = `${feedbackUrl}?category=${encodeURIComponent(item.category)}`;
   const kindUrl = `${feedbackUrl}?kind=${encodeURIComponent(item.kind)}`;
   const commentCount = discussion ? discussion.commentCount : item.comments.length;
@@ -739,7 +760,7 @@ export function FeedbackDetailPage({
   };
 
   return (
-    <article className="flex flex-1 flex-col animate-in fade-in-0">
+    <article className="flex flex-1 flex-col">
       <nav
         aria-label={t("community.detail.back")}
         className="mb-6 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
@@ -833,85 +854,91 @@ export function FeedbackDetailPage({
                 >
                   {item.title}
                 </h1>
-                {(onToggleFollow ||
-                  canMemberReport ||
-                  (canModerate && resolvedBoardId && onModerateContent)) && (
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    {onToggleFollow &&
-                      !isItemHidden &&
-                      (canFollow || following || (!viewer?.authenticated && canSignIn)) && (
-                        <IconButton
-                          size="icon-xs"
-                          aria-pressed={following}
-                          disabled={busyFollow}
-                          className={following ? "text-primary" : undefined}
-                          label={
-                            following
-                              ? t("community.notifications.unfollow")
-                              : t("community.notifications.follow")
-                          }
-                          onClick={() => onToggleFollow(!following)}
-                        >
-                          {busyFollow ? <Spinner /> : following ? <BellRing /> : <Bell />}
-                        </IconButton>
-                      )}
-                    {canMemberReport && !isItemHidden && resolvedBoardId && (
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <IconButton
+                    size="icon-xs"
+                    label={t("shell.copy.link.label")}
+                    onClick={() => void handleCopyItemLink()}
+                  >
+                    {copiedLink ? <Check className="text-[var(--success)]" /> : <Link2 />}
+                  </IconButton>
+                  {onToggleFollow &&
+                    !isItemHidden &&
+                    (canFollow || following || (!viewer?.authenticated && canSignIn)) && (
                       <IconButton
                         size="icon-xs"
-                        label={t("community.moderation.reportRequest")}
-                        onClick={() =>
-                          setReportTarget({
-                            boardId: resolvedBoardId,
-                            targetKind: "submission",
-                            targetId: item.id,
-                            label: item.title,
-                          })
+                        aria-pressed={following}
+                        disabled={busyFollow}
+                        className={following ? "text-primary" : undefined}
+                        label={
+                          following
+                            ? t("community.notifications.unfollow")
+                            : t("community.notifications.follow")
                         }
+                        onClick={() => onToggleFollow(!following)}
                       >
-                        <Flag />
+                        {busyFollow ? <Spinner /> : following ? <BellRing /> : <Bell />}
                       </IconButton>
                     )}
-                    {canModerate && resolvedBoardId && onModerateContent && (
-                      <>
-                        {!isItemHidden && onRequestMerge && (
-                          <IconButton
-                            size="icon-xs"
-                            label={t("community.merge.action")}
-                            onClick={onRequestMerge}
-                          >
-                            <GitMerge />
-                          </IconButton>
-                        )}
+                  {canMemberReport && !isItemHidden && resolvedBoardId && (
+                    <IconButton
+                      size="icon-xs"
+                      label={t("community.moderation.reportRequest")}
+                      onClick={() =>
+                        setReportTarget({
+                          boardId: resolvedBoardId,
+                          targetKind: "submission",
+                          targetId: item.id,
+                          label: item.title,
+                        })
+                      }
+                    >
+                      <Flag />
+                    </IconButton>
+                  )}
+                  {canModerate && resolvedBoardId && onModerateContent && (
+                    <>
+                      {(onToggleFollow || canMemberReport) && !isItemHidden && (
+                        <span aria-hidden="true" className="mx-1 h-4 w-px bg-border/80" />
+                      )}
+                      {!isItemHidden && onRequestMerge && (
                         <IconButton
                           size="icon-xs"
-                          label={
-                            isItemHidden
-                              ? t("community.moderation.actions.restore")
-                              : t("community.moderation.actions.hide")
-                          }
-                          onClick={() => openItemModeration(isItemHidden ? "restore" : "hide")}
+                          label={t("community.merge.action")}
+                          onClick={onRequestMerge}
                         >
-                          {isItemHidden ? <Eye /> : <EyeOff />}
+                          <GitMerge />
                         </IconButton>
-                        <IconButton
-                          size="icon-xs"
-                          label={
-                            isDiscussionLocked
-                              ? t("community.moderation.actions.unlockDiscussion")
-                              : t("community.moderation.actions.lockDiscussion")
-                          }
-                          onClick={() =>
-                            openItemModeration(
-                              isDiscussionLocked ? "unlock_discussion" : "lock_discussion",
-                            )
-                          }
-                        >
-                          {isDiscussionLocked ? <Unlock /> : <Lock />}
-                        </IconButton>
-                      </>
-                    )}
-                  </div>
-                )}
+                      )}
+                      <IconButton
+                        size="icon-xs"
+                        label={
+                          isItemHidden
+                            ? t("community.moderation.actions.restore")
+                            : t("community.moderation.actions.hide")
+                        }
+                        onClick={() => openItemModeration(isItemHidden ? "restore" : "hide")}
+                      >
+                        {isItemHidden ? <Eye /> : <EyeOff />}
+                      </IconButton>
+                      <IconButton
+                        size="icon-xs"
+                        label={
+                          isDiscussionLocked
+                            ? t("community.moderation.actions.unlockDiscussion")
+                            : t("community.moderation.actions.lockDiscussion")
+                        }
+                        onClick={() =>
+                          openItemModeration(
+                            isDiscussionLocked ? "unlock_discussion" : "lock_discussion",
+                          )
+                        }
+                      >
+                        {isDiscussionLocked ? <Unlock /> : <Lock />}
+                      </IconButton>
+                    </>
+                  )}
+                </div>
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
                 <AuthorMark name={item.authorName} />
@@ -1179,7 +1206,7 @@ export function FeedbackDetailPage({
           </section>
         </div>
 
-        <aside className="border-t border-border/60 pt-6 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
+        <aside className="border-t border-border/60 pt-6 lg:sticky lg:top-20 lg:self-start lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-5 text-xs sm:grid-cols-3 lg:grid-cols-1">
             <div className="flex flex-col gap-1.5">
               <dt className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
