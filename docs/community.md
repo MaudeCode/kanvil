@@ -46,7 +46,7 @@ Only configured sign-in methods appear in the portal. Passkeys (WebAuthn) are en
 - **Output Directory**: `dist`
 - **Node.js Version**: matches `.node-version` (`24.x`)
 - **SPA rewrites and headers** (in `apps/community/vercel.json`):
-  - Rewrites non-asset paths (`/((?!assets/|favicon\.svg).*)`) to `/index.html` so deep links such as `/xenon`, `/xenon/roadmap`, `/xenon/changelog`, `/xenon/p/<slug>`, `/following`, `/unsubscribe`, and `/manage` load directly.
+  - Rewrites non-asset paths (`/((?!assets/|favicon\.svg|favicon\.ico|apple-touch-icon\.png).*)`) to `/index.html` so deep links such as `/xenon`, `/xenon/roadmap`, `/xenon/changelog`, `/xenon/p/<slug>`, `/following`, `/unsubscribe`, and `/manage` load directly.
   - Leaves missing `/assets/*` requests unrewritten (404), marks hashed `/assets/*` immutable (`max-age=31536000, immutable`), sets `Cache-Control: no-cache` on `/index.html`, and adds `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `X-Frame-Options: DENY`.
 
 ### Production vs Preview environment mapping

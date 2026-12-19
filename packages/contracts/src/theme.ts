@@ -33,3 +33,11 @@ export const brandMark = {
   viewBox: "31 329 1194 594",
   bounds: { x: 55, y: 353, width: 1146, height: 546 },
 } as const;
+
+export const communityMark = {
+  path: "M17 10h30a11 11 0 0 1 11 11v14a11 11 0 0 1-11 11H27l-9.4 7.5c-1.9 1.5-4.6.2-4.6-2.2V45.25A11 11 0 0 1 6 35V21a11 11 0 0 1 11-11Zm15 9L20 31l4.6 4.6L32 28.2l7.4 7.4L44 31Z",
+  fillRule: "evenodd",
+  viewBox: "0 0 64 64",
+  bounds: { x: 6, y: 10, width: 52, height: 44.2 },
+  accent: "#0f766e",
+} as const;

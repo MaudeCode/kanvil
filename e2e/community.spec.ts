@@ -14,6 +14,7 @@ import {
   collectSensitiveEnvEntries,
   scanBuildDirectoryForSecrets,
 } from "../apps/community/scripts/deploy-policy.ts";
+import { brandMark, communityMark } from "../packages/contracts/src/theme.ts";
 import german from "../packages/contracts/src/i18n/de-DE/index.ts";
 
 type Catalog = { readonly [key: string]: string | Catalog };
@@ -86,6 +87,21 @@ test("renders multi-project directory, branded boards, individual discussion pag
       page.getByRole("heading", { name: "Projects", level: 1, exact: true }),
     ).toBeVisible();
     await expect(page.getByRole("status")).toHaveCount(0);
+    const iconLinks = await page
+      .locator('link[rel="icon"], link[rel="alternate icon"], link[rel="apple-touch-icon"]')
+      .evaluateAll((elements) => elements.map((element) => element.getAttribute("href") ?? ""));
+    expect(iconLinks).toHaveLength(3);
+    for (const href of iconLinks) {
+      const asset = await page.request.get(new URL(href, fixture.url).toString());
+      expect(asset.status(), href).toBe(200);
+      expect(asset.headers()["content-type"], href).not.toContain("text/html");
+      expect((await asset.body()).byteLength, href).toBeGreaterThan(0);
+    }
+    const faviconSvg = await (
+      await page.request.get(new URL("/favicon.svg", fixture.url).toString())
+    ).text();
+    expect(faviconSvg).toContain(communityMark.path);
+    expect(faviconSvg).not.toContain(brandMark.path);
     await expect(page.getByRole("link", { name: /Xenon/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /Talaria/ })).toBeVisible();
     await expect(page.getByRole("contentinfo")).toContainText("Powered by Kanvil");
