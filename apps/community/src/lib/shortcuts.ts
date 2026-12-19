@@ -33,6 +33,7 @@ export interface ShortcutOptions {
   readonly allowInInput?: boolean;
   readonly allowInOverlay?: boolean;
   readonly allowOnInteractive?: boolean;
+  readonly shouldHandle?: (event: KeyboardEvent) => boolean;
   readonly onTrigger: (event: KeyboardEvent) => void;
 }
 
@@ -44,11 +45,14 @@ export function useShortcut({
   allowInInput = false,
   allowInOverlay = false,
   allowOnInteractive = false,
+  shouldHandle,
   onTrigger,
 }: ShortcutOptions) {
   const handlerRef = useRef(onTrigger);
+  const guardRef = useRef(shouldHandle);
   useEffect(() => {
     handlerRef.current = onTrigger;
+    guardRef.current = shouldHandle;
   });
 
   useEffect(() => {
@@ -69,6 +73,7 @@ export function useShortcut({
       if (!allowInInput && isTypingTarget(event.target)) return;
       if (!allowInOverlay && isInsideOverlay(event.target)) return;
       if (isActivationKey && !allowOnInteractive && isInteractiveTarget(event.target)) return;
+      if (guardRef.current && !guardRef.current(event)) return;
 
       event.preventDefault();
       handlerRef.current(event);

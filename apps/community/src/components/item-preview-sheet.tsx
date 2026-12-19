@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { useQuery } from "convex/react";
 import { ArrowUpRight, ChevronDown, ChevronUp, MessageSquare, X } from "lucide-react";
@@ -11,6 +12,7 @@ import { api } from "../../convex/_generated/api";
 import type { BoardVotingMode, FeedbackItem, ViewerVote } from "../../convex/exampleContent.ts";
 import { itemPath } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { useShortcut } from "../lib/shortcuts.ts";
 import { ScreenshotGallery } from "./screenshot-gallery.tsx";
 import { AuthorMark, KindBadge, StatusPill, VotePill } from "./status-badge.tsx";
 
@@ -43,7 +45,43 @@ export function ItemPreviewSheet({
   onOpenFull: (path: string) => void;
   onClose: () => void;
 }) {
+  const popupRef = useRef<HTMLDivElement | null>(null);
   const href = item ? itemPath(boardSlug, item.slug) : "#";
+  const shouldHandlePreviewShortcut = (event: KeyboardEvent): boolean => {
+    if (!(event.target instanceof HTMLElement)) return true;
+    const dialog = event.target.closest('[role="dialog"], [role="alertdialog"]');
+    return !dialog || !popupRef.current || dialog === popupRef.current;
+  };
+
+  useShortcut({
+    key: "j",
+    enabled: item !== null && canStepNext,
+    allowInOverlay: true,
+    shouldHandle: shouldHandlePreviewShortcut,
+    onTrigger: () => {
+      onStepNext();
+    },
+  });
+
+  useShortcut({
+    key: "k",
+    enabled: item !== null && canStepPrev,
+    allowInOverlay: true,
+    shouldHandle: shouldHandlePreviewShortcut,
+    onTrigger: () => {
+      onStepPrev();
+    },
+  });
+
+  useShortcut({
+    key: "Enter",
+    enabled: item !== null,
+    allowInOverlay: true,
+    shouldHandle: shouldHandlePreviewShortcut,
+    onTrigger: () => {
+      onOpenFull(href);
+    },
+  });
   const liveCommentsPage = useQuery(
     api.comments.list,
     configured && item ? { boardSlug, itemSlug: item.slug, limit: 10 } : "skip",
@@ -75,23 +113,7 @@ export function ItemPreviewSheet({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[2px] duration-150 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <DialogPrimitive.Popup
-          onKeyDown={(event) => {
-            if (event.metaKey || event.ctrlKey || event.altKey) return;
-            if (event.key === "j" || event.key === "J") {
-              event.preventDefault();
-              if (canStepNext) onStepNext();
-            } else if (event.key === "k" || event.key === "K") {
-              event.preventDefault();
-              if (canStepPrev) onStepPrev();
-            } else if (
-              event.key === "Enter" &&
-              item &&
-              !(event.target instanceof HTMLButtonElement)
-            ) {
-              event.preventDefault();
-              onOpenFull(href);
-            }
-          }}
+          ref={popupRef}
           className="fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l border-border/80 bg-background text-foreground shadow-overlay outline-none duration-150 data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right"
         >
           {item && (

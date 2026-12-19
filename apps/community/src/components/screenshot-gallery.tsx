@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useAuthToken } from "@convex-dev/auth/react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
 import { Button } from "@kanvil/ui/button";
@@ -6,6 +7,112 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@kanvil/ui/dia
 import { IconButton } from "@kanvil/ui/icon-button";
 import type { PublicAttachment } from "../../convex/exampleContent.ts";
 import { formatAttachmentSize, resolveCommunityAttachmentUrl } from "../lib/attachments.ts";
+
+function isAuthorizedAttachmentOrigin(
+  src: string,
+  convexSiteUrl: string | null | undefined,
+): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const targetOrigin = new URL(src, window.location.origin).origin;
+    const expectedOrigin = convexSiteUrl
+      ? new URL(convexSiteUrl, window.location.origin).origin
+      : window.location.origin;
+    return targetOrigin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+// Public screenshots load directly via <img>; private screenshots (hidden items or unpublished
+// boards) fail the anonymous <img> request with 404 and fall back to an authenticated Bearer fetch
+// against the configured Convex site origin so owners and maintainers can still view them.
+function AttachmentImage({
+  src,
+  convexSiteUrl,
+  alt,
+  width,
+  height,
+  loading,
+  className,
+}: {
+  src: string;
+  convexSiteUrl: string | null | undefined;
+  alt: string;
+  width: number;
+  height: number;
+  loading?: "lazy" | "eager";
+  className?: string;
+}) {
+  const authToken = useAuthToken();
+  const [blobEntry, setBlobEntry] = useState<{
+    src: string;
+    token: string;
+    objectUrl: string;
+  } | null>(null);
+  const attemptedKeyRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const urlToRevoke = blobEntry?.objectUrl;
+    return () => {
+      if (urlToRevoke) {
+        URL.revokeObjectURL(urlToRevoke);
+      }
+    };
+  }, [blobEntry]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const resolvedBlobUrl =
+    blobEntry && blobEntry.src === src && blobEntry.token === authToken
+      ? blobEntry.objectUrl
+      : null;
+
+  const handleError = () => {
+    if (!authToken || resolvedBlobUrl) return;
+    if (!isAuthorizedAttachmentOrigin(src, convexSiteUrl)) return;
+    const attemptKey = `${src}::${authToken}`;
+    if (attemptedKeyRef.current === attemptKey) return;
+    attemptedKeyRef.current = attemptKey;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    void (async () => {
+      try {
+        const response = await fetch(src, {
+          headers: { Authorization: `Bearer ${authToken}` },
+          signal: controller.signal,
+        });
+        if (!response.ok || controller.signal.aborted) return;
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        const objectUrl = URL.createObjectURL(blob);
+        setBlobEntry({ src, token: authToken, objectUrl });
+      } catch {
+        // Ignore aborted or failed authenticated fallback fetches.
+      }
+    })();
+  };
+
+  return (
+    <img
+      src={resolvedBlobUrl ?? src}
+      alt={alt}
+      width={width}
+      height={height}
+      loading={loading}
+      onError={handleError}
+      className={className}
+    />
+  );
+}
 
 export function ScreenshotGallery({
   attachments,
@@ -58,8 +165,9 @@ export function ScreenshotGallery({
                 onClick={() => setActiveIndex(index)}
                 className="group block h-auto max-w-full overflow-hidden rounded-md border-border/75 bg-muted/30 p-0 hover:border-primary/50 hover:bg-muted/30 dark:bg-muted/30 dark:hover:bg-muted/30"
               >
-                <img
+                <AttachmentImage
                   src={src}
+                  convexSiteUrl={convexSiteUrl}
                   alt={accessibleLabel}
                   width={attachment.width}
                   height={attachment.height}
@@ -125,8 +233,9 @@ export function ScreenshotGallery({
             </DialogHeader>
 
             <div className="flex min-w-0 flex-col items-center gap-3">
-              <img
+              <AttachmentImage
                 src={activeSrc}
+                convexSiteUrl={convexSiteUrl}
                 alt={active.altText || active.filename}
                 width={active.width}
                 height={active.height}
