@@ -81,6 +81,8 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const keyboardNavRef = useRef(false);
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -387,6 +389,15 @@ export function CommandPalette({
   }
   const flatOrdered = flatGrouped.flatMap((g) => g.items.map((i) => i.entry));
 
+  useEffect(() => {
+    if (!open || !keyboardNavRef.current) return;
+    keyboardNavRef.current = false;
+    const activeEl = listRef.current?.querySelector(`[data-palette-index="${safeIndex}"]`);
+    if (activeEl instanceof HTMLElement && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, safeIndex]);
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
@@ -410,11 +421,13 @@ export function CommandPalette({
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
+                keyboardNavRef.current = true;
                 setSelectedIndex((i) =>
                   flatOrdered.length > 0 ? (i + 1) % flatOrdered.length : 0,
                 );
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
+                keyboardNavRef.current = true;
                 setSelectedIndex((i) =>
                   flatOrdered.length > 0 ? (i - 1 + flatOrdered.length) % flatOrdered.length : 0,
                 );
@@ -433,7 +446,7 @@ export function CommandPalette({
           <Kbd>Esc</Kbd>
         </div>
 
-        <div className="max-h-[min(60vh,420px)] overflow-y-auto p-1.5">
+        <div ref={listRef} className="max-h-[min(60vh,420px)] overflow-y-auto p-1.5">
           {flatGrouped.length === 0 ? (
             <p className="m-0 py-8 text-center text-xs text-muted-foreground">
               {t("shell.palette.noResults")}
@@ -448,7 +461,7 @@ export function CommandPalette({
                   {items.map(({ entry, idx }) => {
                     const active = idx === safeIndex;
                     return (
-                      <li key={entry.id}>
+                      <li key={entry.id} data-palette-index={idx}>
                         <Button
                           type="button"
                           variant="ghost"
