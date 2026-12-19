@@ -620,7 +620,7 @@ export const completeLinkWithGoogle = mutation({
 export const sendEmailMagicLink = mutation({
   args: { email: v.string() },
   returns: v.union(
-    v.object({ success: v.literal(true), browserSecret: v.string() }),
+    v.object({ success: v.literal(true), browserBinding: v.string() }),
     v.object({
       success: v.literal(false),
       userError: v.union(
@@ -660,14 +660,14 @@ export const sendEmailMagicLink = mutation({
     if (!started.success) {
       return { success: false as const, userError: started.userError };
     }
-    return { success: true as const, browserSecret: started.browserSecret };
+    return { success: true as const, browserBinding: started.browserSecret };
   },
 });
 
 export const signInWithEmailMagicLink = mutation({
   args: {
     emailCode: v.string(),
-    browserSecret: v.string(),
+    browserBinding: v.string(),
   },
   returns: v.union(
     v.object({
@@ -686,7 +686,7 @@ export const signInWithEmailMagicLink = mutation({
     requireConfiguredAuth();
     const claim = {
       emailCode: args.emailCode,
-      browserSecret: args.browserSecret,
+      browserSecret: args.browserBinding,
       purpose: EMAIL_MAGIC_LINK_PURPOSE,
     };
     const peek = await ctx.runQuery(components.authEmail.challenge.custom.peek, {
@@ -757,7 +757,7 @@ export const signInWithEmailMagicLink = mutation({
 export const startLinkEmail = mutation({
   args: {},
   returns: v.union(
-    v.object({ success: v.literal(true), browserSecret: v.string() }),
+    v.object({ success: v.literal(true), browserBinding: v.string() }),
     v.object({
       success: v.literal(false),
       userError: v.union(
@@ -787,14 +787,14 @@ export const startLinkEmail = mutation({
     if (!started.success) {
       return { success: false as const, userError: started.userError };
     }
-    return { success: true as const, browserSecret: started.browserSecret };
+    return { success: true as const, browserBinding: started.browserSecret };
   },
 });
 
 export const completeLinkEmail = mutation({
   args: {
     emailCode: v.string(),
-    browserSecret: v.string(),
+    browserBinding: v.string(),
   },
   returns: v.union(
     v.object({ status: v.literal("complete") }),
@@ -814,7 +814,7 @@ export const completeLinkEmail = mutation({
     const completed = await ctx.runMutation(components.authEmail.challenge.addEmail.complete, {
       userId: actor.authUserId,
       emailCode: args.emailCode,
-      browserSecret: args.browserSecret,
+      browserSecret: args.browserBinding,
     });
     if (!completed.success) {
       return { status: "error" as const, userError: completed.userError };

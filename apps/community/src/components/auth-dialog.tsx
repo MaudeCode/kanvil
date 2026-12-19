@@ -405,7 +405,7 @@ export function AuthDialog({
         return;
       }
       savePendingMagicLink({
-        browserSecret: result.browserSecret,
+        browserBinding: result.browserBinding,
         mode: "sign-in",
         returnPath,
       });
@@ -678,7 +678,7 @@ export function AccountDialog({
         return;
       }
       savePendingMagicLink({
-        browserSecret: result.browserSecret,
+        browserBinding: result.browserBinding,
         mode: "link",
         returnPath,
       });

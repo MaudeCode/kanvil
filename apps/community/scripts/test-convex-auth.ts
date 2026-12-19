@@ -88,7 +88,7 @@ export async function signInMemberWithMagicLink(
   }
   const completed = await t.mutation(api.auth.signInWithEmailMagicLink, {
     emailCode,
-    browserSecret: started.browserSecret,
+    browserBinding: started.browserBinding,
   });
   if (completed.status !== "complete") {
     throw new Error(`signInWithEmailMagicLink failed for ${email}: ${completed.userError.error}`);

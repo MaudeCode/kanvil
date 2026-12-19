@@ -15,6 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
+import { Button } from "@kanvil/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -448,13 +449,15 @@ export function CommandPalette({
                     const active = idx === safeIndex;
                     return (
                       <li key={entry.id}>
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
                           onMouseEnter={() => setSelectedIndex(idx)}
+                          onFocus={() => setSelectedIndex(idx)}
                           onClick={entry.onSelect}
-                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors outline-none ${
+                          className={`h-auto w-full justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-[13px] font-normal ${
                             active
-                              ? "bg-muted text-foreground"
+                              ? "bg-muted text-foreground hover:bg-muted"
                               : "text-foreground/85 hover:bg-muted/60"
                           }`}
                         >
@@ -484,7 +487,7 @@ export function CommandPalette({
                             )}
                             {entry.shortcut && <Kbd>{entry.shortcut}</Kbd>}
                           </span>
-                        </button>
+                        </Button>
                       </li>
                     );
                   })}

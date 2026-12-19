@@ -389,10 +389,10 @@ function MagicLinkCallbackView({
       try {
         if (mode === "link") {
           let lastError = "invalid_challenge";
-          for (const browserSecret of pending.browserSecrets) {
+          for (const browserBinding of pending.browserBindings) {
             const result = await completeLinkEmail({
               emailCode: code,
-              browserSecret,
+              browserBinding,
             });
             if (!mountedRef.current) return;
             if (result.status === "complete") {
@@ -411,10 +411,10 @@ function MagicLinkCallbackView({
           return;
         }
         let lastError = "invalid_challenge";
-        for (const browserSecret of pending.browserSecrets) {
+        for (const browserBinding of pending.browserBindings) {
           const result = await signInWithMagicLink({
             emailCode: code,
-            browserSecret,
+            browserBinding,
           });
           if (!mountedRef.current) return;
           if (result.status === "complete") {

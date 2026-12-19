@@ -13,7 +13,8 @@ export const COMMUNITY_PENDING_SUBMIT_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PR
 export const COMMUNITY_PENDING_OAUTH_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_pending_oauth`;
 export const COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_pending_magic_link`;
 
-const MAX_PENDING_MAGIC_LINK_SECRETS = 3;
+const MAX_PENDING_MAGIC_LINK_BINDINGS = 3;
+const PENDING_MAGIC_LINK_TTL_MS = 15 * 60_000;
 const transientAuthParams = [
   COMMUNITY_OAUTH_CODE_PARAM,
   COMMUNITY_OAUTH_ERROR_PARAM,
@@ -29,7 +30,7 @@ export interface PendingOAuthFlow {
 }
 
 export interface PendingMagicLinkFlow {
-  readonly browserSecrets: readonly string[];
+  readonly browserBindings: readonly string[];
   readonly mode: "sign-in" | "link";
   readonly returnPath: string;
 }
@@ -465,24 +466,28 @@ export function clearPendingOAuthFlow(): void {
 }
 
 export function savePendingMagicLink(flow: {
-  readonly browserSecret: string;
+  readonly browserBinding: string;
   readonly mode: "sign-in" | "link";
   readonly returnPath: string;
 }): void {
   if (typeof window === "undefined") return;
   try {
     const existing = readPendingMagicLink();
-    const priorSecrets = existing && existing.mode === flow.mode ? existing.browserSecrets : [];
-    const mergedSecrets = [
-      flow.browserSecret,
-      ...priorSecrets.filter((candidate) => candidate !== flow.browserSecret),
-    ].slice(0, MAX_PENDING_MAGIC_LINK_SECRETS);
+    const priorBindings = existing && existing.mode === flow.mode ? existing.browserBindings : [];
+    const mergedBindings = [
+      flow.browserBinding,
+      ...priorBindings.filter((candidate) => candidate !== flow.browserBinding),
+    ].slice(0, MAX_PENDING_MAGIC_LINK_BINDINGS);
+    // Ephemeral PKCE-style same-browser binding (useless without the single-use email link code).
+    // Stored in localStorage so links opened in a new tab from a mail client can complete, and
+    // auto-expired after 15 minutes (matching the 10-minute server challenge TTL).
     window.localStorage.setItem(
       COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY,
       JSON.stringify({
-        browserSecrets: mergedSecrets,
+        browserBindings: mergedBindings,
         mode: flow.mode,
         returnPath: sanitizeReturnPath(flow.returnPath),
+        expiresAt: Date.now() + PENDING_MAGIC_LINK_TTL_MS,
       }),
     );
   } catch {
@@ -497,25 +502,27 @@ export function readPendingMagicLink(): PendingMagicLinkFlow | null {
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return null;
-    const rawList: unknown = Reflect.get(parsed, "browserSecrets");
-    const rawSingle: unknown = Reflect.get(parsed, "browserSecret");
+    const expiresAt: unknown = Reflect.get(parsed, "expiresAt");
+    if (typeof expiresAt === "number" && Date.now() > expiresAt) {
+      window.localStorage.removeItem(COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY);
+      return null;
+    }
+    const rawList: unknown = Reflect.get(parsed, "browserBindings");
     const mode: unknown = Reflect.get(parsed, "mode");
     const returnPath: unknown = Reflect.get(parsed, "returnPath");
-    const secrets: string[] = [];
+    const bindings: string[] = [];
     if (Array.isArray(rawList)) {
       for (const entry of rawList) {
-        if (typeof entry === "string" && entry.length > 0 && !secrets.includes(entry)) {
-          secrets.push(entry);
+        if (typeof entry === "string" && entry.length > 0 && !bindings.includes(entry)) {
+          bindings.push(entry);
         }
       }
-    } else if (typeof rawSingle === "string" && rawSingle.length > 0) {
-      secrets.push(rawSingle);
     }
-    if (secrets.length === 0 || (mode !== "sign-in" && mode !== "link")) {
+    if (bindings.length === 0 || (mode !== "sign-in" && mode !== "link")) {
       return null;
     }
     return {
-      browserSecrets: secrets.slice(0, MAX_PENDING_MAGIC_LINK_SECRETS),
+      browserBindings: bindings.slice(0, MAX_PENDING_MAGIC_LINK_BINDINGS),
       mode,
       returnPath: sanitizeReturnPath(typeof returnPath === "string" ? returnPath : "/"),
     };

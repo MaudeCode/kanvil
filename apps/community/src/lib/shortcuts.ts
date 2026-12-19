@@ -16,6 +16,15 @@ export function isInsideOverlay(target: EventTarget | null): boolean {
   );
 }
 
+export function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.closest(
+      'button, a[href], summary, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"]',
+    ),
+  );
+}
+
 export interface ShortcutOptions {
   readonly key: string;
   readonly meta?: boolean;
@@ -23,6 +32,7 @@ export interface ShortcutOptions {
   readonly enabled?: boolean;
   readonly allowInInput?: boolean;
   readonly allowInOverlay?: boolean;
+  readonly allowOnInteractive?: boolean;
   readonly onTrigger: (event: KeyboardEvent) => void;
 }
 
@@ -33,6 +43,7 @@ export function useShortcut({
   enabled = true,
   allowInInput = false,
   allowInOverlay = false,
+  allowOnInteractive = false,
   onTrigger,
 }: ShortcutOptions) {
   const handlerRef = useRef(onTrigger);
@@ -43,6 +54,7 @@ export function useShortcut({
   useEffect(() => {
     if (!enabled) return undefined;
     const targetKey = key.toLowerCase();
+    const isActivationKey = targetKey === "enter" || targetKey === " ";
     const listener = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const hasMod = event.metaKey || event.ctrlKey;
@@ -56,11 +68,12 @@ export function useShortcut({
 
       if (!allowInInput && isTypingTarget(event.target)) return;
       if (!allowInOverlay && isInsideOverlay(event.target)) return;
+      if (isActivationKey && !allowOnInteractive && isInteractiveTarget(event.target)) return;
 
       event.preventDefault();
       handlerRef.current(event);
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [allowInInput, allowInOverlay, enabled, key, meta, shift]);
+  }, [allowInInput, allowInOverlay, allowOnInteractive, enabled, key, meta, shift]);
 }

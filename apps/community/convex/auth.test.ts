@@ -613,7 +613,7 @@ describe("community authentication via Convex Auth v2", () => {
     // Another signed-in user (Bob) cannot redeem Alice's email link or hijack her linked Google account.
     const bobHijackEmail = await asBob.mutation(api.auth.completeLinkEmail, {
       emailCode: linkCode!,
-      browserSecret: linkEmailStart.browserSecret,
+      browserBinding: linkEmailStart.browserBinding,
     });
     expect(bobHijackEmail).toEqual({
       status: "error",
@@ -641,7 +641,7 @@ describe("community authentication via Convex Auth v2", () => {
     // Alice completes email linking and can now receive real magic links.
     const aliceLinkEmailDone = await asAlice.mutation(api.auth.completeLinkEmail, {
       emailCode: linkCode!,
-      browserSecret: linkEmailStart.browserSecret,
+      browserBinding: linkEmailStart.browserBinding,
     });
     expect(aliceLinkEmailDone).toEqual({ status: "complete" });
 
@@ -684,27 +684,27 @@ describe("community authentication via Convex Auth v2", () => {
     const code = extractMagicLinkCode(sentMail[sentMail.length - 1]?.text ?? "");
     expect(code).toBeTruthy();
 
-    // Wrong browser secret must fail (prevents cross-browser phishing / forwarded link hijack).
+    // Wrong browser binding must fail (prevents cross-browser phishing / forwarded link hijack).
     const wrongBrowser = await t.mutation(api.auth.signInWithEmailMagicLink, {
       emailCode: code!,
-      browserSecret: "wrong-browser-secret",
+      browserBinding: "wrong-browser-binding",
     });
     expect(wrongBrowser).toEqual({
       status: "error",
       userError: { error: "INVALID_CHALLENGE" },
     });
 
-    // Wrong email code with valid browser secret must fail.
+    // Wrong email code with valid browser binding must fail.
     const wrongCode = await t.mutation(api.auth.signInWithEmailMagicLink, {
       emailCode: "wrong-email-code",
-      browserSecret: started.browserSecret,
+      browserBinding: started.browserBinding,
     });
     expect(wrongCode.status).toBe("error");
 
-    // Correct code + browser secret creates participant and returns session tokens.
+    // Correct code + browser binding creates participant and returns session tokens.
     const signedIn = await t.mutation(api.auth.signInWithEmailMagicLink, {
       emailCode: code!,
-      browserSecret: started.browserSecret,
+      browserBinding: started.browserBinding,
     });
     expect(signedIn.status).toBe("complete");
     if (signedIn.status !== "complete") throw new Error("Expected magic link sign-in");
@@ -719,7 +719,7 @@ describe("community authentication via Convex Auth v2", () => {
     // Replaying the same magic link after consumption must fail.
     const replayed = await t.mutation(api.auth.signInWithEmailMagicLink, {
       emailCode: code!,
-      browserSecret: started.browserSecret,
+      browserBinding: started.browserBinding,
     });
     expect(replayed).toEqual({
       status: "error",

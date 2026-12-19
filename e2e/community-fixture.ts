@@ -3857,14 +3857,14 @@ export async function startCommunityFixture(
               finishMutation({ success: false, userError: { error: "INVALID_EMAIL" } });
               return;
             }
-            const browserSecret = randomBytes(24).toString("base64url");
+            const browserBinding = randomBytes(24).toString("base64url");
             const existing = findUserByEmail(normalized);
             if (existing && !existing.emailLinkEnabled) {
-              finishMutation({ success: true, browserSecret });
+              finishMutation({ success: true, browserBinding });
               return;
             }
             const code = randomBytes(24).toString("base64url");
-            pendingMagicLinks.set(browserSecret, {
+            pendingMagicLinks.set(browserBinding, {
               code,
               email: normalized,
               purpose: "sign-in",
@@ -3875,15 +3875,17 @@ export async function startCommunityFixture(
               code,
               url: `${staticOrigin}/sign-in-with-link?code=${encodeURIComponent(code)}`,
             });
-            finishMutation({ success: true, browserSecret });
+            finishMutation({ success: true, browserBinding });
             return;
           }
 
           if (message.udfPath === "auth:signInWithEmailMagicLink") {
             const arg = z
-              .object({ emailCode: z.string(), browserSecret: z.string() })
+              .object({ emailCode: z.string(), browserBinding: z.string() })
               .safeParse(message.args?.[0]);
-            const pending = arg.success ? pendingMagicLinks.get(arg.data.browserSecret) : undefined;
+            const pending = arg.success
+              ? pendingMagicLinks.get(arg.data.browserBinding)
+              : undefined;
             if (!arg.success || !pending || pending.purpose !== "sign-in") {
               finishMutation({ status: "error", userError: { error: "INVALID_CHALLENGE" } });
               return;
@@ -3892,7 +3894,7 @@ export async function startCommunityFixture(
               finishMutation({ status: "error", userError: { error: "INCORRECT_CODE" } });
               return;
             }
-            pendingMagicLinks.delete(arg.data.browserSecret);
+            pendingMagicLinks.delete(arg.data.browserBinding);
             let user = findUserByEmail(pending.email);
             if (!user) {
               userSeq += 1;
@@ -3942,9 +3944,9 @@ export async function startCommunityFixture(
               );
               return;
             }
-            const browserSecret = randomBytes(24).toString("base64url");
+            const browserBinding = randomBytes(24).toString("base64url");
             const code = randomBytes(24).toString("base64url");
-            pendingMagicLinks.set(browserSecret, {
+            pendingMagicLinks.set(browserBinding, {
               code,
               email: resolved.user.email,
               purpose: "link",
@@ -3956,7 +3958,7 @@ export async function startCommunityFixture(
               code,
               url: `${staticOrigin}/sign-in-with-link?mode=link&code=${encodeURIComponent(code)}`,
             });
-            finishMutation({ success: true, browserSecret });
+            finishMutation({ success: true, browserBinding });
             return;
           }
 
@@ -3976,9 +3978,11 @@ export async function startCommunityFixture(
               return;
             }
             const arg = z
-              .object({ emailCode: z.string(), browserSecret: z.string() })
+              .object({ emailCode: z.string(), browserBinding: z.string() })
               .safeParse(message.args?.[0]);
-            const pending = arg.success ? pendingMagicLinks.get(arg.data.browserSecret) : undefined;
+            const pending = arg.success
+              ? pendingMagicLinks.get(arg.data.browserBinding)
+              : undefined;
             if (!arg.success || !pending || pending.purpose !== "link") {
               finishMutation({ status: "error", userError: { error: "INVALID_CHALLENGE" } });
               return;
@@ -3991,7 +3995,7 @@ export async function startCommunityFixture(
               finishMutation({ status: "error", userError: { error: "INCORRECT_CODE" } });
               return;
             }
-            pendingMagicLinks.delete(arg.data.browserSecret);
+            pendingMagicLinks.delete(arg.data.browserBinding);
             resolved.user.emailLinkEnabled = true;
             finishMutation({ status: "complete" });
             return;

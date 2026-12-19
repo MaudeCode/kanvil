@@ -109,7 +109,7 @@ describe("community auth client helpers", () => {
 
     const localStore = new Map<string, string>([
       [`${COMMUNITY_AUTH_STORAGE_PREFIX}_cookie`, '{"token":"secret"}'],
-      [COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY, '{"browserSecret":"s"}'],
+      [COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY, '{"browserBindings":["b1"]}'],
       [`__convexAuthJWT_${COMMUNITY_AUTH_STORAGE_PREFIX}`, "jwt-token"],
       [`__convexAuthRefreshToken_${COMMUNITY_AUTH_STORAGE_PREFIX}`, "refresh-token"],
       ["kanvil-community-theme", "dark"],
@@ -142,7 +142,7 @@ describe("community auth client helpers", () => {
     expect(sessionStore.size).toBe(0);
   });
 
-  it("retains the last 3 magic-link browser secrets so resending does not break the first email", () => {
+  it("retains the last 3 magic-link browser bindings and expires stale entries after TTL", () => {
     const store = new Map<string, string>();
     const originalWindow = globalThis.window;
     const mockStorage = {
@@ -160,12 +160,25 @@ describe("community auth client helpers", () => {
       writable: true,
     });
     try {
-      savePendingMagicLink({ browserSecret: "s1", mode: "sign-in", returnPath: "/xenon" });
-      savePendingMagicLink({ browserSecret: "s2", mode: "sign-in", returnPath: "/xenon" });
-      savePendingMagicLink({ browserSecret: "s3", mode: "sign-in", returnPath: "/xenon" });
-      savePendingMagicLink({ browserSecret: "s4", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserBinding: "b1", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserBinding: "b2", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserBinding: "b3", mode: "sign-in", returnPath: "/xenon" });
+      savePendingMagicLink({ browserBinding: "b4", mode: "sign-in", returnPath: "/xenon" });
       const pending = readPendingMagicLink();
-      expect(pending?.browserSecrets).toEqual(["s4", "s3", "s2"]);
+      expect(pending?.browserBindings).toEqual(["b4", "b3", "b2"]);
+
+      // Expired entries are rejected and removed from storage.
+      store.set(
+        COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY,
+        JSON.stringify({
+          browserBindings: ["expired-binding"],
+          mode: "sign-in",
+          returnPath: "/xenon",
+          expiresAt: Date.now() - 1_000,
+        }),
+      );
+      expect(readPendingMagicLink()).toBeNull();
+      expect(store.has(COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY)).toBe(false);
     } finally {
       Object.defineProperty(globalThis, "window", {
         value: originalWindow,
