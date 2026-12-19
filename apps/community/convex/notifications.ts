@@ -1,6 +1,5 @@
 import { v } from "convex/values";
-import { z } from "zod";
-import { components, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { httpAction, internalMutation, mutation, query } from "./_generated/server";
@@ -118,13 +117,6 @@ export function buildNotificationEmailMessage(
     },
   };
 }
-
-const betterAuthRecipientSchema = z
-  .object({
-    email: z.string(),
-    emailVerified: z.boolean(),
-  })
-  .nullable();
 
 const DEFAULT_NOTIFICATION_PREFERENCES = {
   emailEnabled: true,
@@ -1001,16 +993,12 @@ export const claimNextDelivery = internalMutation({
         continue;
       }
 
-      const authUserRaw: unknown = await ctx.runQuery(components.betterAuth.adapter.findOne, {
-        model: "user",
-        where: [{ field: "_id", value: delivery.recipientAuthUserId }],
-      });
-      const parsedUser = betterAuthRecipientSchema.safeParse(authUserRaw);
-      if (!parsedUser.success || !parsedUser.data || !parsedUser.data.email.trim()) {
+      const recipientEmail = participant?.privateEmail?.trim() ?? "";
+      if (!participant || !recipientEmail) {
         await suppressDelivery(ctx, deliveryId, "missing_email", now);
         continue;
       }
-      if (!parsedUser.data.emailVerified) {
+      if (!participant.emailVerified) {
         await suppressDelivery(ctx, deliveryId, "email_unverified", now);
         continue;
       }
@@ -1049,7 +1037,7 @@ export const claimNextDelivery = internalMutation({
         attemptCount: nextAttemptCount,
         idempotencyKey: delivery.idempotencyKey,
         eventKind: event.eventKind,
-        recipientEmail: parsedUser.data.email.trim(),
+        recipientEmail,
         boardSlug: board.slug,
         boardName: board.name,
         itemSlug: item.slug,

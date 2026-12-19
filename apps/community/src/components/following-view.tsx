@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useConvex, useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation } from "convex/react";
 import {
   AlertCircle,
   BellOff,
@@ -18,7 +18,6 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
 import { IconButton } from "@kanvil/ui/icon-button";
 import { Input } from "@kanvil/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@kanvil/ui/popover";
-import { Separator } from "@kanvil/ui/separator";
 import { Spinner } from "@kanvil/ui/spinner";
 import { Switch } from "@kanvil/ui/switch";
 import { api } from "../../convex/_generated/api";
@@ -31,6 +30,7 @@ import {
   type FollowingFilterState,
 } from "../lib/filters.ts";
 import { isPlainLeftClick } from "../lib/navigation.ts";
+import { portalCaches, useCachedQuery } from "../lib/portal-cache.ts";
 import type { AuthenticatedViewer, PortalViewer } from "./auth-dialog.tsx";
 import { BackToDirectoryLink, BrandAvatar } from "./portal-shell.tsx";
 import { KindBadge, StatusPill } from "./status-badge.tsx";
@@ -109,12 +109,20 @@ function AuthenticatedFollowingView({
   const convex = useConvex();
   const safeQuery = sanitizeBoardSearchInput(filter.q).trim();
   const filterKey = `${filter.board ?? ""}:${safeQuery}`;
-  const listResult = useQuery(api.notifications.listMySubscriptions, {
-    ...(filter.board ? { boardSlug: filter.board } : {}),
-    ...(safeQuery ? { q: safeQuery } : {}),
-    limit: 25,
-  });
-  const prefs = useQuery(api.notifications.getPreferences, {});
+  const listResult = useCachedQuery(
+    api.notifications.listMySubscriptions,
+    {
+      ...(filter.board ? { boardSlug: filter.board } : {}),
+      ...(safeQuery ? { q: safeQuery } : {}),
+      limit: 25,
+    },
+    portalCaches.followingList,
+  );
+  const prefs = useCachedQuery(
+    api.notifications.getPreferences,
+    {},
+    portalCaches.notificationPrefs,
+  );
   const updatePreferences = useMutation(api.notifications.updatePreferences);
   const setFollowing = useMutation(api.notifications.setFollowing);
 
@@ -126,7 +134,7 @@ function AuthenticatedFollowingView({
 
   if (viewer.access?.suspended) {
     return (
-      <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+      <section className="flex flex-1 flex-col gap-5">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
           {t("community.notifications.heading")}
@@ -248,7 +256,7 @@ function AuthenticatedFollowingView({
   }
 
   return (
-    <section className="flex flex-1 flex-col gap-8 animate-in fade-in-0">
+    <section className="flex flex-1 flex-col gap-8">
       <div className="flex flex-col gap-4">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <div className="flex items-end justify-between gap-4">
@@ -376,182 +384,188 @@ function AuthenticatedFollowingView({
         )}
       </div>
 
-      <section aria-labelledby="notification-preferences-heading" className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2
-            id="notification-preferences-heading"
-            className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase"
-          >
-            {t("community.notifications.preferencesHeading")}
-          </h2>
-          {savedPrefs && (
-            <span role="status" className="inline-flex items-center gap-1 text-xs text-primary">
-              <Check className="size-3.5" aria-hidden="true" />
-              {t("community.auth.saved")}
+      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-10">
+        <section
+          aria-labelledby="followed-requests-heading"
+          className="flex min-w-0 flex-col gap-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              id="followed-requests-heading"
+              className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase"
+            >
+              {t("community.notifications.subscriptionsHeading")}
+            </h2>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {formatNumber(subscriptions.length)}
             </span>
-          )}
-        </div>
-        {!prefs.mailConfigured && (
-          <Alert>
-            <AlertCircle aria-hidden="true" />
-            <AlertDescription>{t("community.notifications.mailUnavailable")}</AlertDescription>
-          </Alert>
-        )}
-        <div className="divide-y divide-border/60 border-t border-border/60 pt-3">
-          <PreferenceToggleRow
-            id="community-pref-email-enabled"
-            label={t("community.notifications.prefEmailEnabled")}
-            hint={t("community.notifications.prefAuthIndependentHint")}
-            checked={prefs.emailEnabled}
-            disabled={busyKey === "prefs"}
-            onToggle={(next) => void handleTogglePreference({ emailEnabled: next })}
-          />
-          <PreferenceToggleRow
-            id="community-pref-new-reply"
-            label={t("community.notifications.prefNewReply")}
-            checked={prefs.newReplyEnabled}
-            disabled={busyKey === "prefs" || !prefs.emailEnabled}
-            onToggle={(next) => void handleTogglePreference({ newReplyEnabled: next })}
-          />
-          <PreferenceToggleRow
-            id="community-pref-status-change"
-            label={t("community.notifications.prefStatusChange")}
-            checked={prefs.statusChangeEnabled}
-            disabled={busyKey === "prefs" || !prefs.emailEnabled}
-            onToggle={(next) => void handleTogglePreference({ statusChangeEnabled: next })}
-          />
-          <PreferenceToggleRow
-            id="community-pref-release-published"
-            label={t("community.notifications.prefReleasePublished")}
-            checked={prefs.releasePublishedEnabled}
-            disabled={busyKey === "prefs" || !prefs.emailEnabled}
-            onToggle={(next) => void handleTogglePreference({ releasePublishedEnabled: next })}
-          />
-        </div>
-      </section>
+          </div>
 
-      <Separator />
-
-      <section aria-labelledby="followed-requests-heading" className="flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2
-            id="followed-requests-heading"
-            className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase"
-          >
-            {t("community.notifications.subscriptionsHeading")}
-          </h2>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatNumber(subscriptions.length)}
-          </span>
-        </div>
-
-        {subscriptions.length > 0 ? (
-          <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
-            {subscriptions.map((sub) => {
-              const targetHref = itemPath(sub.boardSlug, sub.itemSlug);
-              const projectHref = boardPath(sub.boardSlug);
-              const unfollowing = busyKey === `unfollow:${sub.feedbackItemId}`;
-              return (
-                <li key={sub.id} className="flex items-start justify-between gap-3 py-3.5">
-                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {subscriptions.length > 0 ? (
+            <ul className="m-0 list-none divide-y divide-border/60 border-t border-border/60 p-0">
+              {subscriptions.map((sub) => {
+                const targetHref = itemPath(sub.boardSlug, sub.itemSlug);
+                const projectHref = boardPath(sub.boardSlug);
+                const unfollowing = busyKey === `unfollow:${sub.feedbackItemId}`;
+                return (
+                  <li key={sub.id} className="flex items-start justify-between gap-3 py-3.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <a
+                          href={projectHref}
+                          onClick={(event) => {
+                            if (isPlainLeftClick(event)) {
+                              event.preventDefault();
+                              onNavigate(projectHref);
+                            }
+                          }}
+                          className="inline-flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-foreground/80 transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <BrandAvatar
+                            name={sub.boardName}
+                            brandMarkUrl={sub.boardBrandMarkUrl}
+                            accentColor={sub.boardAccentColor}
+                            size="sm"
+                          />
+                          <span dir="auto" className="truncate">
+                            {sub.boardName}
+                          </span>
+                        </a>
+                        <span aria-hidden="true" className="text-border">
+                          ·
+                        </span>
+                        <KindBadge kind={sub.itemKind} />
+                        <StatusPill status={sub.itemStatus} />
+                      </div>
                       <a
-                        href={projectHref}
+                        href={targetHref}
                         onClick={(event) => {
                           if (isPlainLeftClick(event)) {
                             event.preventDefault();
-                            onNavigate(projectHref);
+                            onNavigate(targetHref);
                           }
                         }}
-                        className="inline-flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-foreground/80 transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                        dir="auto"
+                        className="w-fit rounded-sm text-sm font-medium text-foreground transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <BrandAvatar
-                          name={sub.boardName}
-                          brandMarkUrl={sub.boardBrandMarkUrl}
-                          accentColor={sub.boardAccentColor}
-                          size="sm"
-                        />
-                        <span dir="auto" className="truncate">
-                          {sub.boardName}
-                        </span>
+                        {sub.itemTitle}
                       </a>
-                      <span aria-hidden="true" className="text-border">
-                        ·
-                      </span>
-                      <KindBadge kind={sub.itemKind} />
-                      <StatusPill status={sub.itemStatus} />
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
+                        <span>{sub.itemCategory}</span>
+                        <span aria-hidden="true" className="text-border">
+                          ·
+                        </span>
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <MessageSquare className="size-3 opacity-75" aria-hidden="true" />
+                          {formatNumber(sub.commentCount)}
+                        </span>
+                        <span aria-hidden="true" className="text-border">
+                          ·
+                        </span>
+                        <time dateTime={new Date(sub.followedAt).toISOString()}>
+                          {formatRelativeTime(sub.followedAt)}
+                        </time>
+                      </div>
                     </div>
-                    <a
-                      href={targetHref}
-                      onClick={(event) => {
-                        if (isPlainLeftClick(event)) {
-                          event.preventDefault();
-                          onNavigate(targetHref);
-                        }
-                      }}
-                      dir="auto"
-                      className="w-fit rounded-sm text-sm font-medium text-foreground transition-colors outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                    <IconButton
+                      size="icon-xs"
+                      label={t("community.notifications.unfollowItem", { title: sub.itemTitle })}
+                      disabled={unfollowing}
+                      onClick={() => void handleUnfollow(sub.boardId, sub.feedbackItemId)}
                     >
-                      {sub.itemTitle}
-                    </a>
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
-                      <span>{sub.itemCategory}</span>
-                      <span aria-hidden="true" className="text-border">
-                        ·
-                      </span>
-                      <span className="inline-flex items-center gap-1 tabular-nums">
-                        <MessageSquare className="size-3 opacity-75" aria-hidden="true" />
-                        {formatNumber(sub.commentCount)}
-                      </span>
-                      <span aria-hidden="true" className="text-border">
-                        ·
-                      </span>
-                      <time dateTime={new Date(sub.followedAt).toISOString()}>
-                        {formatRelativeTime(sub.followedAt)}
-                      </time>
-                    </div>
-                  </div>
-                  <IconButton
-                    size="icon-xs"
-                    label={t("community.notifications.unfollowItem", { title: sub.itemTitle })}
-                    disabled={unfollowing}
-                    onClick={() => void handleUnfollow(sub.boardId, sub.feedbackItemId)}
-                  >
-                    {unfollowing ? <Spinner /> : <BellOff />}
-                  </IconButton>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <Empty className="border-t border-border/60 py-10">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Inbox />
-              </EmptyMedia>
-              <EmptyTitle>
-                {hasActiveFilters
-                  ? t("community.notifications.noMatchingSubscriptions")
-                  : t("community.notifications.emptySubscriptions")}
-              </EmptyTitle>
-            </EmptyHeader>
-          </Empty>
-        )}
+                      {unfollowing ? <Spinner /> : <BellOff />}
+                    </IconButton>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <Empty className="border-t border-border/60 py-10">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Inbox />
+                </EmptyMedia>
+                <EmptyTitle>
+                  {hasActiveFilters
+                    ? t("community.notifications.noMatchingSubscriptions")
+                    : t("community.notifications.emptySubscriptions")}
+                </EmptyTitle>
+              </EmptyHeader>
+            </Empty>
+          )}
 
-        {hasMore && (
-          <div className="pt-1">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={loadingMore}
-              onClick={() => void handleLoadMore()}
+          {hasMore && (
+            <div className="pt-1">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={loadingMore}
+                onClick={() => void handleLoadMore()}
+              >
+                {loadingMore ? t("community.state.loading") : t("community.feedback.loadMore")}
+              </Button>
+            </div>
+          )}
+        </section>
+
+        <section
+          aria-labelledby="notification-preferences-heading"
+          className="flex flex-col gap-3 border-t border-border/60 pt-6 lg:sticky lg:top-20 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              id="notification-preferences-heading"
+              className="text-[10.5px] font-medium tracking-[0.08em] text-muted-foreground uppercase"
             >
-              {loadingMore ? t("community.state.loading") : t("community.feedback.loadMore")}
-            </Button>
+              {t("community.notifications.preferencesHeading")}
+            </h2>
+            {savedPrefs && (
+              <span role="status" className="inline-flex items-center gap-1 text-xs text-primary">
+                <Check className="size-3.5" aria-hidden="true" />
+                {t("community.auth.saved")}
+              </span>
+            )}
           </div>
-        )}
-      </section>
+          {!prefs.mailConfigured && (
+            <Alert>
+              <AlertCircle aria-hidden="true" />
+              <AlertDescription>{t("community.notifications.mailUnavailable")}</AlertDescription>
+            </Alert>
+          )}
+          <div className="divide-y divide-border/60 border-t border-border/60 pt-3">
+            <PreferenceToggleRow
+              id="community-pref-email-enabled"
+              label={t("community.notifications.prefEmailEnabled")}
+              hint={t("community.notifications.prefAuthIndependentHint")}
+              checked={prefs.emailEnabled}
+              disabled={busyKey === "prefs"}
+              onToggle={(next) => void handleTogglePreference({ emailEnabled: next })}
+            />
+            <PreferenceToggleRow
+              id="community-pref-new-reply"
+              label={t("community.notifications.prefNewReply")}
+              checked={prefs.newReplyEnabled}
+              disabled={busyKey === "prefs" || !prefs.emailEnabled}
+              onToggle={(next) => void handleTogglePreference({ newReplyEnabled: next })}
+            />
+            <PreferenceToggleRow
+              id="community-pref-status-change"
+              label={t("community.notifications.prefStatusChange")}
+              checked={prefs.statusChangeEnabled}
+              disabled={busyKey === "prefs" || !prefs.emailEnabled}
+              onToggle={(next) => void handleTogglePreference({ statusChangeEnabled: next })}
+            />
+            <PreferenceToggleRow
+              id="community-pref-release-published"
+              label={t("community.notifications.prefReleasePublished")}
+              checked={prefs.releasePublishedEnabled}
+              disabled={busyKey === "prefs" || !prefs.emailEnabled}
+              onToggle={(next) => void handleTogglePreference({ releasePublishedEnabled: next })}
+            />
+          </div>
+        </section>
+      </div>
     </section>
   );
 }
@@ -586,7 +600,7 @@ export function FollowingView({
 
   if (!viewer.authenticated) {
     return (
-      <section className="flex flex-1 flex-col gap-5 animate-in fade-in-0">
+      <section className="flex flex-1 flex-col gap-5">
         <BackToDirectoryLink onNavigate={onNavigate} />
         <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
           {t("community.notifications.heading")}

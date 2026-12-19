@@ -55,7 +55,8 @@ const deploymentCheckSchema = z.object({
   trustedOrigins: z.array(z.string()),
   methods: z.object({
     providers: z.array(z.enum(["github", "google"])),
-    emailCode: z.boolean(),
+    emailLink: z.boolean(),
+    passkey: z.boolean(),
   }),
   callbacks: z.object({
     github: z.string().nullable(),
@@ -245,7 +246,7 @@ async function main() {
     const healthyLive = parseConvexJson(healthyLiveRaw, deploymentCheckSchema);
     if (
       !healthyLive.ok ||
-      healthyLive.callbacks.github !== `${convexSiteOrigin}/api/community-auth/callback/github`
+      healthyLive.callbacks.github !== `${convexSiteOrigin}/oauth/github/callback`
     ) {
       throw new Error(`Unexpected live deploymentCheck result: ${healthyLiveRaw}`);
     }

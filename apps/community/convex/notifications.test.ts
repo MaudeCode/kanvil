@@ -1,13 +1,16 @@
-import { register as registerBetterAuth } from "@convex-dev/better-auth/test";
+import {
+  communityConvexModules as modules,
+  extractMagicLinkUrl,
+  flushScheduledAuthMail,
+  registerConvexAuth,
+  signInMemberWithMagicLink,
+} from "../scripts/test-convex-auth";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { api, internal } from "./_generated/api";
-import { communityAuthBasePath } from "./auth.config";
 import { COMMUNITY_NOTIFICATIONS_BASE_PATH, COMMUNITY_NOTIFICATION_LIMITS } from "./policy";
 import schema from "./schema";
-
-const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 
 const siteUrl = "https://community.example.test";
 const convexSiteUrl = "https://community-convex.example.test";
@@ -27,13 +30,6 @@ const resendPayloadSchema = z.object({
   text: z.string(),
   headers: z.record(z.string(), z.string()).optional(),
 });
-
-const sessionResponseSchema = z
-  .object({
-    session: z.object({ id: z.string(), token: z.string(), userId: z.string() }),
-    user: z.object({ id: z.string(), email: z.string(), name: z.string() }),
-  })
-  .nullable();
 
 const errorDataSchema = z.object({
   code: z.string(),
@@ -83,7 +79,7 @@ function createHarness() {
     process.env[key] = value;
   }
 
-  const sentOtpMail: CapturedMail[] = [];
+  const sentLinks: string[] = [];
   const sentNotificationMail: CapturedMail[] = [];
   const attemptedNotificationMail: CapturedMail[] = [];
   let mailBehavior: "ok" | "timeout" | "server_error" | "client_error" = "ok";
@@ -138,10 +134,11 @@ function createHarness() {
       if (isNotification) {
         sentNotificationMail.push(record);
       } else {
-        sentOtpMail.push(record);
+        const link = extractMagicLinkUrl(parsed.text);
+        if (link) sentLinks.push(link);
       }
       return new Response(
-        JSON.stringify({ id: `email_${sentOtpMail.length + sentNotificationMail.length}` }),
+        JSON.stringify({ id: `email_${sentLinks.length + sentNotificationMail.length}` }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
@@ -149,58 +146,17 @@ function createHarness() {
   });
 
   const t = convexTest(schema, modules);
-  registerBetterAuth(t);
-
-  const authFetch = (path: string, init: { method?: string; body?: unknown; cookie?: string }) =>
-    t.fetch(`${communityAuthBasePath}${path}`, {
-      method: init.method ?? "GET",
-      headers: {
-        origin: siteUrl,
-        ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
-        ...(init.cookie ? { cookie: init.cookie } : {}),
-      },
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    });
+  registerConvexAuth(t);
 
   async function registerVerifiedMember(email: string, displayName: string) {
-    const sendRes = await authFetch("/email-otp/send-verification-otp", {
-      method: "POST",
-      body: { email, type: "sign-in" },
-    });
-    expect(sendRes.status).toBe(200);
-    const { challenge } = z
-      .object({ success: z.literal(true), challenge: z.string().min(1) })
-      .parse(await sendRes.json());
-    const lastOtpMail = sentOtpMail.at(-1);
-    const otp = /\b(\d{6})\b/.exec(lastOtpMail?.text ?? "")?.[1];
-    expect(otp).toMatch(/^\d{6}$/);
-
-    const verifyRes = await authFetch("/sign-in/email-otp", {
-      method: "POST",
-      body: { email, otp, challenge },
-    });
-    expect(verifyRes.status).toBe(200);
-    const cookie = verifyRes.headers
-      .getSetCookie()
-      .map((entry) => entry.split(";")[0] ?? "")
-      .filter(Boolean)
-      .join("; ");
-
-    const sessionRes = await authFetch("/get-session", { cookie });
-    const session = sessionResponseSchema.parse(await sessionRes.json());
-    expect(session).not.toBeNull();
-
-    const client = t.withIdentity({
-      subject: session!.user.id,
-      sessionId: session!.session.id,
-    });
-    const participant = await client.mutation(api.participants.updateDisplayName, { displayName });
+    const signed = await signInMemberWithMagicLink(t, email, sentLinks, { displayName });
+    expect(signed.participant).not.toBeNull();
     return {
-      userId: session!.user.id,
+      userId: signed.authUserId,
       email,
-      handle: participant.handle,
-      displayName: participant.displayName,
-      client,
+      handle: signed.participant!.handle,
+      displayName: signed.participant!.displayName,
+      client: signed.client,
     };
   }
 
@@ -219,9 +175,8 @@ function createHarness() {
 
   return {
     t,
-    authFetch,
     registerVerifiedMember,
-    sentOtpMail,
+    sentLinks,
     sentNotificationMail,
     attemptedNotificationMail,
     setMailBehavior: (next: "ok" | "timeout" | "server_error" | "client_error") => {
@@ -637,18 +592,12 @@ describe("community subscriptions and consent-based email notifications", () => 
     expect(suppressedReasons).toContain("board_suspended");
   });
 
-  it("enforces independent preferences for two accounts, keeps sign-in OTP mail independent, supports typed status/release events, and enforces scoped & expiring unsubscribe tokens", async () => {
+  it("enforces independent preferences for two accounts, keeps sign-in link mail independent, supports typed status/release events, and enforces scoped & expiring unsubscribe tokens", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-17T15:00:00.000Z"));
 
-    const {
-      t,
-      authFetch,
-      registerVerifiedMember,
-      sentOtpMail,
-      sentNotificationMail,
-      runScheduledBatch,
-    } = createHarness();
+    const { t, registerVerifiedMember, sentLinks, sentNotificationMail, runScheduledBatch } =
+      createHarness();
     const owner = await registerVerifiedMember("owner@example.test", "Owner");
     const alice = await registerVerifiedMember("alice@example.test", "Alice");
     const dave = await registerVerifiedMember("dave@example.test", "Dave");
@@ -827,14 +776,14 @@ describe("community subscriptions and consent-based email notifications", () => 
       false,
     );
 
-    // Authentication OTP mail stays completely independent even when activity emails are disabled!
-    const otpCountBefore = sentOtpMail.length;
-    const otpRes = await authFetch("/email-otp/send-verification-otp", {
-      method: "POST",
-      body: { email: "alice@example.test", type: "sign-in" },
-    });
-    expect(otpRes.status).toBe(200);
-    expect(sentOtpMail.length).toBe(otpCountBefore + 1);
+    // Authentication sign-in link mail stays completely independent even when activity emails are disabled!
+    const linkCountBefore = sentLinks.length;
+    const linkRes = await t
+      .withRequestMetadata({ ip: "198.51.100.240" })
+      .mutation(api.auth.sendEmailMagicLink, { email: "alice@example.test" });
+    expect(linkRes.success).toBe(true);
+    await flushScheduledAuthMail(t, () => sentLinks.length > linkCountBefore);
+    expect(sentLinks.length).toBe(linkCountBefore + 1);
 
     // Advance past 30-day unsubscribe token TTL -> Dave's token is now expired and rejected!
     vi.advanceTimersByTime(COMMUNITY_NOTIFICATION_LIMITS.unsubscribeTokenTtlMs + 60_000);
@@ -938,7 +887,8 @@ describe("community subscriptions and consent-based email notifications", () => 
       attempt < COMMUNITY_NOTIFICATION_LIMITS.maxDeliveryAttempts;
       attempt += 1
     ) {
-      await vi.advanceTimersByTimeAsync(COMMUNITY_NOTIFICATION_LIMITS.retryMaxDelayMs + 1_000);
+      // Advance synchronously so self-rescheduling auth-component maintenance loops only fire once per retry step.
+      vi.advanceTimersByTime(COMMUNITY_NOTIFICATION_LIMITS.retryMaxDelayMs + 1_000);
       await t.finishInProgressScheduledFunctions();
     }
 

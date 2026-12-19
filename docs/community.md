@@ -8,12 +8,12 @@ All Community authentication, ownership, board-scoped grants, visibility checks,
 
 Only four public build-time or runtime settings may enter the browser bundle:
 
-| Variable                     | Scope         | Purpose                                                                                                                              |
-| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `VITE_CONVEX_URL`            | Public client | Public origin of the Convex backend (`https://<deployment>.convex.cloud` or your self-hosted Convex URL).                            |
-| `VITE_CONVEX_SITE_URL`       | Public client | Optional public origin of Convex HTTP actions (`/api/community-auth`). Derived from `*.convex.cloud` → `*.convex.site` when omitted. |
-| `VITE_PORTAL_NAME`           | Public client | Optional fallback portal name shown before boards load.                                                                              |
-| `VITE_PORTAL_BRAND_MARK_URL` | Public client | Optional fallback portal mark URL (`https://...` or `/...`).                                                                         |
+| Variable                     | Scope         | Purpose                                                                                                                                                |
+| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VITE_CONVEX_URL`            | Public client | Public origin of the Convex backend (`https://<deployment>.convex.cloud` or your self-hosted Convex URL).                                              |
+| `VITE_CONVEX_SITE_URL`       | Public client | Optional public origin of Convex HTTP actions (OAuth callbacks and attachment delivery). Derived from `*.convex.cloud` → `*.convex.site` when omitted. |
+| `VITE_PORTAL_NAME`           | Public client | Optional fallback portal name shown before boards load.                                                                                                |
+| `VITE_PORTAL_BRAND_MARK_URL` | Public client | Optional fallback portal mark URL (`https://...` or `/...`).                                                                                           |
 
 Never prefix a secret with `VITE_`. `apps/community/vite.config.ts`, `apps/community/scripts/vercel-build.ts`, and `apps/community/scripts/check-config.ts` reject secret-like `VITE_*` variables and scan `apps/community/dist` after build to verify that no server secret value enters browser assets.
 
@@ -21,18 +21,18 @@ Never prefix a secret with `VITE_`. `apps/community/vite.config.ts`, `apps/commu
 
 Configure these environment variables on your Convex deployment (managed Convex Cloud dashboard/CLI or self-hosted Convex via `convex env set`). Never commit values or copy them from private Kanvil:
 
-| Variable                                                        | Required                       | Purpose                                                                                                                                                                                                                                                |
-| --------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `COMMUNITY_SITE_URL`                                            | Yes                            | Exact public HTTPS origin serving the Community frontend (for example `https://feedback.example.com`). Auth fails closed when unset or invalid.                                                                                                        |
-| `COMMUNITY_AUTH_SECRET`                                         | Yes                            | Random signing secret for Community Better Auth (at least 32 characters; generate with `openssl rand -hex 32`). Keep separate from private Kanvil and isolated per environment.                                                                        |
-| `CONVEX_SITE_URL`                                               | Built-in (read-only in Convex) | Exact public HTTPS origin of the Convex HTTP actions endpoint (`/api/community-auth`). Set automatically by Convex Cloud, and derived from `CONVEX_SITE_ORIGIN` (`COMMUNITY_CONVEX_SITE_URL`) in self-hosted Compose; do not pass to `convex env set`. |
-| `COMMUNITY_TRUSTED_ORIGINS`                                     | No                             | Comma-separated extra exact HTTP(S) origins allowed for sign-in redirects and CORS. Wildcards are rejected.                                                                                                                                            |
-| `COMMUNITY_GITHUB_CLIENT_ID` / `COMMUNITY_GITHUB_CLIENT_SECRET` | No                             | Enables GitHub sign-in when both are set. Half-configured pairs are flagged by deployment checks.                                                                                                                                                      |
-| `COMMUNITY_GOOGLE_CLIENT_ID` / `COMMUNITY_GOOGLE_CLIENT_SECRET` | No                             | Enables Google sign-in with verified ID tokens when both are set.                                                                                                                                                                                      |
-| `COMMUNITY_RESEND_API_KEY` / `COMMUNITY_EMAIL_FROM`             | No                             | Enables single-use 6-digit email sign-in codes through the replaceable mail adapter.                                                                                                                                                                   |
-| `COMMUNITY_BOOTSTRAP_TOKEN`                                     | No (optional)                  | Optional operator-set one-use bootstrap secret (at least 32 characters) for claiming the initial owner when CLI token issuance is not used. Remove after bootstrap completes.                                                                          |
+| Variable                                                        | Required                       | Purpose                                                                                                                                                                                                                                                                                                              |
+| --------------------------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `COMMUNITY_SITE_URL`                                            | Yes                            | Exact public HTTPS origin serving the Community frontend (for example `https://feedback.example.com`). Auth fails closed when unset or invalid.                                                                                                                                                                      |
+| `COMMUNITY_AUTH_SECRET`                                         | Yes                            | Random HMAC signing secret for scoped notification unsubscribe tokens (at least 32 characters; generate with `openssl rand -hex 32`). Convex Auth v2 signs sessions with Convex's deployment key. Keep separate from private Kanvil and isolated per environment.                                                    |
+| `CONVEX_SITE_URL`                                               | Built-in (read-only in Convex) | Exact public HTTPS origin of the Convex HTTP actions endpoint (OAuth callbacks `/oauth/github/callback`, `/oauth/google/callback`, and attachments). Set automatically by Convex Cloud, and derived from `CONVEX_SITE_ORIGIN` (`COMMUNITY_CONVEX_SITE_URL`) in self-hosted Compose; do not pass to `convex env set`. |
+| `COMMUNITY_TRUSTED_ORIGINS`                                     | No                             | Comma-separated extra exact HTTP(S) origins allowed for sign-in redirects and CORS. Wildcards are rejected.                                                                                                                                                                                                          |
+| `COMMUNITY_GITHUB_CLIENT_ID` / `COMMUNITY_GITHUB_CLIENT_SECRET` | No                             | Enables GitHub sign-in when both are set. Half-configured pairs are flagged by deployment checks.                                                                                                                                                                                                                    |
+| `COMMUNITY_GOOGLE_CLIENT_ID` / `COMMUNITY_GOOGLE_CLIENT_SECRET` | No                             | Enables Google sign-in with verified ID tokens when both are set.                                                                                                                                                                                                                                                    |
+| `COMMUNITY_RESEND_API_KEY` / `COMMUNITY_EMAIL_FROM`             | No                             | Enables browser-bound single-use email magic links through the replaceable mail adapter.                                                                                                                                                                                                                             |
+| `COMMUNITY_BOOTSTRAP_TOKEN`                                     | No (optional)                  | Optional operator-set one-use bootstrap secret (at least 32 characters) for claiming the initial owner when CLI token issuance is not used. Remove after bootstrap completes.                                                                                                                                        |
 
-Only configured sign-in methods appear in the portal. First public registration creates a standard participant with zero administrative permissions.
+Only configured sign-in methods appear in the portal. Passkeys (WebAuthn) are enabled automatically alongside any configured sign-in method, bound to `COMMUNITY_SITE_URL` and accounts with a verified email address (no extra secrets), and can be added, renamed, or removed from Account settings. First public registration creates a standard participant with zero administrative permissions.
 
 ## Deploying on Vercel + Convex Cloud (monorepo with isolated previews)
 
@@ -56,7 +56,7 @@ Keep Production and Preview deployments strictly separated. Previews either depl
 | Environment | Vercel Project Variables                                                                              | Convex Deployment Variables                                                                                                                                                                 |
 | ----------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Production  | `CONVEX_DEPLOY_KEY` (`prod:...`), optional `COMMUNITY_SITE_URL` (`https://feedback.example.com`)      | Production Convex deployment: `COMMUNITY_SITE_URL=https://feedback.example.com`, production `COMMUNITY_AUTH_SECRET`, production OAuth/mail credentials                                      |
-| Preview     | `CONVEX_DEPLOY_KEY` (`preview:...`), `COMMUNITY_PRODUCTION_CONVEX_URL`, `COMMUNITY_PRODUCTION_ORIGIN` | Convex Preview Environment Variables: preview-only `COMMUNITY_AUTH_SECRET`, preview `COMMUNITY_SITE_URL` (or preview-scoped origin), preview-only OAuth credentials or read-only/email-code |
+| Preview     | `CONVEX_DEPLOY_KEY` (`preview:...`), `COMMUNITY_PRODUCTION_CONVEX_URL`, `COMMUNITY_PRODUCTION_ORIGIN` | Convex Preview Environment Variables: preview-only `COMMUNITY_AUTH_SECRET`, preview `COMMUNITY_SITE_URL` (or preview-scoped origin), preview-only OAuth credentials or read-only/email-link |
 
 How `apps/community/scripts/vercel-build.ts` enforces isolation:
 
@@ -80,8 +80,8 @@ How `apps/community/scripts/vercel-build.ts` enforces isolation:
    - Default Convex Cloud HTTP origin: `https://<production-deployment>.convex.site`
    - Optional custom Convex HTTP domain: `https://auth.feedback.example.com` (also set `VITE_CONVEX_SITE_URL=https://auth.feedback.example.com` in Vercel Production so the browser auth client targets the same origin)
 4. Register the exact matching OAuth callback URLs with each enabled provider:
-   - **GitHub**: `<CONVEX_SITE_URL>/api/community-auth/callback/github`
-   - **Google**: `<CONVEX_SITE_URL>/api/community-auth/callback/google`
+   - **GitHub**: `<CONVEX_SITE_URL>/oauth/github/callback`
+   - **Google**: `<CONVEX_SITE_URL>/oauth/google/callback`
 5. Verify the live deployment without printing secrets:
    ```sh
    pnpm --filter @kanvil/community exec convex run --prod access:deploymentCheck '{}'
@@ -92,7 +92,7 @@ How `apps/community/scripts/vercel-build.ts` enforces isolation:
 `apps/community/deploy/self-hosted/` provides a reproducible, Kanvil-independent deployment using pinned multi-architecture images (`linux/amd64` and `linux/arm64`) with SHA-256 digests:
 
 - `apps/community/deploy/self-hosted/compose.yml`: runs `convex-backend` (`ghcr.io/convex/convex-backend` pinned by commit tag + digest) with persistent storage in the `convex-data` volume (`/convex/data`), `web` (`caddy:2.11.9-alpine` pinned by digest, read-only root filesystem, dropped Linux capabilities) serving the built `apps/community/dist` static bundle, and an optional `dashboard` profile (`--profile dashboard`). All ports bind to `127.0.0.1` only.
-- `apps/community/deploy/self-hosted/Caddyfile`: serves `/healthz`, caches hashed `/assets/*` immutably (returning 404 for missing assets), rewrites SPA deep links to `/index.html` with `Cache-Control: no-cache`, and sets standard security headers.
+- `apps/community/deploy/self-hosted/Caddyfile`: serves `/healthz`, caches hashed `/assets/*` immutably (returning 404 for missing assets), rewrites SPA deep links to `/index.html` with `Cache-Control: no-cache`, and sets standard security headers (including a CSP that requires `https:`/`wss:` for remote Convex origins, while keeping `localhost`/`127.0.0.1` open for local smoke checks).
 - `apps/community/deploy/self-hosted/.env.example`: template with empty secret fields (no literal example secrets).
 
 ### 1. Create and validate `.env`
@@ -206,7 +206,7 @@ Route `feedback.example.com` to `http://127.0.0.1:5174` and `auth.feedback.examp
   # Managed Convex Cloud production
   pnpm community:backup --prod --output /secure/backups/community-$(date +%Y%m%d-%H%M%S).zip
   ```
-  Store `.env` (`COMMUNITY_AUTH_SECRET` and `COMMUNITY_INSTANCE_SECRET`) securely alongside snapshots; changing `COMMUNITY_AUTH_SECRET` invalidates existing sessions.
+  Store `.env` (`COMMUNITY_AUTH_SECRET` and `COMMUNITY_INSTANCE_SECRET`) securely alongside snapshots; changing `COMMUNITY_AUTH_SECRET` invalidates previously sent notification unsubscribe links.
 - **Restoration** (verifies the ZIP header before touching the target deployment; `--replace-all` requires explicit `--yes`):
   ```sh
   # Self-hosted target (after deploying functions to the target backend)
@@ -223,8 +223,8 @@ The repository packages configuration, guards, and verification scripts only. Op
 
 - **Vercel & DNS** (managed frontend): Vercel project linked to this repository with Root Directory `apps/community`, custom domain DNS pointing to Vercel, and separate Production and Preview environment variable scopes.
 - **Convex Cloud** (managed backend) **or Linux/Docker host** (self-hosted): Convex Cloud project with separate Production (`prod:...`) and Preview (`preview:...`) deploy keys, or a self-hosted host with Docker Compose and an HTTPS reverse proxy.
-- **GitHub OAuth App** (optional): create separate OAuth Apps for Production and Preview (never share production credentials with previews). Set the Authorization callback URL to `<CONVEX_SITE_URL>/api/community-auth/callback/github`.
-- **Google OAuth Client** (optional): create separate Web Application OAuth clients for Production and Preview. Add `<CONVEX_SITE_URL>/api/community-auth/callback/google` under Authorized redirect URIs.
+- **GitHub OAuth App** (optional): create separate OAuth Apps for Production and Preview (never share production credentials with previews). Set the Authorization callback URL to `<CONVEX_SITE_URL>/oauth/github/callback`.
+- **Google OAuth Client** (optional): create separate Web Application OAuth clients for Production and Preview. Add `<CONVEX_SITE_URL>/oauth/google/callback` under Authorized redirect URIs.
 - **Resend email transport** (optional): verify a sending domain in Resend, set `COMMUNITY_EMAIL_FROM` to an address on that domain, and keep separate API keys per environment.
 
 ## Automated local verification (no live accounts required)
@@ -238,6 +238,8 @@ All repository checks run against synthetic identities, synthetic preview/produc
 ## Bootstrapping the initial owner
 
 Owner bootstrap is strictly one-use, operator-controlled, and requires a verified Community account. Concurrent claim attempts serialize inside Convex and yield exactly one owner.
+
+> Note: Deployments use Convex Auth v2 user IDs and the `emailLinkEnabled` schema. If you have an older local development deployment from before Convex Auth v2, start from a fresh Convex deployment (or clear legacy auth/participant/role tables) and re-bootstrap ownership.
 
 ### Option 1: Operator-issued one-use token (recommended for managed and self-hosted)
 
@@ -253,7 +255,7 @@ Owner bootstrap is strictly one-use, operator-controlled, and requires a verifie
      ```sh
      pnpm --filter @kanvil/community exec convex run access:issueBootstrapToken '{}'
      ```
-3. Sign in to the Community web app with your verified GitHub, Google, or email-code account.
+3. Sign in to the Community web app with your verified GitHub, Google, or email-link account.
 4. Open `/manage` (or **Account → Manage**), paste the one-use token, and submit **Claim ownership**.
 5. Verify completion from the CLI if desired:
    ```sh
@@ -294,10 +296,10 @@ Community abuse reporting and moderation live exclusively in Convex (`apps/commu
 
 ## Request subscriptions and consent-based email notifications
 
-Community owns its subscription and notification pipeline in Convex (`apps/community/convex/notifications.ts`, `notificationActions.ts`, `mail.ts`, and `crons.ts`) and reuses the same replaceable `CommunityMailAdapter` (`COMMUNITY_RESEND_API_KEY` + `COMMUNITY_EMAIL_FROM`) used for email sign-in codes, while keeping authentication mail strictly independent from activity notification preferences:
+Community owns its subscription and notification pipeline in Convex (`apps/community/convex/notifications.ts`, `notificationActions.ts`, `mail.ts`, and `crons.ts`) and reuses the same replaceable `CommunityMailAdapter` (`COMMUNITY_RESEND_API_KEY` + `COMMUNITY_EMAIL_FROM`) used for email sign-in links, while keeping authentication mail strictly independent from activity notification preferences:
 
 - **Explicit follow and cross-board management (`notifications.getItemSubscription`, `notifications.setFollowing`, `notifications.listMySubscriptions`)**: signed-in, non-suspended participants explicitly follow and unfollow requests and manage all followed requests across boards on `/following` with URL-synced board and search filters (`?board=...&q=...`). Voting never silently subscribes a voter. Subscriptions cap at `500` per account and clean up automatically when a request is deleted.
-- **Per-account preferences and scoped unsubscribe links (`notifications.getPreferences`, `notifications.updatePreferences`, `notifications.inspectUnsubscribeToken`, `notifications.redeemUnsubscribeToken`, `POST /api/community-notifications/unsubscribe`)**: each account controls `emailEnabled` plus per-event toggles (`newReplyEnabled`, `statusChangeEnabled`, `releasePublishedEnabled`). Turning off activity emails never disables sign-in OTP codes. Outbound activity emails include 30-day hashed opaque unsubscribe tokens scoped either to that request (`scope: "request"`) or all activity updates (`scope: "all_activity"`), plus RFC 8058 `List-Unsubscribe` / `List-Unsubscribe-Post` headers. Redeeming a token on `/unsubscribe?token=...` or via one-click POST grants zero session or account access and rejects expired or tampered tokens cleanly.
+- **Per-account preferences and scoped unsubscribe links (`notifications.getPreferences`, `notifications.updatePreferences`, `notifications.inspectUnsubscribeToken`, `notifications.redeemUnsubscribeToken`, `POST /api/community-notifications/unsubscribe`)**: each account controls `emailEnabled` plus per-event toggles (`newReplyEnabled`, `statusChangeEnabled`, `releasePublishedEnabled`). Turning off activity emails never disables sign-in magic links. Outbound activity emails include 30-day hashed opaque unsubscribe tokens scoped either to that request (`scope: "request"`) or all activity updates (`scope: "all_activity"`), plus RFC 8058 `List-Unsubscribe` / `List-Unsubscribe-Post` headers. Redeeming a token on `/unsubscribe?token=...` or via one-click POST grants zero session or account access and rejects expired or tampered tokens cleanly.
 - **Transactional intent, typed event path, and bounded scheduled delivery**: `enqueueNotificationEvent` writes durable `notificationEvents` inside the triggering transaction (`comments.create` for new visible replies, plus typed `status_changed` and `release_published` paths via `notifications.recordTypedEvent`), fans out follower `notificationDeliveries` in bounded batches (`50` per pass) deduplicated by `(eventKey, recipientAuthUserId)` with self-notification suppression, and dispatches in bounded scheduled action batches (`25` per pass) using a stable `Idempotency-Key` header on every retry. Right before sending, `claimDeliveryBatch` rechecks live consent (active subscription + account preferences), account and board suspension, live public visibility (board, request, and non-withdrawn public comment), and verified email status—never sending hidden or withdrawn text.
 - **Failure isolation, retries, and operator monitoring (`notifications.listOperatorDeliveries`, `notifications.retryDelivery`)**: email timeouts (`15s` default), network failures, or provider outages never fail public writes. Retryable failures schedule exponential backoff up to `5` attempts (backed by a 5-minute safety-net sweep in `crons.ts` that also reclaims timed-out delivery leases and prunes expired unsubscribe tokens). Authorized installation owners and board-scoped maintainers inspect delivery counts, statuses, and redacted errors on `/manage` (filtered via `?deliveryStatus=...`) and trigger manual retries without exposing recipient email addresses or private identities.
 

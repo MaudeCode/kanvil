@@ -1,15 +1,39 @@
-import { convexClient, crossDomainClient } from "@convex-dev/better-auth/client/plugins";
-import { emailOTPClient } from "better-auth/client/plugins";
-import { createAuthClient } from "better-auth/react";
 import { t } from "@kanvil/contracts/i18n";
+import {
+  COMMUNITY_OAUTH_CODE_PARAM,
+  COMMUNITY_OAUTH_ERROR_PARAM,
+  type CommunitySocialProviderId,
+} from "../../convex/authEnv.ts";
 import { COMMUNITY_ATTACHMENT_LIMITS } from "../../convex/policy.ts";
+import { clearPortalCache } from "./portal-cache.ts";
 
-export const COMMUNITY_AUTH_BASE_PATH = "/api/community-auth";
 export const COMMUNITY_AUTH_STORAGE_PREFIX = "kanvil-community-auth";
 export const COMMUNITY_AUTH_ERROR_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_error`;
 export const COMMUNITY_PENDING_SUBMIT_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_pending_submit`;
+export const COMMUNITY_PENDING_OAUTH_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_pending_oauth`;
+export const COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY = `${COMMUNITY_AUTH_STORAGE_PREFIX}_pending_magic_link`;
 
-const transientAuthParams = ["ott", "error", "error_description"] as const;
+const MAX_PENDING_MAGIC_LINK_BINDINGS = 3;
+const PENDING_MAGIC_LINK_TTL_MS = 15 * 60_000;
+const transientAuthParams = [
+  COMMUNITY_OAUTH_CODE_PARAM,
+  COMMUNITY_OAUTH_ERROR_PARAM,
+  "error",
+  "error_description",
+] as const;
+
+export interface PendingOAuthFlow {
+  readonly provider: CommunitySocialProviderId;
+  readonly mode: "sign-in" | "link";
+  readonly state: string;
+  readonly returnPath: string;
+}
+
+export interface PendingMagicLinkFlow {
+  readonly browserBindings: readonly string[];
+  readonly mode: "sign-in" | "link";
+  readonly returnPath: string;
+}
 
 function hasUnsafeReturnChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -79,6 +103,8 @@ export function extractCommunityError(error: unknown): ExtractedCommunityError {
     }
     const code: unknown = Reflect.get(error, "code");
     if (typeof code === "string" && code.trim()) return { code: code.trim() };
+    const name: unknown = Reflect.get(error, "name");
+    if (name === "NotAllowedError") return { code: "NotAllowedError" };
     const message: unknown = Reflect.get(error, "message");
     if (typeof message === "string" && message.trim()) return { code: message.trim() };
   }
@@ -95,13 +121,55 @@ export function mapCommunityAuthError(
 ): string {
   const normalized = (codeOrMessage ?? "").trim().toLowerCase();
   if (!normalized) return t("community.auth.error.providerFailed");
-  if (normalized === "access_denied" || normalized.includes("cancel")) {
+  if (
+    normalized === "access_denied" ||
+    normalized === "auth_cancelled" ||
+    normalized === "registration_cancelled" ||
+    normalized === "error_ceremony_aborted" ||
+    normalized === "notallowederror" ||
+    normalized.includes("cancel")
+  ) {
     return t("community.auth.error.cancelled");
   }
+  if (normalized === "passkey_not_found" || normalized === "unknown_credential") {
+    return t("community.auth.error.passkeyNotFound");
+  }
   if (
-    normalized === "otp_expired" ||
+    normalized === "previously_registered" ||
+    normalized === "error_authenticator_previously_registered"
+  ) {
+    return t("community.auth.error.passkeyAlreadyRegistered");
+  }
+  if (
+    normalized === "failed_to_verify_registration" ||
+    normalized === "authentication_failed" ||
+    normalized === "challenge_not_found" ||
+    normalized === "failed_to_update_passkey" ||
+    normalized === "you_are_not_allowed_to_register_this_passkey" ||
+    normalized === "passkeys_unavailable" ||
+    normalized === "passkey_limit_reached" ||
+    normalized === "protocol_error" ||
+    normalized === "invalid_name"
+  ) {
+    return t("community.auth.error.passkeyFailed");
+  }
+  if (normalized === "invalid_email") {
+    return t("community.auth.error.invalidEmail");
+  }
+  if (normalized === "missing_secret" || normalized === "wrong_user") {
+    return t("community.auth.error.magicLinkWrongBrowser");
+  }
+  if (
+    normalized === "invalid_challenge" ||
+    normalized === "incorrect_code" ||
+    normalized === "invalid_code"
+  ) {
+    return t("community.auth.error.magicLinkInvalid");
+  }
+  if (
     normalized === "state_mismatch" ||
     normalized === "invalid_state" ||
+    normalized === "challenge_expired" ||
     normalized === "expired" ||
     normalized.includes("expired")
   ) {
@@ -112,12 +180,6 @@ export function mapCommunityAuthError(
       return t("community.manage.error.bootstrapExpired");
     }
     return t("community.auth.error.expired");
-  }
-  if (normalized === "invalid_otp" || normalized.includes("invalid otp")) {
-    return t("community.auth.error.invalidCode");
-  }
-  if (normalized === "too_many_attempts" || normalized.includes("too many attempts")) {
-    return t("community.auth.error.tooManyAttempts");
   }
   if (normalized === "rate_limited" || normalized.includes("too many")) {
     if (typeof retryAfterMs === "number" && retryAfterMs > 0) {
@@ -135,6 +197,7 @@ export function mapCommunityAuthError(
   }
   if (
     normalized === "account_already_linked_to_different_user" ||
+    normalized === "email_taken" ||
     normalized.includes("already linked")
   ) {
     return t("community.auth.error.linkedElsewhere");
@@ -148,7 +211,7 @@ export function mapCommunityAuthError(
   if (normalized === "sign_out_failed") {
     return t("community.auth.error.signOutFailed");
   }
-  if (normalized === "unauthenticated") {
+  if (normalized === "unauthenticated" || normalized === "unauthorized") {
     return t("community.manage.error.unauthenticated");
   }
   if (normalized === "account_suspended") {
@@ -282,14 +345,6 @@ export function extractAuthErrorCode(error: unknown): string {
   return extractCommunityError(error).code;
 }
 
-export function extractOtpChallenge(data: unknown): string | null {
-  if (typeof data !== "object" || data === null) return null;
-  const challenge: unknown = Reflect.get(data, "challenge");
-  if (typeof challenge !== "string") return null;
-  const trimmed = challenge.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 export function formatCommunityError(
   error: unknown,
   context: CommunityErrorContext = "default",
@@ -310,7 +365,10 @@ export function clearPrivateCommunityAuthCache(
     const keysToRemove: string[] = [];
     for (let i = 0; i < local.length; i++) {
       const key = local.key(i);
-      if (key && key.startsWith(COMMUNITY_AUTH_STORAGE_PREFIX)) {
+      if (
+        key &&
+        (key.startsWith(COMMUNITY_AUTH_STORAGE_PREFIX) || key.startsWith("__convexAuth"))
+      ) {
         keysToRemove.push(key);
       }
     }
@@ -320,6 +378,8 @@ export function clearPrivateCommunityAuthCache(
   }
   session?.removeItem(COMMUNITY_AUTH_ERROR_STORAGE_KEY);
   session?.removeItem(COMMUNITY_PENDING_SUBMIT_STORAGE_KEY);
+  session?.removeItem(COMMUNITY_PENDING_OAUTH_STORAGE_KEY);
+  clearPortalCache();
 }
 
 export function savePendingSubmitBoard(boardSlug: string): void {
@@ -349,11 +409,144 @@ export function clearPendingSubmitBoard(): void {
   }
 }
 
+export function savePendingOAuthFlow(flow: PendingOAuthFlow): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      COMMUNITY_PENDING_OAUTH_STORAGE_KEY,
+      JSON.stringify({
+        provider: flow.provider,
+        mode: flow.mode,
+        state: flow.state,
+        returnPath: sanitizeReturnPath(flow.returnPath),
+      }),
+    );
+  } catch {
+    // Ignore storage failures in restricted browsing modes.
+  }
+}
+
+export function readPendingOAuthFlow(): PendingOAuthFlow | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(COMMUNITY_PENDING_OAUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const provider: unknown = Reflect.get(parsed, "provider");
+    const mode: unknown = Reflect.get(parsed, "mode");
+    const state: unknown = Reflect.get(parsed, "state");
+    const returnPath: unknown = Reflect.get(parsed, "returnPath");
+    if (
+      (provider !== "github" && provider !== "google") ||
+      (mode !== "sign-in" && mode !== "link") ||
+      typeof state !== "string" ||
+      state.length === 0
+    ) {
+      return null;
+    }
+    return {
+      provider,
+      mode,
+      state,
+      returnPath: sanitizeReturnPath(typeof returnPath === "string" ? returnPath : "/"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingOAuthFlow(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(COMMUNITY_PENDING_OAUTH_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function savePendingMagicLink(flow: {
+  readonly browserBinding: string;
+  readonly mode: "sign-in" | "link";
+  readonly returnPath: string;
+}): void {
+  if (typeof window === "undefined") return;
+  try {
+    const existing = readPendingMagicLink();
+    const priorBindings = existing && existing.mode === flow.mode ? existing.browserBindings : [];
+    const mergedBindings = [
+      flow.browserBinding,
+      ...priorBindings.filter((candidate) => candidate !== flow.browserBinding),
+    ].slice(0, MAX_PENDING_MAGIC_LINK_BINDINGS);
+    // Ephemeral PKCE-style same-browser binding (useless without the single-use email link code).
+    // Stored in localStorage so links opened in a new tab from a mail client can complete, and
+    // auto-expired after 15 minutes (matching the 10-minute server challenge TTL).
+    window.localStorage.setItem(
+      COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY,
+      JSON.stringify({
+        browserBindings: mergedBindings,
+        mode: flow.mode,
+        returnPath: sanitizeReturnPath(flow.returnPath),
+        expiresAt: Date.now() + PENDING_MAGIC_LINK_TTL_MS,
+      }),
+    );
+  } catch {
+    // Ignore storage failures in restricted browsing modes.
+  }
+}
+
+export function readPendingMagicLink(): PendingMagicLinkFlow | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const expiresAt: unknown = Reflect.get(parsed, "expiresAt");
+    if (typeof expiresAt === "number" && Date.now() > expiresAt) {
+      window.localStorage.removeItem(COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY);
+      return null;
+    }
+    const rawList: unknown = Reflect.get(parsed, "browserBindings");
+    const mode: unknown = Reflect.get(parsed, "mode");
+    const returnPath: unknown = Reflect.get(parsed, "returnPath");
+    const bindings: string[] = [];
+    if (Array.isArray(rawList)) {
+      for (const entry of rawList) {
+        if (typeof entry === "string" && entry.length > 0 && !bindings.includes(entry)) {
+          bindings.push(entry);
+        }
+      }
+    }
+    if (bindings.length === 0 || (mode !== "sign-in" && mode !== "link")) {
+      return null;
+    }
+    return {
+      browserBindings: bindings.slice(0, MAX_PENDING_MAGIC_LINK_BINDINGS),
+      mode,
+      returnPath: sanitizeReturnPath(typeof returnPath === "string" ? returnPath : "/"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingMagicLink(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(COMMUNITY_PENDING_MAGIC_LINK_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
 export function readAndConsumeCallbackAuthError(): string | null {
   if (typeof window === "undefined") return null;
   const url = new URL(window.location.href);
-  const urlError = url.searchParams.get("error");
+  const urlError =
+    url.searchParams.get(COMMUNITY_OAUTH_ERROR_PARAM) ?? url.searchParams.get("error");
   if (urlError) {
+    url.searchParams.delete(COMMUNITY_OAUTH_ERROR_PARAM);
     url.searchParams.delete("error");
     url.searchParams.delete("error_description");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
@@ -380,19 +573,13 @@ export function clearStoredCallbackAuthError(): void {
   }
 }
 
-export function createCommunityAuthClient(convexSiteUrl: string) {
-  return createAuthClient({
-    baseURL: convexSiteUrl,
-    basePath: COMMUNITY_AUTH_BASE_PATH,
-    plugins: [
-      emailOTPClient(),
-      convexClient(),
-      crossDomainClient({
-        storagePrefix: COMMUNITY_AUTH_STORAGE_PREFIX,
-        disableCache: true,
-      }),
-    ],
-  });
-}
+const ipLiteralHostPattern = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[.*\])$/;
 
-export type CommunityAuthClient = ReturnType<typeof createCommunityAuthClient>;
+export function isPasskeySupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.PublicKeyCredential !== "undefined" &&
+    window.isSecureContext &&
+    !ipLiteralHostPattern.test(window.location.hostname)
+  );
+}

@@ -27,4 +27,43 @@ function refuseLeakedViteSecrets(): Plugin {
 export default defineConfig({
   resolve: { alias: { "@": new URL("./src", import.meta.url).pathname } },
   plugins: [refuseLeakedViteSecrets(), react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (
+            /\/node_modules\/(?:react|react-dom|scheduler)\//.test(id) ||
+            id.includes("/.pnpm/react@") ||
+            id.includes("/.pnpm/react-dom@") ||
+            id.includes("/.pnpm/scheduler@")
+          ) {
+            return "vendor-react";
+          }
+          if (id.includes("/@base-ui/") || id.includes("/lucide-react/")) {
+            return "vendor-ui";
+          }
+          if (id.includes("/convex/") || id.includes("/@convex-dev/")) {
+            return "vendor-convex";
+          }
+          if (
+            id.includes("/react-markdown/") ||
+            id.includes("/micromark") ||
+            id.includes("/mdast") ||
+            id.includes("/hast") ||
+            id.includes("/remark") ||
+            id.includes("/rehype") ||
+            id.includes("/unified/") ||
+            id.includes("/vfile")
+          ) {
+            return "vendor-markdown";
+          }
+          if (id.includes("/i18next")) {
+            return "vendor-i18n";
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

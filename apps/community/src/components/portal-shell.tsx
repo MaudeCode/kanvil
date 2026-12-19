@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   Monitor,
   Moon,
+  Search,
   Sun,
 } from "lucide-react";
 import {
@@ -268,7 +269,10 @@ export function PortalShell({
   activeBoard,
   boards,
   activeView,
+  wide = false,
   onNavigate,
+  onPrewarm,
+  onOpenPalette,
   authControls,
   children,
 }: {
@@ -277,7 +281,10 @@ export function PortalShell({
   activeBoard?: PortalBoard | undefined;
   boards?: readonly PortalBoard[] | undefined;
   activeView?: PortalView | null | undefined;
+  wide?: boolean;
   onNavigate?: ((path: string) => void) | undefined;
+  onPrewarm?: ((href: string) => void) | undefined;
+  onOpenPalette?: (() => void) | undefined;
   authControls?: ReactNode;
   children: ReactNode;
 }) {
@@ -290,38 +297,55 @@ export function PortalShell({
   useEffect(() => {
     const tokens = resolveReadableAccentTokens(branding.accentColor, resolved);
     const root = document.documentElement;
-    if (!tokens) return undefined;
-    const prevPrimary = root.style.getPropertyValue("--primary");
-    const prevPrimaryForeground = root.style.getPropertyValue("--primary-foreground");
-    const prevRing = root.style.getPropertyValue("--ring");
+    if (!tokens) {
+      root.style.removeProperty("--primary");
+      root.style.removeProperty("--primary-foreground");
+      root.style.removeProperty("--ring");
+      return;
+    }
     root.style.setProperty("--primary", tokens.primary);
     root.style.setProperty("--primary-foreground", tokens.primaryForeground);
     root.style.setProperty("--ring", tokens.ring);
-    return () => {
-      if (prevPrimary) root.style.setProperty("--primary", prevPrimary);
-      else root.style.removeProperty("--primary");
-      if (prevPrimaryForeground) {
-        root.style.setProperty("--primary-foreground", prevPrimaryForeground);
-      } else {
-        root.style.removeProperty("--primary-foreground");
-      }
-      if (prevRing) root.style.setProperty("--ring", prevRing);
-      else root.style.removeProperty("--ring");
-    };
   }, [branding.accentColor, resolved]);
 
+  useEffect(() => {
+    return () => {
+      const root = document.documentElement;
+      root.style.removeProperty("--primary");
+      root.style.removeProperty("--primary-foreground");
+      root.style.removeProperty("--ring");
+    };
+  }, []);
+
   const showBoardTabs = Boolean(activeBoard && onNavigate);
+  const containerWidth = wide ? "max-w-6xl" : "max-w-5xl";
+
+  const handleIntentTarget = (target: EventTarget | null) => {
+    if (!onPrewarm || !(target instanceof Element)) return;
+    const anchor = target.closest("a[href]");
+    const href = anchor?.getAttribute("href");
+    if (href && href.startsWith("/")) {
+      onPrewarm(href);
+    }
+  };
 
   return (
-    <div className="community-canvas flex min-h-svh flex-col bg-background text-foreground">
+    <div
+      className="community-canvas flex min-h-svh flex-col bg-background text-foreground"
+      onPointerOver={(event) => handleIntentTarget(event.target)}
+      onFocus={(event) => handleIntentTarget(event.target)}
+    >
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-float"
       >
         {t("shell.app.skipToContent")}
       </a>
-      <header className="sticky top-0 z-30 border-b border-border/60 bg-background/75 backdrop-blur-xl">
-        <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-border/70 bg-background/85 backdrop-blur-xl">
+        {activeBoard && <div aria-hidden="true" className="h-[2px] w-full bg-primary/80" />}
+        <div
+          className={`mx-auto flex w-full ${containerWidth} items-center justify-between gap-4 px-4 py-2.5 sm:px-6`}
+        >
           <div className="flex min-w-0 items-center gap-6">
             <HeaderBrand
               branding={branding}
@@ -371,6 +395,15 @@ export function PortalShell({
             aria-label={t("community.shell.navigation")}
             className="flex shrink-0 items-center gap-1"
           >
+            {onOpenPalette && (
+              <IconButton
+                label={`${t("shell.palette.open")} (⌘K)`}
+                onClick={onOpenPalette}
+                className="hidden sm:inline-flex"
+              >
+                <Search />
+              </IconButton>
+            )}
             {authControls}
             <AppearanceMenu />
             <LanguageMenu />
@@ -379,7 +412,7 @@ export function PortalShell({
         {showBoardTabs && activeBoard && onNavigate && (
           <nav
             aria-label={t("community.tabs.nav")}
-            className="mx-auto flex w-full max-w-5xl items-center gap-1 border-t border-border/50 px-4 sm:hidden"
+            className={`mx-auto flex w-full ${containerWidth} items-center gap-1 border-t border-border/50 px-4 sm:hidden`}
           >
             {portalViews.map((view) => {
               const href = boardPath(activeBoard.slug, view);
@@ -415,12 +448,14 @@ export function PortalShell({
       <main
         id="main"
         tabIndex={-1}
-        className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 outline-none sm:px-6 sm:py-10"
+        className={`mx-auto flex w-full ${containerWidth} flex-1 flex-col px-4 py-7 outline-none sm:px-6 sm:py-9`}
       >
         {children}
       </main>
       <footer className="mt-auto border-t border-border/50">
-        <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-4 py-4 text-xs text-muted-foreground/75 sm:px-6">
+        <div
+          className={`mx-auto flex w-full ${containerWidth} items-center justify-between gap-4 px-4 py-4 text-xs text-muted-foreground/75 sm:px-6`}
+        >
           <span dir="auto" className="truncate">
             {branding.name}
           </span>

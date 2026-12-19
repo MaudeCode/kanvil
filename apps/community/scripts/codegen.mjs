@@ -10,9 +10,9 @@ execFileSync("convex", ["codegen", "--system-udfs", "--typecheck=disable"], {
 });
 
 // `convex codegen --system-udfs` runs offline without a deployment and omits the
-// component reference generated from `convex/convex.config.ts`. Append the exact
-// Better Auth component export that `convex dev` generates so offline builds and
-// tests stay strongly typed without cloud credentials.
+// component references generated from `convex/convex.config.ts`. Append the exact
+// Convex Auth v2 component exports that `convex dev` generates so offline builds
+// and tests stay strongly typed without cloud credentials.
 const apiJsPath = resolve(appRoot, "convex/_generated/api.js");
 const apiJs = readFileSync(apiJsPath, "utf8");
 if (!apiJs.includes("componentsGeneric")) {
@@ -35,6 +35,12 @@ const apiDts = readFileSync(apiDtsPath, "utf8");
 if (!apiDts.includes("export declare const components:")) {
   writeFileSync(
     apiDtsPath,
-    `${apiDts.trimEnd()}\nexport declare const components: {\n  betterAuth: import("@convex-dev/better-auth/_generated/component.js").ComponentApi<"betterAuth">;\n};\n`,
+    `${apiDts.trimEnd()}\nexport declare const components: {\n` +
+      `  auth: import("@convex-dev/auth/_generated/component").ComponentApi<"auth">;\n` +
+      `  authEmail: import("@convex-dev/auth/components/email/_generated/component.js").ComponentApi<"authEmail">;\n` +
+      `  authPasskey: import("@convex-dev/auth/components/passkey/_generated/component.js").ComponentApi<"authPasskey">;\n` +
+      `  authGithub: import("@convex-dev/auth/components/github/_generated/component.js").ComponentApi<"authGithub">;\n` +
+      `  authGoogle: import("@convex-dev/auth/components/google/_generated/component.js").ComponentApi<"authGoogle">;\n` +
+      `};\n`,
   );
 }

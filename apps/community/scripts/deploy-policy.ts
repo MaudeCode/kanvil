@@ -5,7 +5,8 @@ export type CommunityDeploymentTarget = "self-hosted" | "vercel-production" | "v
 
 export type EnvRecord = Readonly<Record<string, string | undefined>>;
 
-export const COMMUNITY_AUTH_BASE_PATH = "/api/community-auth";
+export const COMMUNITY_OAUTH_GITHUB_CALLBACK_PATH = "/oauth/github/callback";
+export const COMMUNITY_OAUTH_GOOGLE_CALLBACK_PATH = "/oauth/google/callback";
 
 export const COMMUNITY_SERVER_SECRET_VARS = [
   "COMMUNITY_AUTH_SECRET",
@@ -448,7 +449,8 @@ export interface DeploymentConfigSummary {
   readonly trustedOrigins: readonly string[];
   readonly methods: {
     readonly providers: readonly ("github" | "google")[];
-    readonly emailCode: boolean;
+    readonly emailLink: boolean;
+    readonly passkey: boolean;
   };
   readonly callbacks: {
     readonly github: string | null;
@@ -577,10 +579,10 @@ export function validateDeploymentConfig(
   const providers: ("github" | "google")[] = [];
   if (githubId && githubSecret) providers.push("github");
   if (googleId && googleSecret) providers.push("google");
-  const emailCode = Boolean(resendKey && emailFrom);
-  if (providers.length === 0 && !emailCode) {
+  const emailLink = Boolean(resendKey && emailFrom);
+  if (providers.length === 0 && !emailLink) {
     warnings.push(
-      "No Community sign-in method (GitHub, Google, or email code) is configured; portal runs read-only until at least one method is enabled.",
+      "No Community sign-in method (GitHub, Google, or email link) is configured; portal runs read-only until at least one method is enabled.",
     );
   }
 
@@ -643,8 +645,6 @@ export function validateDeploymentConfig(
       deriveConvexSiteOrigin(convexUrl);
   }
 
-  const callbackBase = convexSiteUrl ? `${convexSiteUrl}${COMMUNITY_AUTH_BASE_PATH}` : null;
-
   return {
     ok: errors.length === 0,
     target: options.target,
@@ -656,10 +656,17 @@ export function validateDeploymentConfig(
       convexUrl,
       convexSiteUrl,
       trustedOrigins: [...trustedOrigins],
-      methods: { providers, emailCode },
+      methods: {
+        providers,
+        emailLink,
+        passkey:
+          Boolean(siteUrl) &&
+          Boolean(authSecret && authSecret.length >= 32 && !isPlaceholderValue(authSecret)) &&
+          (providers.length > 0 || emailLink),
+      },
       callbacks: {
-        github: callbackBase ? `${callbackBase}/callback/github` : null,
-        google: callbackBase ? `${callbackBase}/callback/google` : null,
+        github: convexSiteUrl ? `${convexSiteUrl}${COMMUNITY_OAUTH_GITHUB_CALLBACK_PATH}` : null,
+        google: convexSiteUrl ? `${convexSiteUrl}${COMMUNITY_OAUTH_GOOGLE_CALLBACK_PATH}` : null,
       },
     },
   };
@@ -672,7 +679,7 @@ export function formatConfigCheckReport(result: DeploymentConfigCheckResult): st
     `  Convex URL:         ${result.summary.convexUrl ?? "(injected by convex deploy)"}`,
     `  Convex site origin: ${result.summary.convexSiteUrl ?? "(derived by Convex deployment)"}`,
     `  Trusted origins:    ${result.summary.trustedOrigins.length > 0 ? result.summary.trustedOrigins.join(", ") : "(none)"}`,
-    `  Sign-in methods:    ${[...result.summary.methods.providers, ...(result.summary.methods.emailCode ? ["email-code"] : [])].join(", ") || "(read-only)"}`,
+    `  Sign-in methods:    ${[...result.summary.methods.providers, ...(result.summary.methods.emailLink ? ["email-link"] : []), ...(result.summary.methods.passkey ? ["passkey"] : [])].join(", ") || "(read-only)"}`,
   ];
   if (result.summary.callbacks.github) {
     lines.push(`  GitHub callback:    ${result.summary.callbacks.github}`);

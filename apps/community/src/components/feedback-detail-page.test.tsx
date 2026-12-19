@@ -79,7 +79,7 @@ describe("community request detail discussion presentation", () => {
             displayName: "Alice",
           },
           email: "alice@example.test",
-          emailCodeEnabled: true,
+          emailLinkEnabled: true,
           linkedProviders: [],
           access: {
             isOwner: false,

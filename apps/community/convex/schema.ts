@@ -244,13 +244,33 @@ export default defineSchema({
   })
     .index("by_created_at", ["createdAt"])
     .index("by_storage_id", ["storageId"]),
-  // Public participant profiles stay separated from Better Auth's private email, provider IDs, and sessions.
+  // Participant profiles: public projection exposes only handle, displayName, and avatarUrl.
+  // Private auth fields (privateEmail, emailVerified, linkedProviders) stay strictly internal.
+  oauthLinkRequests: defineTable({
+    stateHash: v.string(),
+    authUserId: v.string(),
+    provider: v.union(v.literal("github"), v.literal("google")),
+    expiresAt: v.number(),
+  })
+    .index("by_state_hash", ["stateHash"])
+    .index("by_expires_at", ["expiresAt"]),
+
   participants: defineTable({
     authUserId: v.string(),
     handle: v.string(),
     displayName: v.string(),
     avatarUrl: v.optional(v.string()),
-    emailCodeEnabled: v.boolean(),
+    privateEmail: v.optional(v.string()),
+    emailVerified: v.optional(v.boolean()),
+    emailLinkEnabled: v.boolean(),
+    linkedProviders: v.optional(
+      v.array(
+        v.object({
+          providerId: v.union(v.literal("github"), v.literal("google")),
+          linkedAt: v.number(),
+        }),
+      ),
+    ),
     suspendedAt: v.optional(v.number()),
     suspendedReason: v.optional(v.string()),
     suspendedByAuthUserId: v.optional(v.string()),
@@ -258,6 +278,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_auth_user_id", ["authUserId"])
+    .index("by_private_email", ["privateEmail"])
     .index("by_handle", ["handle"])
     .index("by_created_at", ["createdAt"]),
   // Singleton installation configuration: one-use owner bootstrap state and configurable write limits.
@@ -382,28 +403,6 @@ export default defineSchema({
     .index("by_queue_item_and_reporter", ["queueItemId", "reporterAuthUserId"])
     .index("by_feedback_item", ["feedbackItemId"])
     .index("by_board_and_created_at", ["boardId", "createdAt"]),
-  // Sliding-window rate-limit buckets keyed by SHA-256 hashes (never raw emails or tokens).
-  authRateLimits: defineTable({
-    bucketKey: v.string(),
-    timestamps: v.array(v.number()),
-    updatedAt: v.number(),
-    expiresAt: v.number(),
-  })
-    .index("by_bucket_key", ["bucketKey"])
-    .index("by_expires_at", ["expiresAt"]),
-  // Requester-scoped email-code sign-in challenges keyed by SHA-256 hashes (never raw emails, tokens, or codes).
-  authOtpChallenges: defineTable({
-    challengeHash: v.string(),
-    emailHash: v.string(),
-    purpose: v.literal("sign-in"),
-    otpHash: v.optional(v.string()),
-    attempts: v.number(),
-    maxAttempts: v.number(),
-    createdAt: v.number(),
-    expiresAt: v.number(),
-  })
-    .index("by_challenge_hash", ["challengeHash"])
-    .index("by_expires_at", ["expiresAt"]),
   // Sliding-window per-account and per-board write rate limits.
   writeRateLimits: defineTable({
     bucketKey: v.string(),
@@ -446,7 +445,7 @@ export default defineSchema({
     .index("by_user_and_created_at", ["authUserId", "createdAt"])
     .index("by_user_board_and_created_at", ["authUserId", "boardId", "createdAt"])
     .index("by_board_and_user", ["boardId", "authUserId"]),
-  // Per-account activity notification consent and preferences. Independent from sign-in OTP mail.
+  // Per-account activity notification consent and preferences. Independent from sign-in link mail.
   notificationPreferences: defineTable({
     authUserId: v.string(),
     emailEnabled: v.boolean(),

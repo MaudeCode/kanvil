@@ -136,6 +136,7 @@ describe("community multi-board routing and filters", () => {
       ),
     ).toEqual({
       kind: "manage",
+      section: "moderation",
       q: "alex",
       board: "xenon",
       action: "board_grant.grant",
@@ -143,13 +144,40 @@ describe("community multi-board routing and filters", () => {
       disposition: "open",
       deliveryStatus: "failed",
     });
-    expect(
-      parsePortalLocation(
-        "/manage",
-        "?action=bogus&type=invalid&disposition=nope&deliveryStatus=bogus&q=   ",
-      ),
-    ).toEqual({
+    expect(parsePortalLocation("/manage", "?board=xenon&action=board_grant.grant")).toEqual({
       kind: "manage",
+      section: "audit",
+      q: "",
+      board: "xenon",
+      action: "board_grant.grant",
+      type: null,
+      disposition: null,
+      deliveryStatus: null,
+    });
+    expect(parsePortalLocation("/manage", "?board=xenon&deliveryStatus=failed")).toEqual({
+      kind: "manage",
+      section: "notifications",
+      q: "",
+      board: "xenon",
+      action: null,
+      type: null,
+      disposition: null,
+      deliveryStatus: "failed",
+    });
+    expect(parsePortalLocation("/manage/boards", "?board=xenon")).toEqual({
+      kind: "manage",
+      section: "boards",
+      q: "",
+      board: "xenon",
+      action: null,
+      type: null,
+      disposition: null,
+      deliveryStatus: null,
+    });
+    expect(parsePortalLocation("/manage/boards/xenon", "")).toEqual({
+      kind: "manage",
+      section: "boards",
+      boardDetailSlug: "xenon",
       q: "",
       board: null,
       action: null,
@@ -160,6 +188,35 @@ describe("community multi-board routing and filters", () => {
     expect(
       serializePortalLocation({
         kind: "manage",
+        section: "boards",
+        boardDetailSlug: "xenon",
+        q: "",
+        board: null,
+        action: null,
+        type: null,
+        disposition: null,
+        deliveryStatus: null,
+      }),
+    ).toBe("/manage/boards/xenon");
+    expect(
+      parsePortalLocation(
+        "/manage",
+        "?action=bogus&type=invalid&disposition=nope&deliveryStatus=bogus&q=   ",
+      ),
+    ).toEqual({
+      kind: "manage",
+      section: "moderation",
+      q: "",
+      board: null,
+      action: null,
+      type: null,
+      disposition: null,
+      deliveryStatus: null,
+    });
+    expect(
+      serializePortalLocation({
+        kind: "manage",
+        section: "audit",
         q: " owner ",
         board: "alpha",
         action: "owner.bootstrap",
@@ -168,11 +225,12 @@ describe("community multi-board routing and filters", () => {
         deliveryStatus: "retry_scheduled",
       }),
     ).toBe(
-      "/manage?q=owner&board=alpha&action=owner.bootstrap&type=comment&disposition=actioned&deliveryStatus=retry_scheduled",
+      "/manage/audit?q=owner&board=alpha&action=owner.bootstrap&type=comment&disposition=actioned&deliveryStatus=retry_scheduled",
     );
     expect(
       serializePortalLocation({
         kind: "manage",
+        section: "moderation",
         q: "",
         board: null,
         action: null,
@@ -181,6 +239,18 @@ describe("community multi-board routing and filters", () => {
         deliveryStatus: null,
       }),
     ).toBe("/manage");
+    expect(
+      serializePortalLocation({
+        kind: "manage",
+        section: "boards",
+        q: "",
+        board: null,
+        action: null,
+        type: null,
+        disposition: null,
+        deliveryStatus: null,
+      }),
+    ).toBe("/manage/boards");
 
     expect(parsePortalLocation("/following", "?board=xenon&q=sync")).toEqual({
       kind: "following",

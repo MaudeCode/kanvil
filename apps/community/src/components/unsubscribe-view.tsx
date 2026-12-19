@@ -70,7 +70,7 @@ export function UnsubscribeView({
         : null;
 
   return (
-    <section className="flex max-w-lg flex-1 flex-col gap-5 animate-in fade-in-0">
+    <section className="flex max-w-lg flex-1 flex-col gap-5">
       <BackToDirectoryLink onNavigate={onNavigate} />
 
       <h1 className="text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">

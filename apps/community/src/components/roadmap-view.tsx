@@ -1,4 +1,4 @@
-import { AlertCircle, Inbox, X } from "lucide-react";
+import { AlertCircle, Inbox, MessageSquare, X } from "lucide-react";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
 import { Alert, AlertAction, AlertDescription } from "@kanvil/ui/alert";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@kanvil/ui/empty";
@@ -17,7 +17,7 @@ import {
   BoardFilterPopover,
   hasActiveBoardFilters,
 } from "./board-filter-controls.tsx";
-import { statusStyles, VotePill } from "./status-badge.tsx";
+import { kindStyles, statusStyles, VotePill } from "./status-badge.tsx";
 
 export function RoadmapView({
   boardSlug,
@@ -52,7 +52,7 @@ export function RoadmapView({
   const visibleStatuses = filter.status ? [filter.status] : feedbackStatuses;
 
   return (
-    <section className="flex flex-1 flex-col animate-in fade-in-0">
+    <section className="flex flex-1 flex-col">
       <div className="flex items-end justify-between gap-4 pb-5">
         <div className="flex min-w-0 items-baseline gap-2.5">
           <h1 className="min-w-0 text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]">
@@ -115,9 +115,15 @@ export function RoadmapView({
                   aria-hidden="true"
                 />
                 <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="m-0 text-[11px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
-                    {t(`community.feedback.status.${status}`)}
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`size-2 shrink-0 rounded-full ${tone.dot}`}
+                      aria-hidden="true"
+                    />
+                    <h2 className="m-0 text-[11px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
+                      {t(`community.feedback.status.${status}`)}
+                    </h2>
+                  </div>
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {formatNumber(lane.length)}
                   </span>
@@ -126,6 +132,7 @@ export function RoadmapView({
                   <ul className="m-0 list-none divide-y divide-border/60 p-0">
                     {lane.map((item) => {
                       const href = itemPath(boardSlug, item.slug);
+                      const { icon: KindIcon, tone: kindTone } = kindStyles[item.kind];
                       return (
                         <li key={item.id}>
                           <div className="group -mx-2 flex flex-col gap-2.5 rounded-lg px-2 py-3.5 transition-colors hover:bg-muted/45">
@@ -143,9 +150,24 @@ export function RoadmapView({
                               {item.title}
                             </a>
                             <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs text-muted-foreground">
-                                {item.category}
-                              </span>
+                              <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                                <KindIcon
+                                  className={`size-3 shrink-0 ${kindTone}`}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{item.category}</span>
+                                {item.commentCount > 0 && (
+                                  <span
+                                    className="inline-flex shrink-0 items-center gap-1 tabular-nums opacity-80"
+                                    aria-label={t("community.feedback.commentsCount", {
+                                      count: item.commentCount,
+                                    })}
+                                  >
+                                    <MessageSquare className="size-3" aria-hidden="true" />
+                                    <span>{formatNumber(item.commentCount)}</span>
+                                  </span>
+                                )}
+                              </div>
                               <VotePill
                                 title={item.title}
                                 kind={item.kind}
