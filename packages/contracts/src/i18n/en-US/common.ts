@@ -352,6 +352,8 @@ export default {
   },
   // Why a ticket is not ready for agent work, keyed by the server's reason code.
   readinessReason: {
+    hold: "Hold: {{reason}}",
+    intakeHold: "Intake report · direct automation disabled",
     project_archived: "The project is archived",
     not_open: "Ticket must be in a To do state and unarchived",
     not_enabled: "Agent work has not been enabled",

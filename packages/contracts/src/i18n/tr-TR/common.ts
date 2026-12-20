@@ -372,6 +372,8 @@ export default {
     failed: "Başarısız",
   },
   readinessReason: {
+    hold: "Bekletme: {{reason}}",
+    intakeHold: "Gelen rapor · doğrudan otomasyon devre dışı",
     project_archived: "Proje arşivlenmiş",
     not_open: "Talep bir Yapılacak durumunda olmalı ve arşivlenmemiş olmalı",
     not_enabled: "Ajan çalışması etkinleştirilmemiş",

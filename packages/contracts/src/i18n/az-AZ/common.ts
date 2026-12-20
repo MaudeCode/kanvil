@@ -369,6 +369,8 @@ export default {
     failed: "Uğursuz",
   },
   readinessReason: {
+    hold: "Gözləmə: {{reason}}",
+    intakeHold: "Qəbul hesabatı · birbaşa avtomatlaşdırma söndürülüb",
     project_archived: "Layihə arxivləşdirilib",
     not_open: "Tiket “Ediləcək” vəziyyətində olmalı və arxivdə olmamalıdır",
     not_enabled: "Agent işi aktivləşdirilməyib",

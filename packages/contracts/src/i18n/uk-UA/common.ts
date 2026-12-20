@@ -382,6 +382,8 @@ export default {
     failed: "Не пройдено",
   },
   readinessReason: {
+    hold: "Призупинено: {{reason}}",
+    intakeHold: "Вхідний звіт · пряму автоматизацію вимкнено",
     project_archived: "Проєкт архівовано",
     not_open: "Тікет має бути в стані «До виконання» і не в архіві",
     not_enabled: "Роботу агентів не ввімкнено",

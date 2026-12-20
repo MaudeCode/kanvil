@@ -68,7 +68,6 @@ export default {
     heading: "Prontidão para agentes",
     ready: "Pronto para reservar",
     notReady: "Não está pronto para reservar",
-    hold: "Em espera: {{reason}}",
     claimedUntil: "Reservado por <strong>{{worker}}</strong> até {{date}}.",
   },
   claim: {

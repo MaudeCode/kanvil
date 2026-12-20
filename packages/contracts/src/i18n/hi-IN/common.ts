@@ -364,6 +364,8 @@ export default {
     failed: "विफल",
   },
   readinessReason: {
+    hold: "रोका गया: {{reason}}",
+    intakeHold: "प्राप्त रिपोर्ट · प्रत्यक्ष स्वचालन अक्षम",
     project_archived: "प्रोजेक्ट संग्रहित है",
     not_open: "टिकट किसी ‘करना है’ स्थिति में और असंग्रहित होना चाहिए",
     not_enabled: "एजेंट कार्य सक्षम नहीं किया गया है",

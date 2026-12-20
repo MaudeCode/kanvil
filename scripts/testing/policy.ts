@@ -378,8 +378,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "ticket-list.spec.ts",
-    16,
-    "List selection, the bulk toolbar, keyboard highlight, the preview sheet, labels, unified filters, saved views, the agent readiness filter, and claim eligibility.",
+    17,
+    "List selection, the bulk toolbar, keyboard highlight, the preview sheet, labels, unified filters, saved views, the agent readiness filter, claim eligibility, and quarantined intake/custom hold presentation.",
   ),
   spec(
     "ticket-list-scale.spec.ts",

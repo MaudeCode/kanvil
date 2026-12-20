@@ -118,7 +118,6 @@ export default {
     title: "Gotowość dla agentów",
     ready: "Gotowe do przejęcia",
     notReady: "Niegotowe do przejęcia",
-    hold: "Wstrzymane: {{reason}}",
     claimed: "Przejęte przez {{worker}} do {{time}}.",
     release: {
       action: "Zwolnij moje przejęcie",

@@ -68,7 +68,6 @@ export default {
     heading: "代理程式就緒狀態",
     ready: "可以認領",
     notReady: "尚不可認領",
-    hold: "暫緩：{{reason}}",
     claimedUntil: "已由 <strong>{{worker}}</strong> 認領，直到 {{date}}。",
   },
   claim: {

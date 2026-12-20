@@ -376,6 +376,8 @@ export default {
     failed: "Non superato",
   },
   readinessReason: {
+    hold: "Sospeso: {{reason}}",
+    intakeHold: "Segnalazione in ingresso · automazione diretta disabilitata",
     project_archived: "Il progetto è archiviato",
     not_open: "Il ticket deve essere in uno stato Da fare e non archiviato",
     not_enabled: "Il lavoro degli agenti non è stato abilitato",

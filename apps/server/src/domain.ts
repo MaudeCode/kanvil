@@ -25,6 +25,7 @@ import {
 } from "drizzle-orm";
 import {
   claimSchema,
+  intakeHoldReason,
   issuedKey,
   closedStates,
   defaultClaimMaxLeaseSeconds,
@@ -262,11 +263,10 @@ export function json(value: unknown): unknown {
   );
 }
 export const complete = (status: string) => closedStates.some((closed) => closed === status);
-export const intakeHoldReason = "Untrusted intake: human triage required";
 // Only a trusted writer can clear the hold that intake creation forces.
 export const intakeQuarantined = (ticket: Pick<Ticket, "holdReason">) =>
   ticket.holdReason === intakeHoldReason;
-export { hasScope, intakeOnly };
+export { hasScope, intakeHoldReason, intakeOnly };
 function requireScope(actor: Actor, scope: (typeof scopes)[number], operation?: Operation) {
   if (!hasScope(actor, scope, operation))
     fail(403, "insufficient_scope", `This credential requires ${scope} permission`);

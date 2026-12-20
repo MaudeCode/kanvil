@@ -375,6 +375,8 @@ export default {
     failed: "Échoué",
   },
   readinessReason: {
+    hold: "En attente : {{reason}}",
+    intakeHold: "Signalement entrant · automatisation directe désactivée",
     project_archived: "Le projet est archivé",
     not_open: "Le ticket doit être dans un état À faire et non archivé",
     not_enabled: "Le travail des agents n’a pas été activé",

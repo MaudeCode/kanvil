@@ -386,6 +386,8 @@ export const projectRepositories = z
   .array(repositoryRemote)
   .max(20)
   .overwrite((remotes) => [...new Set(remotes)]);
+// The system hold forced on untrusted intake tickets; stored and API values must keep this exact string.
+export const intakeHoldReason = "Untrusted intake: human triage required";
 // Why a ticket is not ready, or cannot move; `ticketId` names the related ticket involved.
 const readinessCodes = [
   "project_archived",
@@ -410,6 +412,10 @@ export function readinessReasonText(
 ) {
   const code = readinessCodes.find((known) => known === reason.code);
   if (code) return t(`common.readinessReason.${code}`);
+  if (reason.code === "hold")
+    return reason.message === intakeHoldReason
+      ? t("common.readinessReason.intakeHold")
+      : t("common.readinessReason.hold", { reason: reason.message });
   const owner = worker ?? reason.workerId;
   if (reason.code === "claimed" && owner)
     return t("common.readinessReason.claimed", { worker: owner });
@@ -543,12 +549,15 @@ export function readinessRowItems(
   const claimed = readiness.reasons.find((item) => item.code === "claimed");
   if (claimed) items.push({ kind: "claimed", text: readinessReasonText(claimed) });
   const hold = readiness.reasons.find((item) => item.code === "hold");
-  if (hold)
+  if (hold) {
+    const intake = hold.message === intakeHoldReason;
+    const display = intake ? t("common.readinessReason.intakeHold") : hold.message;
     items.push({
       kind: "hold",
-      text: t("common.eligibilitySummary.held", { reason: hold.message }),
-      reason: hold.message,
+      text: intake ? display : t("common.eligibilitySummary.held", { reason: display }),
+      reason: display,
     });
+  }
   const links: ReadinessDependencyLink[] = [];
   let restrictedCount = 0;
   for (const item of readiness.reasons) {

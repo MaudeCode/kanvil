@@ -45,6 +45,7 @@ import {
   ticketSummarySchema,
 } from "./index.ts";
 import { createTicketDraft, ticketDefaults, ticketDraftSchema } from "./drafts.ts";
+import { applyLocale } from "./i18n/index.ts";
 
 // A minimal exported ticket, for bundles over the import limits.
 const bigTicket = (index: number) => ({
@@ -991,6 +992,74 @@ describe("eligibility filters and compact row readiness", () => {
       { includeRoutine: false },
     );
     expect(closedItems).toEqual([]);
+  });
+
+  it("formats the exact standard intake hold neutrally in the active locale while preserving custom holds and other reasons", async () => {
+    const rawIntakeHold = "Untrusted intake: human triage required";
+    const similarHold = `${rawIntakeHold} (confirm with security)`;
+    expect(readinessReasonText({ code: "hold", message: rawIntakeHold })).toBe(
+      "Intake report · direct automation disabled",
+    );
+    expect(readinessReasonText({ code: "hold", message: "Waiting on vendor" })).toBe(
+      "Hold: Waiting on vendor",
+    );
+    expect(readinessReasonText({ code: "hold", message: similarHold })).toBe(
+      `Hold: ${similarHold}`,
+    );
+    expect(readinessReasonText({ code: "hold", message: rawIntakeHold.toLowerCase() })).toBe(
+      `Hold: ${rawIntakeHold.toLowerCase()}`,
+    );
+    expect(readinessReasonText({ code: "hold", message: ` ${rawIntakeHold} ` })).toBe(
+      `Hold:  ${rawIntakeHold} `,
+    );
+    expect(readinessReasonText({ code: "not_enabled", message: rawIntakeHold })).toBe(
+      "Agent work has not been enabled",
+    );
+    expect(readinessReasonText({ code: "custom_reason", message: rawIntakeHold })).toBe(
+      rawIntakeHold,
+    );
+
+    const intakeItems = readinessRowItems({
+      ready: false,
+      reasons: [
+        { code: "not_enabled", message: "Agent work has not been enabled" },
+        { code: "hold", message: rawIntakeHold },
+      ],
+    });
+    expect(intakeItems).toEqual([
+      {
+        kind: "hold",
+        text: "Intake report · direct automation disabled",
+        reason: "Intake report · direct automation disabled",
+      },
+      { kind: "other", code: "not_enabled", text: "Agent work off" },
+    ]);
+    expect(formatReadinessSummary(intakeItems)).toBe(
+      "Intake report · direct automation disabled · Agent work off",
+    );
+
+    const similarItems = readinessRowItems({
+      ready: false,
+      reasons: [{ code: "hold", message: similarHold }],
+    });
+    expect(formatReadinessSummary(similarItems)).toBe(`Held: ${similarHold}`);
+
+    try {
+      await applyLocale("de-DE");
+      const localized = readinessReasonText({ code: "hold", message: rawIntakeHold });
+      expect(localized).not.toBe("Intake report · direct automation disabled");
+      expect(localized).not.toContain("human triage");
+      expect(readinessReasonText({ code: "hold", message: "Waiting on vendor" })).toBe(
+        "Zurückgestellt: Waiting on vendor",
+      );
+      expect(
+        formatReadinessSummary(
+          readinessRowItems({ ready: false, reasons: [{ code: "hold", message: rawIntakeHold }] }),
+        ),
+      ).toBe(localized);
+    } finally {
+      await applyLocale("en-US");
+    }
   });
 
   it("validates create_tickets batch limits, ref syntax, duplicates, unknown refs, and JSON Schema", () => {

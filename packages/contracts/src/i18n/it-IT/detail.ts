@@ -68,7 +68,6 @@ export default {
     heading: "Disponibilità per agenti",
     ready: "Pronto per la presa in carico",
     notReady: "Non pronto per la presa in carico",
-    hold: "Sospeso: {{reason}}",
     claimedUntil: "Preso in carico da <strong>{{worker}}</strong> fino al {{date}}.",
   },
   claim: {

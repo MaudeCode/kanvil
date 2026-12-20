@@ -68,7 +68,6 @@ export default {
     heading: "Mức sẵn sàng cho tác tử",
     ready: "Sẵn sàng để nhận",
     notReady: "Chưa sẵn sàng để nhận",
-    hold: "Tạm giữ: {{reason}}",
     claimedUntil: "Đã được <strong>{{worker}}</strong> nhận đến {{date}}.",
   },
   claim: {

@@ -390,6 +390,8 @@ export default {
   },
   // Why a ticket is not ready for agent work, keyed by the server's reason code.
   readinessReason: {
+    hold: "Wstrzymane: {{reason}}",
+    intakeHold: "Zgłoszenie wejściowe · bezpośrednia automatyzacja wyłączona",
     project_archived: "Projekt jest zarchiwizowany",
     not_open: "Zadanie musi być w stanie Do zrobienia i nie może być zarchiwizowane",
     not_enabled: "Praca agentów nie została włączona",

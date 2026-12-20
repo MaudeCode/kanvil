@@ -68,7 +68,6 @@ export default {
     heading: "एजेंट तत्परता",
     ready: "दावे के लिए तैयार",
     notReady: "दावे के लिए तैयार नहीं",
-    hold: "रोका गया: {{reason}}",
     claimedUntil: "<strong>{{worker}}</strong> का {{date}} तक दावा है।",
   },
   claim: {

@@ -371,6 +371,8 @@ export default {
     failed: "Fehlgeschlagen",
   },
   readinessReason: {
+    hold: "Zurückgestellt: {{reason}}",
+    intakeHold: "Eingereichte Meldung · direkte Automatisierung deaktiviert",
     project_archived: "Das Projekt ist archiviert",
     not_open:
       "Das Ticket muss in einem Zustand der Kategorie „Zu erledigen“ und nicht archiviert sein",

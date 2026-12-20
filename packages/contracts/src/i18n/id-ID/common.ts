@@ -358,6 +358,8 @@ export default {
     failed: "Gagal",
   },
   readinessReason: {
+    hold: "Ditunda: {{reason}}",
+    intakeHold: "Laporan masuk · otomatisasi langsung dinonaktifkan",
     project_archived: "Proyek diarsipkan",
     not_open: "Tiket harus berada dalam status Akan dikerjakan dan tidak diarsipkan",
     not_enabled: "Pekerjaan agen belum diaktifkan",

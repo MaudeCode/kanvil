@@ -365,6 +365,8 @@ export default {
     failed: "Không đạt",
   },
   readinessReason: {
+    hold: "Tạm giữ: {{reason}}",
+    intakeHold: "Báo cáo tiếp nhận · đã tắt tự động hóa trực tiếp",
     project_archived: "Dự án đã được lưu trữ",
     not_open: "Phiếu phải ở trạng thái Cần làm và chưa lưu trữ",
     not_enabled: "Chưa bật làm việc cho tác tử",

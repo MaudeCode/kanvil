@@ -117,7 +117,6 @@ export default {
     title: "Agent readiness",
     ready: "Ready to claim",
     notReady: "Not ready to claim",
-    hold: "Hold: {{reason}}",
     claimed: "Claimed by {{worker}} until {{time}}.",
     release: {
       action: "Release my claim",

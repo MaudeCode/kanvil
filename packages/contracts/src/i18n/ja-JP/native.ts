@@ -112,7 +112,6 @@ export default {
     title: "エージェントの準備状況",
     ready: "引き受け可能",
     notReady: "引き受け不可",
-    hold: "保留: {{reason}}",
     claimed: "{{worker}}が{{time}}まで引き受けています。",
     release: {
       action: "自分の引き受けを解除",

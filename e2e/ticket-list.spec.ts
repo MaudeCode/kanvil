@@ -1497,3 +1497,152 @@ test("saved views update in place with conflict checks, pin ordering, personal d
   await page.goto(`/projects/${project.id}`);
   await expectTicketCount(page, 3);
 });
+
+test("quarantined intake reports and custom holds render once with neutral localized wording while keeping raw API and editor values", async ({
+  page,
+  playwright,
+}) => {
+  await signIn(page);
+  const project = await (
+    await page.request.post("/api/v1/projects", {
+      data: { key: "INTAKEUX", name: "Intake hold presentation" },
+    })
+  ).json();
+  const credential = await (
+    await page.request.post("/api/v1/credentials", {
+      data: {
+        name: "Synthetic intake key",
+        projectIds: [project.id],
+        scopes: ["intake"],
+      },
+    })
+  ).json();
+
+  const rawIntakeHold = "Untrusted intake: human triage required";
+  const similarCustomHold = `${rawIntakeHold} (needs legal sign-off)`;
+  const customHold = "Waiting on design";
+
+  const intakeClient = await playwright.request.newContext({
+    baseURL: new URL(page.url()).origin,
+  });
+  let intakeReport: { id: string; key: string; title: string; version: number };
+  try {
+    const intakeResponse = await intakeClient.post(`/api/v1/projects/${project.id}/tickets`, {
+      headers: { Authorization: `Bearer ${credential.key}` },
+      data: {
+        title: "Synthetic intake report",
+        description: "Submitted by an external intake credential.",
+        acceptanceCriteria: "Neutral hold wording is shown without claiming human triage.",
+        kind: "bug",
+        priority: "medium",
+      },
+    });
+    expect(intakeResponse.ok()).toBe(true);
+    intakeReport = await intakeResponse.json();
+    expect(intakeReport).toMatchObject({
+      automationReady: false,
+      holdReason: rawIntakeHold,
+    });
+  } finally {
+    await intakeClient.dispose();
+  }
+
+  const create = async (title: string, holdReason: string) => {
+    const response = await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+      data: {
+        title,
+        description: "Clear requirements.",
+        acceptanceCriteria: "Verified by tests.",
+        difficulty: "med",
+        automationReady: true,
+        holdReason,
+      },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const customTicket = await create("Custom held work", customHold);
+  const similarTicket = await create("Similar custom held work", similarCustomHold);
+
+  const row = (title: string) =>
+    ticketRows(page).filter({ has: page.getByRole("link", { name: title, exact: true }) });
+
+  await page.goto(`/projects/${project.id}`);
+  await expectTicketCount(page, 3);
+  await expect(row(intakeReport.title)).toContainText("Intake report · direct automation disabled");
+  await expect(row(intakeReport.title)).not.toContainText(rawIntakeHold);
+  await expect(row(customTicket.title)).toContainText(`Held: ${customHold}`);
+  await expect(row(similarTicket.title)).toContainText(`Held: ${similarCustomHold}`);
+
+  // Fresh intake report preview sheet describes the standard hold once with neutral wording.
+  await row(intakeReport.title).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Preview", exact: true }).click();
+  const preview = page.getByRole("dialog", { name: intakeReport.title, exact: true });
+  await expect(preview).toBeVisible();
+  const previewReadiness = preview
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Agent readiness", exact: true }) });
+  await expect(
+    previewReadiness.getByText("Intake report · direct automation disabled", { exact: true }),
+  ).toHaveCount(1);
+  await expect(previewReadiness.getByText(rawIntakeHold)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+
+  // Trusted writer classifies the intake report while leaving it quarantined on the standard hold.
+  const classifiedResponse = await page.request.patch(
+    `/api/v1/projects/${project.id}/tickets/${intakeReport.id}`,
+    {
+      data: {
+        expectedVersion: intakeReport.version,
+        changes: {
+          priority: "high",
+          difficulty: "med",
+          labels: ["bug", "intake", "triaged"],
+        },
+      },
+    },
+  );
+  expect(classifiedResponse.ok()).toBe(true);
+  const classified = await classifiedResponse.json();
+  expect(classified).toMatchObject({
+    automationReady: false,
+    holdReason: rawIntakeHold,
+    priority: "high",
+    difficulty: "med",
+  });
+
+  // Full detail page of the classified intake report still shows the neutral hold once and keeps the raw editable value.
+  await page.goto(`/projects/${project.id}/tickets/${intakeReport.id}`);
+  await expect(page.getByRole("heading", { name: intakeReport.title, exact: true })).toBeVisible();
+  const detailReadiness = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Agent readiness", exact: true }) });
+  await expect(
+    detailReadiness.getByText("Intake report · direct automation disabled", { exact: true }),
+  ).toHaveCount(1);
+  await expect(detailReadiness.getByText(rawIntakeHold)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Edit ticket", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: `Edit ${intakeReport.key}`, exact: true });
+  await expect(editor).toBeVisible();
+  await editor.getByRole("button", { name: "More properties", exact: true }).click();
+  await expect(page.getByLabel("Hold reason", { exact: true })).toHaveValue(rawIntakeHold);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+
+  // Custom operator holds appear once in detail view without repeating the raw hold separately.
+  await page.goto(`/projects/${project.id}/tickets/${customTicket.id}`);
+  await expect(page.getByRole("heading", { name: customTicket.title, exact: true })).toBeVisible();
+  await expect(detailReadiness.getByText(`Hold: ${customHold}`, { exact: true })).toHaveCount(1);
+  await expect(detailReadiness.getByText(customHold, { exact: true })).toHaveCount(0);
+
+  // Operator holds with text similar to the standard intake hold are preserved verbatim once.
+  await page.goto(`/projects/${project.id}/tickets/${similarTicket.id}`);
+  await expect(page.getByRole("heading", { name: similarTicket.title, exact: true })).toBeVisible();
+  await expect(
+    detailReadiness.getByText(`Hold: ${similarCustomHold}`, { exact: true }),
+  ).toHaveCount(1);
+  await expect(detailReadiness.getByText(similarCustomHold, { exact: true })).toHaveCount(0);
+});

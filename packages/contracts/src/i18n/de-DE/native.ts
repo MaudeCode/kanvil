@@ -112,7 +112,6 @@ export default {
     title: "Bereitschaft für Agenten",
     ready: "Bereit zur Übernahme",
     notReady: "Nicht bereit zur Übernahme",
-    hold: "Zurückgestellt: {{reason}}",
     claimed: "Übernommen von {{worker}} bis {{time}}.",
     release: {
       action: "Meine Übernahme freigeben",

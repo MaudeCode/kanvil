@@ -110,7 +110,6 @@ export default {
     title: "智能体就绪状态",
     ready: "可以认领",
     notReady: "尚不可认领",
-    hold: "搁置：{{reason}}",
     claimed: "已被 {{worker}} 认领，直到 {{time}}。",
     release: {
       action: "释放我的认领",

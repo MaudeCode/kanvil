@@ -76,7 +76,6 @@ export default {
     heading: "Agent readiness",
     ready: "Ready to claim",
     notReady: "Not ready to claim",
-    hold: "Hold: {{reason}}",
     claimedUntil: "Claimed by <strong>{{worker}}</strong> until {{date}}.",
   },
   claim: {

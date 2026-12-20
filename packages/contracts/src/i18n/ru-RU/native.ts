@@ -110,7 +110,6 @@ export default {
     title: "Готовность для агентов",
     ready: "Можно закрепить",
     notReady: "Нельзя закрепить",
-    hold: "Приостановлено: {{reason}}",
     claimed: "Закреплён за {{worker}} до {{time}}.",
     release: {
       action: "Снять моё закрепление",

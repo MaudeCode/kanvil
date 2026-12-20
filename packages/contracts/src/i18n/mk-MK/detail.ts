@@ -68,7 +68,6 @@ export default {
     heading: "Подготвеност за агенти",
     ready: "Подготвен за преземање",
     notReady: "Не е подготвен за преземање",
-    hold: "Чекање: {{reason}}",
     claimedUntil: "Преземено од <strong>{{worker}}</strong> до {{date}}.",
   },
   claim: {

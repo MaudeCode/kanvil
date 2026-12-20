@@ -342,6 +342,8 @@ export default {
     failed: "失败",
   },
   readinessReason: {
+    hold: "搁置：{{reason}}",
+    intakeHold: "接收报告 · 已停用直接自动化",
     project_archived: "项目已归档",
     not_open: "工单必须处于待处理状态且未归档",
     not_enabled: "尚未启用智能体工作",

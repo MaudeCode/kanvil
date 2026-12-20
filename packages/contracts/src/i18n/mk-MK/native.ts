@@ -111,7 +111,6 @@ export default {
     title: "Подготвеност за агенти",
     ready: "Подготвен за преземање",
     notReady: "Не е подготвен за преземање",
-    hold: "Чекање: {{reason}}",
     claimed: "Преземено од {{worker}} до {{time}}.",
     release: {
       action: "Ослободи го моето преземање",

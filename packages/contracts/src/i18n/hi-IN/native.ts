@@ -110,7 +110,6 @@ export default {
     title: "एजेंट तत्परता",
     ready: "दावे के लिए तैयार",
     notReady: "दावे के लिए तैयार नहीं",
-    hold: "रोका गया: {{reason}}",
     claimed: "{{worker}} का {{time}} तक दावा है।",
     release: {
       action: "मेरा दावा छोड़ें",

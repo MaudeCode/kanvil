@@ -68,7 +68,6 @@ export default {
     heading: "Ajan hazırlığı",
     ready: "Üstlenmeye hazır",
     notReady: "Üstlenmeye hazır değil",
-    hold: "Bekletme: {{reason}}",
     claimedUntil: "<strong>{{worker}}</strong> tarafından {{date}} tarihine kadar üstlenildi.",
   },
   claim: {

@@ -374,6 +374,8 @@ export default {
     failed: "Falhou",
   },
   readinessReason: {
+    hold: "Em espera: {{reason}}",
+    intakeHold: "Relato de entrada · automação direta desativada",
     project_archived: "O projeto está arquivado",
     not_open: "O ticket deve estar em um estado A fazer e não arquivado",
     not_enabled: "O trabalho de agentes não foi ativado",
