@@ -68,7 +68,6 @@ export default {
     heading: "Kesiapan agen",
     ready: "Siap diklaim",
     notReady: "Belum siap diklaim",
-    hold: "Ditunda: {{reason}}",
     claimedUntil: "Diklaim oleh <strong>{{worker}}</strong> hingga {{date}}.",
   },
   claim: {

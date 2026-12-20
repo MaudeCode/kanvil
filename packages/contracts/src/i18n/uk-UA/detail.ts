@@ -68,7 +68,6 @@ export default {
     heading: "Готовність для агентів",
     ready: "Можна закріпити",
     notReady: "Не можна закріпити",
-    hold: "Призупинено: {{reason}}",
     claimedUntil: "Закріплено за <strong>{{worker}}</strong> до {{date}}.",
   },
   claim: {

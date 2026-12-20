@@ -76,7 +76,6 @@ export default {
     heading: "Gotowość dla agentów",
     ready: "Gotowe do przejęcia",
     notReady: "Niegotowe do przejęcia",
-    hold: "Wstrzymane: {{reason}}",
     claimedUntil: "Przejęte przez <strong>{{worker}}</strong> do {{date}}.",
   },
   claim: {

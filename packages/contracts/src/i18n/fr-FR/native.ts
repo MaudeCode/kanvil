@@ -111,7 +111,6 @@ export default {
     title: "Disponibilité pour les agents",
     ready: "Prêt à être pris en charge",
     notReady: "Pas prêt à être pris en charge",
-    hold: "En attente : {{reason}}",
     claimed: "Pris en charge par {{worker}} jusqu’à {{time}}.",
     release: {
       action: "Libérer ma prise en charge",

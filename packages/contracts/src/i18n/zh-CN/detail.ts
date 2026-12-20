@@ -68,7 +68,6 @@ export default {
     heading: "智能体就绪状态",
     ready: "可以认领",
     notReady: "尚不可认领",
-    hold: "搁置：{{reason}}",
     claimedUntil: "已被 <strong>{{worker}}</strong> 认领，直到 {{date}}。",
   },
   claim: {

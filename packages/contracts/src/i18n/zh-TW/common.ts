@@ -342,6 +342,8 @@ export default {
     failed: "失敗",
   },
   readinessReason: {
+    hold: "暫緩：{{reason}}",
+    intakeHold: "接收報告 · 已停用直接自動化",
     project_archived: "專案已封存",
     not_open: "工單必須處於待處理狀態且未封存",
     not_enabled: "尚未啟用代理程式工作",

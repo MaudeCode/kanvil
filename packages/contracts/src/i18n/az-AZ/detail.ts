@@ -68,7 +68,6 @@ export default {
     heading: "Agent hazırlığı",
     ready: "Götürməyə hazırdır",
     notReady: "Götürməyə hazır deyil",
-    hold: "Gözləmə: {{reason}}",
     claimedUntil: "{{date}} tarixinədək <strong>{{worker}}</strong> tərəfindən götürülüb.",
   },
   claim: {

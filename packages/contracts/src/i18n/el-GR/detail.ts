@@ -68,7 +68,6 @@ export default {
     heading: "Ετοιμότητα για πράκτορες",
     ready: "Έτοιμο για ανάληψη",
     notReady: "Δεν είναι έτοιμο για ανάληψη",
-    hold: "Σε αναμονή: {{reason}}",
     claimedUntil: "Ανάληψη από <strong>{{worker}}</strong> έως {{date}}.",
   },
   claim: {

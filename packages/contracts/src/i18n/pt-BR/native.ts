@@ -110,7 +110,6 @@ export default {
     title: "Prontidão para agentes",
     ready: "Pronto para reservar",
     notReady: "Não está pronto para reservar",
-    hold: "Em espera: {{reason}}",
     claimed: "Reservado por {{worker}} até {{time}}.",
     release: {
       action: "Liberar minha reserva",

@@ -68,7 +68,6 @@ export default {
     heading: "エージェントの準備状況",
     ready: "引き受け可能",
     notReady: "引き受け不可",
-    hold: "保留: {{reason}}",
     claimedUntil: "<strong>{{worker}}</strong>が{{date}}まで引き受けています。",
   },
   claim: {

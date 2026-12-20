@@ -111,7 +111,6 @@ export default {
     title: "Gereedheid voor agents",
     ready: "Klaar om te claimen",
     notReady: "Niet klaar om te claimen",
-    hold: "Wacht: {{reason}}",
     claimed: "Geclaimd door {{worker}} tot {{time}}.",
     release: {
       action: "Mijn claim vrijgeven",

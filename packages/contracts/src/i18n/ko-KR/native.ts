@@ -110,7 +110,6 @@ export default {
     title: "에이전트 준비 상태",
     ready: "선점 가능",
     notReady: "선점 불가",
-    hold: "보류: {{reason}}",
     claimed: "{{worker}}이(가) {{time}}까지 선점했습니다.",
     release: {
       action: "내 선점 해제",

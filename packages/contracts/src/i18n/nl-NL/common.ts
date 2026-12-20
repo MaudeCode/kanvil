@@ -371,6 +371,8 @@ export default {
     failed: "Mislukt",
   },
   readinessReason: {
+    hold: "Wacht: {{reason}}",
+    intakeHold: "Ingediende melding · directe automatisering uitgeschakeld",
     project_archived: "Het project is gearchiveerd",
     not_open: "Ticket moet in een Te doen-toestand staan en niet gearchiveerd zijn",
     not_enabled: "Agentwerk is niet ingeschakeld",

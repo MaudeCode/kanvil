@@ -111,7 +111,6 @@ export default {
     title: "Ajan hazırlığı",
     ready: "Üstlenmeye hazır",
     notReady: "Üstlenmeye hazır değil",
-    hold: "Bekletme: {{reason}}",
     claimed: "{{worker}} tarafından {{time}} saatine kadar üstlenildi.",
     release: {
       action: "Üstlenmemi bırak",

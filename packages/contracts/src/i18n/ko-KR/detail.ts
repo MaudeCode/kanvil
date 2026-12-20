@@ -68,7 +68,6 @@ export default {
     heading: "에이전트 준비 상태",
     ready: "선점 가능",
     notReady: "선점 불가",
-    hold: "보류: {{reason}}",
     claimedUntil: "<strong>{{worker}}</strong>이(가) {{date}}까지 선점했습니다.",
   },
   claim: {

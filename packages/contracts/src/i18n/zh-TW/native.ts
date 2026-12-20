@@ -110,7 +110,6 @@ export default {
     title: "代理程式就緒狀態",
     ready: "可以認領",
     notReady: "尚不可認領",
-    hold: "暫緩：{{reason}}",
     claimed: "已由 {{worker}} 認領，直到 {{time}}。",
     release: {
       action: "釋出我的認領",

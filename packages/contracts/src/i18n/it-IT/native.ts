@@ -110,7 +110,6 @@ export default {
     title: "Disponibilità per agenti",
     ready: "Pronto per la presa in carico",
     notReady: "Non pronto per la presa in carico",
-    hold: "Sospeso: {{reason}}",
     claimed: "Preso in carico da {{worker}} fino alle {{time}}.",
     release: {
       action: "Rilascia la mia presa in carico",

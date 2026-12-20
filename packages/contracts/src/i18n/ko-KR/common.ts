@@ -343,6 +343,8 @@ export default {
     failed: "실패",
   },
   readinessReason: {
+    hold: "보류: {{reason}}",
+    intakeHold: "접수 보고서 · 직접 자동화 비활성화됨",
     project_archived: "프로젝트가 보관되었습니다",
     not_open: "티켓이 할 일 상태이고 보관되지 않아야 합니다",
     not_enabled: "에이전트 작업이 활성화되지 않았습니다",

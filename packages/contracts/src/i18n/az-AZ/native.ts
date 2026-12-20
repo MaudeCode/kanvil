@@ -112,7 +112,6 @@ export default {
     title: "Agent hazırlığı",
     ready: "Götürməyə hazırdır",
     notReady: "Götürməyə hazır deyil",
-    hold: "Gözləmə: {{reason}}",
     claimed: "{{time}} vaxtınadək {{worker}} tərəfindən götürülüb.",
     release: {
       action: "Götürməmi burax",

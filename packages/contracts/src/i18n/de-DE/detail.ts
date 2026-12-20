@@ -68,7 +68,6 @@ export default {
     heading: "Bereitschaft für Agenten",
     ready: "Bereit zur Übernahme",
     notReady: "Nicht bereit zur Übernahme",
-    hold: "Zurückgestellt: {{reason}}",
     claimedUntil: "Übernommen von <strong>{{worker}}</strong> bis {{date}}.",
   },
   claim: {

@@ -111,7 +111,6 @@ export default {
     title: "Mức sẵn sàng cho tác tử",
     ready: "Sẵn sàng để nhận",
     notReady: "Chưa sẵn sàng để nhận",
-    hold: "Tạm giữ: {{reason}}",
     claimed: "Đã được {{worker}} nhận đến {{time}}.",
     release: {
       action: "Trả lại việc đã nhận",

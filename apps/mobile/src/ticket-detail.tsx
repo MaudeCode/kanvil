@@ -355,9 +355,6 @@ export function TicketContent({
             </Body>
           );
         })}
-        {ticket.holdReason && (
-          <Body>{t("native.readiness.hold", { reason: ticket.holdReason })}</Body>
-        )}
         {claim && (
           <>
             <Body>

@@ -457,9 +457,6 @@ export function TicketDetail({
               {readiness.ready ? t("detail.readiness.ready") : t("detail.readiness.notReady")}
             </p>
             <TicketReadinessList readiness={readiness} worker={claim?.workerId} />
-            {ticket.holdReason && (
-              <p>{t("detail.readiness.hold", { reason: ticket.holdReason })}</p>
-            )}
             {claim && (
               <p>
                 <Trans

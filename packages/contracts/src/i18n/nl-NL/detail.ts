@@ -68,7 +68,6 @@ export default {
     heading: "Gereedheid voor agents",
     ready: "Klaar om te claimen",
     notReady: "Niet klaar om te claimen",
-    hold: "Wacht: {{reason}}",
     claimedUntil: "Geclaimd door <strong>{{worker}}</strong> tot {{date}}.",
   },
   claim: {

@@ -360,6 +360,8 @@ export default {
     failed: "失敗",
   },
   readinessReason: {
+    hold: "保留: {{reason}}",
+    intakeHold: "受付報告 · 直接の自動化は無効",
     project_archived: "プロジェクトはアーカイブされています",
     not_open: "チケットは未着手の状態で、アーカイブされていない必要があります",
     not_enabled: "エージェントによる作業が有効になっていません",
