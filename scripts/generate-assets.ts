@@ -1,40 +1,122 @@
 import { fileURLToPath } from "node:url";
 import { mkdir, writeFile } from "node:fs/promises";
 import sharp from "sharp";
-import { brandMark, palettes } from "../packages/contracts/src/theme.ts";
+import { brandMark, communityMark, palettes } from "../packages/contracts/src/theme.ts";
+
+interface MarkSource {
+  readonly path: string;
+  readonly fillRule?: string;
+  readonly bounds: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly opticalOffset?: { readonly x: number; readonly y: number };
+}
 
 const web = new URL("../apps/web/public/", import.meta.url);
+const community = new URL("../apps/community/public/", import.meta.url);
 const mobile = new URL("../apps/mobile/assets/", import.meta.url);
 const color = palettes.light;
-const path = `<path d="${brandMark.path}" fill="currentColor"/>`;
-const { x, y, width, height } = brandMark.bounds;
-const center = { x: x + (width - 1) / 2, y: y + (height - 1) / 2 };
+
+const anvilSource: MarkSource = {
+  ...brandMark,
+  // Optical correction balances the heavy heel against the tapered horn.
+  opticalOffset: { x: 0.0225, y: 0.015 },
+};
+const communitySource: MarkSource = {
+  ...communityMark,
+  // Slight upward shift keeps the speech bubble body optically centered above the tail.
+  opticalOffset: { x: 0, y: 0.008 },
+};
+
+const pathMarkup = (source: MarkSource) =>
+  `<path d="${source.path}" fill="currentColor"${source.fillRule ? ` fill-rule="${source.fillRule}"` : ""}/>`;
+
 const mark = (ink: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${brandMark.viewBox}" color="${ink}">${path}</svg>\n`;
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${brandMark.viewBox}" color="${ink}">${pathMarkup(anvilSource)}</svg>\n`;
+
 function artwork(
+  source: MarkSource,
   canvas: { width: number; height: number },
   markWidth: number,
   ink: string,
   background?: string,
+  radius?: number,
 ) {
+  const { x, y, width, height } = source.bounds;
+  const center = { x: x + (width - 1) / 2, y: y + (height - 1) / 2 };
   const scale = markWidth / width;
-  // Optical correction balances the heavy heel against the tapered horn.
-  const tx = canvas.width / 2 - center.x * scale + markWidth * 0.0225;
-  const ty = canvas.height / 2 - center.y * scale + markWidth * 0.015;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvas.width} ${canvas.height}">${background ? `<rect width="100%" height="100%" fill="${background}"/>` : ""}<g color="${ink}" transform="translate(${tx.toFixed(4)} ${ty.toFixed(4)}) scale(${scale.toFixed(6)})">${path}</g></svg>\n`;
+  const tx = canvas.width / 2 - center.x * scale + markWidth * (source.opticalOffset?.x ?? 0);
+  const ty = canvas.height / 2 - center.y * scale + markWidth * (source.opticalOffset?.y ?? 0);
+  const bgRect = background
+    ? `<rect width="100%" height="100%"${radius ? ` rx="${radius}"` : ""} fill="${background}"/>`
+    : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${canvas.width} ${canvas.height}">${bgRect}<g color="${ink}" transform="translate(${tx.toFixed(4)} ${ty.toFixed(4)}) scale(${scale.toFixed(6)})">${pathMarkup(source)}</g></svg>\n`;
 }
+
 async function png(svg: string, destination: URL, size: number, opaque = false) {
   const image = sharp(Buffer.from(svg)).resize(size);
   await (opaque ? image.removeAlpha() : image).png().toFile(fileURLToPath(destination));
 }
+
+// ICO supports PNG entries; keep browser fallbacks derived from the same SVG artwork.
+async function writeIco(svg: string, destination: URL) {
+  const sizes = [16, 32, 48];
+  const entries = await Promise.all(
+    sizes.map((size) => sharp(Buffer.from(svg)).resize(size).png().toBuffer()),
+  );
+  const header = Buffer.alloc(6 + entries.length * 16);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(entries.length, 4);
+  let offset = header.length;
+  for (const [index, entry] of entries.entries()) {
+    const at = 6 + index * 16;
+    header[at] = sizes[index] ?? 0;
+    header[at + 1] = sizes[index] ?? 0;
+    header.writeUInt16LE(1, at + 4);
+    header.writeUInt16LE(32, at + 6);
+    header.writeUInt32LE(entry.length, at + 8);
+    header.writeUInt32LE(offset, at + 12);
+    offset += entry.length;
+  }
+  await writeFile(destination, Buffer.concat([header, ...entries]));
+}
+
 await Promise.all([
   mkdir(new URL("brand/", web), { recursive: true }),
+  mkdir(community, { recursive: true }),
   mkdir(mobile, { recursive: true }),
 ]);
+
 const square = { width: 1024, height: 1024 };
-const icon = artwork(square, 800, palettes.dark.foreground, color.accent);
-const maskable = artwork(square, 600, palettes.dark.foreground, color.accent);
-const favicon = artwork({ width: 32, height: 32 }, 28, palettes.dark.foreground, color.accent);
+const icon = artwork(anvilSource, square, 800, palettes.dark.foreground, color.accent);
+const maskable = artwork(anvilSource, square, 600, palettes.dark.foreground, color.accent);
+const favicon = artwork(
+  anvilSource,
+  { width: 32, height: 32 },
+  28,
+  palettes.dark.foreground,
+  color.accent,
+);
+
+const communityIcon = artwork(
+  communitySource,
+  square,
+  704,
+  palettes.dark.foreground,
+  communityMark.accent,
+);
+const communityFavicon = artwork(
+  communitySource,
+  { width: 32, height: 32 },
+  23.5,
+  palettes.dark.foreground,
+  communityMark.accent,
+  7,
+);
+
 await Promise.all([
   writeFile(new URL("icon.svg", web), icon),
   writeFile(new URL("favicon.svg", web), favicon),
@@ -46,12 +128,16 @@ await Promise.all([
   png(icon, new URL("brand/icon-192.png", web), 192, true),
   png(icon, new URL("brand/icon-512.png", web), 512, true),
   png(maskable, new URL("brand/maskable-512.png", web), 512, true),
-  png(artwork(square, 600, "#ffffff"), new URL("adaptive-icon.png", mobile), 1024),
-  png(artwork(square, 600, "#ffffff"), new URL("notification-icon.png", mobile), 96),
-  png(artwork(square, 800, color.accent), new URL("splash-light.png", mobile), 1024),
-  png(artwork(square, 800, palettes.dark.accent), new URL("splash-dark.png", mobile), 1024),
+  png(artwork(anvilSource, square, 600, "#ffffff"), new URL("adaptive-icon.png", mobile), 1024),
+  png(artwork(anvilSource, square, 600, "#ffffff"), new URL("notification-icon.png", mobile), 96),
+  png(artwork(anvilSource, square, 800, color.accent), new URL("splash-light.png", mobile), 1024),
   png(
-    artwork({ width: 1200, height: 630 }, 700, palettes.dark.foreground, color.accent),
+    artwork(anvilSource, square, 800, palettes.dark.accent),
+    new URL("splash-dark.png", mobile),
+    1024,
+  ),
+  png(
+    artwork(anvilSource, { width: 1200, height: 630 }, 700, palettes.dark.foreground, color.accent),
     new URL("brand/social.png", web),
     1200,
     true,
@@ -82,24 +168,8 @@ await Promise.all([
       2,
     ) + "\n",
   ),
+  writeIco(favicon, new URL("favicon.ico", web)),
+  writeFile(new URL("favicon.svg", community), communityFavicon),
+  png(communityIcon, new URL("apple-touch-icon.png", community), 180, true),
+  writeIco(communityFavicon, new URL("favicon.ico", community)),
 ]);
-// ICO supports PNG entries; keep the browser fallback derived from the same artwork.
-const sizes = [16, 32, 48];
-const entries = await Promise.all(
-  sizes.map((size) => sharp(Buffer.from(favicon)).resize(size).png().toBuffer()),
-);
-const header = Buffer.alloc(6 + entries.length * 16);
-header.writeUInt16LE(1, 2);
-header.writeUInt16LE(entries.length, 4);
-let offset = header.length;
-for (const [index, entry] of entries.entries()) {
-  const at = 6 + index * 16;
-  header[at] = sizes[index] ?? 0;
-  header[at + 1] = sizes[index] ?? 0;
-  header.writeUInt16LE(1, at + 4);
-  header.writeUInt16LE(32, at + 6);
-  header.writeUInt32LE(entry.length, at + 8);
-  header.writeUInt32LE(offset, at + 12);
-  offset += entry.length;
-}
-await writeFile(new URL("favicon.ico", web), Buffer.concat([header, ...entries]));

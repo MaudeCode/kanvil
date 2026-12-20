@@ -6,7 +6,7 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!assets/|favicon\\.svg).*)",
+      "source": "/((?!assets/|favicon\\.svg|favicon\\.ico|apple-touch-icon\\.png).*)",
       "destination": "/index.html"
     }
   ],

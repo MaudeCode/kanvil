@@ -448,6 +448,11 @@ describe("community deployment policy and packaging", () => {
     expect(vercelJson.buildCommand).toBe("node scripts/vercel-build.ts");
     expect(vercelJson.outputDirectory).toBe("dist");
     expect(vercelJson.rewrites[0]?.destination).toBe("/index.html");
+    const rewritePattern = new RegExp(`^${vercelJson.rewrites[0]?.source ?? ""}$`);
+    expect(rewritePattern.test("/favicon.svg")).toBe(false);
+    expect(rewritePattern.test("/favicon.ico")).toBe(false);
+    expect(rewritePattern.test("/apple-touch-icon.png")).toBe(false);
+    expect(rewritePattern.test("/xenon/roadmap")).toBe(true);
     const vercelCsp = vercelJson.headers
       .flatMap((rule) => rule.headers)
       .find((header) => header.key === "Content-Security-Policy")?.value;
