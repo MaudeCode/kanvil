@@ -40,6 +40,7 @@ import {
   type Ticket,
   type Workspace,
   workspaceSchema,
+  type CredentialScope,
   scopes,
   snapshotSchema,
   normalizeRemote,
@@ -91,6 +92,8 @@ import { epicHandlers } from "./epic-operations.ts";
 import { projectHandlers } from "./project-operations.ts";
 import { lifecycleHandlers } from "./project-lifecycle.ts";
 import { labelHandlers } from "./label-operations.ts";
+import { authorizeFeedback, feedbackHandlers } from "./feedback-operations.ts";
+import type { Config } from "./config.ts";
 import { ticketHandlers } from "./ticket-operations.ts";
 import { collaborationHandlers } from "./collaboration-operations.ts";
 import { timeEntryHandlers } from "./time-entry-operations.ts";
@@ -112,7 +115,7 @@ export interface Actor {
   machine: boolean;
   apiKey?: boolean;
   ownerId: string;
-  scopes: readonly (typeof scopes)[number][];
+  scopes: readonly CredentialScope[];
   projectIds?: readonly string[];
   // When the session signed in; credentials have none. Destructive account-level writes need a
   // recent one.
@@ -152,6 +155,7 @@ export interface Context {
   importRun?: string;
   // Trackers an import reads; see adapters/import-sources.ts.
   sources: ImportSources;
+  feedbackDestinationId?: string;
   claimMaxLeaseSeconds: number;
   // Wall clock for claim leases, expiry, and eligibility; tests may inject a deterministic clock.
   now: () => Date;
@@ -267,7 +271,7 @@ export const complete = (status: string) => closedStates.some((closed) => closed
 export const intakeQuarantined = (ticket: Pick<Ticket, "holdReason">) =>
   ticket.holdReason === intakeHoldReason;
 export { hasScope, intakeHoldReason, intakeOnly };
-function requireScope(actor: Actor, scope: (typeof scopes)[number], operation?: Operation) {
+function requireScope(actor: Actor, scope: CredentialScope, operation?: Operation) {
   if (!hasScope(actor, scope, operation))
     fail(403, "insufficient_scope", `This credential requires ${scope} permission`);
 }
@@ -409,7 +413,7 @@ export function ticketMatch(identifier: string) {
 export async function context(
   db: Context["db"],
   actor: Actor,
-  scope: (typeof scopes)[number],
+  scope: CredentialScope,
   projectId?: string,
   workspaceId?: string,
   permission: Permission | null = scope === "read"
@@ -439,7 +443,7 @@ export async function context(
       );
   if (actor.projectIds && !actor.projectIds.includes(row.id))
     fail(404, "not_found", "Project was not found");
-  const access = await projectAccess(db, actor, row);
+  const access = await projectAccess(db, actor, row, operation);
   if (!access) fail(404, "not_found", "Project was not found");
   requirePermission(access.permissions, permission, "project");
   return { ...ctx, project: toProject(row), role: access.role, permissions: access.permissions };
@@ -1007,6 +1011,7 @@ export function createDomain(
     publicUrl?: string;
     mail?: ((message: MailMessage) => Promise<void>) | undefined;
     sources?: ImportSources;
+    feedbackRoutes?: Config["KANVIL_FEEDBACK_ROUTES"];
     claimMaxLeaseSeconds?: number;
     now?: () => Date;
   } = {},
@@ -1023,6 +1028,7 @@ export function createDomain(
     ...labelHandlers,
     ...epicHandlers,
     ...ticketHandlers,
+    ...feedbackHandlers,
     ...collaborationHandlers,
     ...timeEntryHandlers,
     ...deliveryHandlers,
@@ -1209,6 +1215,23 @@ export function createDomain(
         { isolationLevel: "repeatable read", accessMode: "read only" },
       );
     }
+    if (name === "get_feedback_outcome")
+      return database.db.transaction(
+        async (tx) => {
+          const ctx = await context(
+            tx,
+            actor,
+            spec.scope,
+            projectId,
+            workspaceId,
+            permission,
+            name,
+          );
+          await authorizeFeedback(ctx, services.feedbackRoutes, true);
+          return invoke(ctx);
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      );
     if (spec.method === "GET" || remoteReads.has(name))
       return invoke(
         await context(database.db, actor, spec.scope, projectId, workspaceId, permission, name),
@@ -1285,6 +1308,8 @@ export function createDomain(
         permission,
         name,
       );
+      if (name === "set_feedback_outcome")
+        await authorizeFeedback(ctx, services.feedbackRoutes, false);
       if (receipt) {
         // Time-entry receipts must not disclose a moved or deleted ticket through its old project.
         if (
@@ -1345,7 +1370,7 @@ export function createDomain(
     credential?: {
       ownerId: string;
       apiKey?: boolean;
-      scopes: readonly (typeof scopes)[number][];
+      scopes: readonly CredentialScope[];
       projectIds?: readonly string[] | undefined;
     },
     signedInAt?: Date,

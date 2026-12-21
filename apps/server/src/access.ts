@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { credentialProjectsSchema, hasAdminRole, scopes } from "@kanvil/contracts";
+import { credentialProjectsSchema, hasAdminRole, credentialScopes } from "@kanvil/contracts";
 import { fail, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -7,7 +7,7 @@ import type { Database } from "./database.ts";
 import { apikey, user } from "./auth-schema.ts";
 import { eq } from "drizzle-orm";
 
-const credentialPermissions = z.object({ kanvil: z.array(z.enum(scopes)) });
+const credentialPermissions = z.object({ kanvil: z.array(z.enum(credentialScopes)) });
 // ponytail: per-process sliding window; move to PostgreSQL or the broker if Kanvil runs on several instances.
 // Keys stay in the order they were last used, so pruning reads from the front: expired keys go,
 // and past `capacity` the least recently used key goes too. Callers may key it by input from the
