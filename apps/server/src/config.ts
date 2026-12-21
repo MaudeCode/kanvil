@@ -67,6 +67,23 @@ const envSchema = z
       .number()
       .pipe(claimLeaseSecondsSchema)
       .default(defaultClaimMaxLeaseSeconds),
+    KANVIL_FEEDBACK_ROUTES: z
+      .string()
+      .default("{}")
+      .transform((raw, ctx) => {
+        try {
+          return JSON.parse(raw) as unknown;
+        } catch {
+          ctx.addIssue({ code: "custom", message: "Expected JSON feedback routes" });
+          return z.NEVER;
+        }
+      })
+      .pipe(
+        z.record(
+          z.uuid(),
+          z.strictObject({ destinationId: z.uuid(), credentialId: z.string().min(1) }),
+        ),
+      ),
     KANVIL_SESSION_WRITE_LIMIT: z.coerce.number().int().min(1).max(100_000).default(120),
     KANVIL_API_KEY_RATE_LIMIT_ENABLED: z
       .enum(["true", "false"])

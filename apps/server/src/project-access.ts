@@ -4,7 +4,7 @@ import {
   isSeededRole,
   permissions,
   roles,
-  scopes,
+  type CredentialScope,
   seededPermissions,
   type Operation,
   type Permission,
@@ -23,17 +23,25 @@ const intakeOperations = new Set<Operation>([
   "list_attachments",
   "get_intake_receipt",
 ]);
-const operationalScopes = new Set<(typeof scopes)[number]>(["read", "write", "claim", "admin"]);
-export const hasScope = (actor: Actor, scope: (typeof scopes)[number], operation?: Operation) =>
-  intakeOnly(actor)
-    ? !!operation && intakeOperations.has(operation)
-    : scope === "quarantine"
-      ? actor.scopes.includes("quarantine")
-      : actor.scopes.includes("admin") ||
-        actor.scopes.includes(scope) ||
-        (scope === "read" && actor.scopes.some((value) => operationalScopes.has(value)));
-// Machine actors (API keys and MCP OAuth clients) reach a quarantined project only when they hold
-// the `quarantine` scope, or hold exclusive `intake` scope under its own create/attach limits.
+const operationalScopes = new Set<CredentialScope>(["read", "write", "claim", "admin"]);
+export function hasScope(actor: Actor, scope: CredentialScope, operation?: Operation) {
+  if (actor.scopes.includes("feedback") || scope === "feedback")
+    return (
+      actor.apiKey === true &&
+      actor.scopes.length === 1 &&
+      actor.scopes[0] === "feedback" &&
+      scope === "feedback" &&
+      operation === "get_feedback_outcome"
+    );
+  if (intakeOnly(actor)) return !!operation && intakeOperations.has(operation);
+  if (scope === "quarantine") return actor.scopes.includes("quarantine");
+  return (
+    actor.scopes.includes("admin") ||
+    actor.scopes.includes(scope) ||
+    (scope === "read" && actor.scopes.some((value) => operationalScopes.has(value)))
+  );
+}
+// Feedback service keys get no general visibility, even for their configured inbox.
 export const canAccessQuarantined = (actor: Actor) =>
   !actor.machine || actor.scopes.includes("quarantine") || intakeOnly(actor);
 // One effective-role rule serves requests, discovery, notifications, and delivery revalidation.
@@ -98,8 +106,10 @@ export async function projectAccess(
   db: Context["db"],
   actor: Actor,
   row: typeof projects.$inferSelect,
+  operation?: Operation,
 ): Promise<Access | undefined> {
-  if (row.quarantined && !canAccessQuarantined(actor)) return undefined;
+  if (row.quarantined && !canAccessQuarantined(actor) && !hasScope(actor, "feedback", operation))
+    return undefined;
   if (actor.admin) return instanceAdministration;
   const result = (
     await db

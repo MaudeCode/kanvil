@@ -1207,3 +1207,37 @@ describe("eligibility filters and compact row readiness", () => {
       );
   });
 });
+
+it("restricts feedback credentials and rejects ambiguous or unstructured outcomes", () => {
+  const projectId = "10000000-0000-4000-8000-000000000001",
+    ticketId = "10000000-0000-4000-8000-000000000002",
+    targetId = "10000000-0000-4000-8000-000000000003";
+  const key = {
+    name: "Service",
+    scopes: ["feedback"],
+    projectIds: [projectId, "10000000-0000-4000-8000-000000000004"],
+  };
+  expect(credentialInput.safeParse(key).success).toBe(true);
+  for (const change of [
+    { projectIds: null },
+    { projectIds: [projectId, projectId] },
+    { scopes: ["feedback", "read"] },
+  ])
+    expect(credentialInput.safeParse({ ...key, ...change }).success).toBe(false);
+  const valid = (outcome: unknown) =>
+    operations.set_feedback_outcome.input.safeParse({
+      projectId,
+      ticketId,
+      expectedVersion: 1,
+      requestId: "10000000-0000-4000-8000-000000000005",
+      outcome,
+    }).success;
+  expect(valid({ disposition: "promoted", targetId })).toBe(true);
+  for (const value of [
+    { disposition: "promoted" },
+    { disposition: "confirmed_duplicate", targetId, targets: [ticketId] },
+    { disposition: "closed", reason: "private text" },
+    { disposition: "withdrawn", targetId },
+  ])
+    expect(valid(value)).toBe(false);
+});

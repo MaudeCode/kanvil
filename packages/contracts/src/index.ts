@@ -1967,6 +1967,9 @@ export const credentialsSchema = z.array(
 export const credentialProjectsSchema = z.object({
   projectIds: z.array(z.uuid()).max(1000).nullable(),
 });
+// Service-only scopes are not interactive credential choices or OAuth grants.
+export const credentialScopes = [...scopes, "feedback"] as const;
+export type CredentialScope = (typeof credentialScopes)[number];
 export const credentialInput = z
   .object({
     name: z.string().trim().min(1).max(100),
@@ -1974,7 +1977,7 @@ export const credentialInput = z
       (ids) => ids === null || ids.length > 0,
     ),
     scopes: z
-      .array(z.enum(scopes))
+      .array(z.enum(credentialScopes))
       .min(1)
       .refine(
         (values) => !values.includes("intake") || values.every((value) => value === "intake"),
@@ -1983,7 +1986,13 @@ export const credentialInput = z
     // Omitted means the 90-day default; null is an explicit request for a key that never expires.
     expiresIn: z.number().int().min(3600).max(31_536_000).nullable().default(7_776_000),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ scopes: grants, projectIds }) =>
+      !grants.includes("feedback") ||
+      (grants.length === 1 && projectIds?.length === 2 && projectIds[0] !== projectIds[1]),
+    "Feedback requires an exclusive key for exactly two distinct projects",
+  );
 export const createdCredentialSchema = z.object({
   id: z.string(),
   key: z.string(),
@@ -2494,7 +2503,7 @@ const op = <I extends z.ZodObject, O extends z.ZodType>(
   output: O,
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
-  scope: (typeof scopes)[number],
+  scope: CredentialScope,
   description: string,
   // `core` serves the operation as its own MCP tool; the rest are reached through discovery.
   options: { mcp?: "core" } = {},
@@ -2512,6 +2521,18 @@ const searchEngine = {
   // An external index is configured but behind or unavailable, so PostgreSQL answered.
   indexing: z.boolean(),
 };
+const feedbackReport = z.strictObject({ projectId: z.uuid(), ticketId: z.uuid() });
+const feedbackLink = z.strictObject({
+  disposition: z.enum(["promoted", "confirmed_duplicate"]),
+  targetId: z.uuid(),
+});
+const feedbackClosed = z.strictObject({
+  disposition: z.literal("closed"),
+  reason: z.enum(["out_of_scope", "cannot_reproduce", "no_action"]),
+});
+const feedbackWithdrawn = z.strictObject({ disposition: z.literal("withdrawn") });
+const feedbackRevision = { reportId: z.uuid(), revision: version };
+const feedbackPath = "/projects/{projectId}/tickets/{ticketId}/feedback-outcome";
 export const operations = {
   list_workspaces: op(
     z.object({}),
@@ -3479,6 +3500,37 @@ export const operations = {
     "/projects/{projectId}/custom-fields/{fieldId}",
     "admin",
     "Delete a custom field and remove its values from tickets and saved-view filters atomically.",
+  ),
+  set_feedback_outcome: op(
+    feedbackReport.extend({
+      requestId: z.uuid(),
+      expectedVersion: version,
+      claimId: z.uuid().optional(),
+      outcome: z
+        .discriminatedUnion("disposition", [feedbackLink, feedbackClosed, feedbackWithdrawn])
+        .nullable(),
+    }),
+    z.strictObject({ version }),
+    "POST",
+    feedbackPath,
+    "write",
+    "Confirm or correct one intake outcome against its report version. Pass null to clear. Requires the configured inbox and destination.",
+  ),
+  get_feedback_outcome: op(
+    feedbackReport,
+    z.discriminatedUnion("disposition", [
+      feedbackLink.extend({
+        ...feedbackRevision,
+        progress: z.enum(["open", "in_progress", "done", "cancelled"]),
+      }),
+      feedbackClosed.extend(feedbackRevision),
+      feedbackWithdrawn.extend(feedbackRevision),
+      z.strictObject({ ...feedbackRevision, disposition: z.literal("cleared") }),
+    ]),
+    "GET",
+    feedbackPath,
+    "feedback",
+    "Reconcile one confirmed outcome or tombstone by opaque report UUID. Only the configured feedback service key may read it.",
   ),
   get_intake_receipt: op(
     ticketInput,
@@ -4624,7 +4676,7 @@ const permissionOverrides: Partial<Record<Operation, Permission | null>> = {
 export function operationPermission(name: Operation): Permission | null {
   if (Object.hasOwn(permissionOverrides, name)) return permissionOverrides[name] ?? null;
   const { scope, path } = operations[name];
-  if (scope === "read") return null;
+  if (scope === "read" || scope === "feedback") return null;
   if (scope !== "admin") return "ticket.write";
   return path.startsWith("/workspaces/") ? "workspace.manage" : "project.manage";
 }

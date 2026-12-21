@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createClient } from "@kanvil/client";
-import { ApiError, errorSchema, type scopes } from "@kanvil/contracts";
+import { ApiError, errorSchema, type CredentialScope } from "@kanvil/contracts";
 import { z } from "zod";
 import { createApplication } from "./app.ts";
 import { createFixture } from "./test-fixture.ts";
@@ -33,7 +33,8 @@ describe("quarantined projects", () => {
   let fixture: Awaited<ReturnType<typeof createFixture>>,
     application: Awaited<ReturnType<typeof createApplication>>,
     owner: { id: string; email: string; cookie: string },
-    sharer: { id: string; email: string };
+    sharer: { id: string; email: string; cookie: string };
+  const routes: Record<string, { destinationId: string; credentialId: string }> = {};
   const connections: Client[] = [];
 
   const fetchApp = (path: string, init: RequestInit = {}) =>
@@ -49,13 +50,14 @@ describe("quarantined projects", () => {
       fetch: async (input, init) => application.app.fetch(new Request(input, init)),
     });
   const createKey = async (
-    granted: readonly (typeof scopes)[number][],
+    granted: readonly CredentialScope[],
     projectIds: string[] | null = null,
     name = "Quarantine test key",
+    cookie = owner.cookie,
   ) => {
     const response = await fetchApp("/api/v1/credentials", {
       method: "POST",
-      headers: sessionHeaders(),
+      headers: sessionHeaders(cookie),
       body: JSON.stringify({ name, projectIds, scopes: granted }),
     });
     expect(response.status).toBe(201);
@@ -89,7 +91,10 @@ describe("quarantined projects", () => {
 
   beforeAll(async () => {
     fixture = await createFixture();
-    application = await createApplication(fixture.database, fixture.config);
+    application = await createApplication(fixture.database, {
+      ...fixture.config,
+      KANVIL_FEEDBACK_ROUTES: routes,
+    });
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
       application.app.fetch(new Request(input, init)),
     );
@@ -111,6 +116,187 @@ describe("quarantined projects", () => {
     vi.unstubAllGlobals();
     await application?.close();
     await fixture?.close();
+  });
+
+  it("reconciles only confirmed feedback through the pinned service credential", async () => {
+    const api = apiClient(sessionHeaders());
+    const workspace = await api.call("create_workspace", { name: "Feedback", slug: "feedback" });
+    const makeProject = (key: string) =>
+      api.call("create_project", { workspaceId: workspace.id, key, name: key });
+    const inbox = await makeProject("FBI");
+    const destination = await makeProject("FBD");
+    const foreign = await makeProject("FBX");
+    const projectId = inbox.id;
+    await api.call("update_project", {
+      projectId,
+      expectedVersion: inbox.version,
+      name: inbox.name,
+      description: "",
+      quarantined: true,
+    });
+    const pair = [projectId, destination.id];
+    const intake = await createKey(["intake"], [projectId]);
+    const submit = () =>
+      apiClient(bearerHeaders(intake.key)).call("create_ticket", {
+        projectId,
+        title: "Private report",
+        description: "Private content",
+      });
+    const report = await submit();
+    const second = await submit();
+    const target = await api.call("create_ticket", {
+      projectId: destination.id,
+      title: "Private target",
+    });
+    const link = (
+      ticketId: string,
+      targetId: string,
+      type: "duplicate" | "related" = "duplicate",
+    ) => api.call("add_relation", { projectId, ticketId, targetId, type });
+    const candidate = await link(report.id, target.id);
+    const triage = await createKey(["write", "quarantine"], pair);
+    const path = (id: string) => `/api/v1/projects/${projectId}/tickets/${id}/feedback-outcome`;
+    const write = (
+      ticketId: string,
+      expectedVersion: number,
+      outcome: unknown,
+      requestId = crypto.randomUUID(),
+      key = triage.key,
+    ) =>
+      fetchApp(path(ticketId), {
+        method: "POST",
+        headers: bearerHeaders(key),
+        body: JSON.stringify({ expectedVersion, requestId, outcome }),
+      });
+    const duplicate = { disposition: "confirmed_duplicate", targetId: target.id };
+    const requestId = crypto.randomUUID();
+    const confirm = () => write(report.id, report.version, duplicate, requestId);
+    routes[projectId] = { destinationId: destination.id, credentialId: "pending" };
+    expect((await confirm()).status).toBe(200);
+    delete routes[projectId];
+    expect((await confirm()).status).toBe(403);
+    for (const id of pair)
+      await api.call("set_member", { projectId: id, email: sharer.email, role: "reader" });
+    const service = await createKey(["feedback"], pair, "Reconciler", sharer.cookie);
+    routes[projectId] = { destinationId: destination.id, credentialId: service.id };
+    const read = (id = report.id, key = service.key) =>
+      fetchApp(path(id), { headers: bearerHeaders(key) });
+    const outcome = async (id = report.id) => {
+      const response = await read(id);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect((await read(second.id)).status).toBe(404);
+    for (const key of [intake.key, triage.key, (await createKey(["feedback"], pair)).key])
+      expect((await read(report.id, key)).status).toBe(403);
+    for (const suffix of ["", "/" + report.id, "/" + report.id + "/attachments"])
+      expect(
+        (
+          await fetchApp(`/api/v1/projects/${projectId}/tickets${suffix}`, {
+            headers: bearerHeaders(service.key),
+          })
+        ).status,
+      ).toBe(403);
+    for (const key of [service.key, intake.key])
+      expect((await write(report.id, 1, duplicate, crypto.randomUUID(), key)).status).toBe(403);
+    const limited = await createKey(["write", "quarantine"], [projectId]);
+    expect((await write(report.id, 1, duplicate, crypto.randomUUID(), limited.key)).status).toBe(
+      404,
+    );
+    const other = await api.call("create_ticket", { projectId: foreign.id, title: "Outside" });
+    expect((await write(second.id, 1, { ...duplicate, targetId: other.id })).status).toBe(404);
+    expect((await write(second.id, 1, duplicate)).status).toBe(409);
+    const third = await submit();
+    const extra = await api.call("create_ticket", { projectId: destination.id, title: "Extra" });
+    await link(third.id, extra.id);
+    expect((await read(third.id)).status).toBe(404);
+    const ambiguous = await link(third.id, other.id);
+    expect((await write(third.id, 1, { ...duplicate, targetId: extra.id })).status).toBe(409);
+    await api.call("remove_relation", { projectId, relationId: ambiguous.id });
+    const cycle = await api.call("add_relation", {
+      projectId: destination.id,
+      ticketId: extra.id,
+      targetId: third.id,
+      type: "duplicate",
+    });
+    expect((await write(third.id, 1, { ...duplicate, targetId: extra.id })).status).toBe(409);
+    await api.call("remove_relation", { projectId, relationId: cycle.id });
+
+    expect((await write(third.id, 1, { ...duplicate, targetId: extra.id })).status).toBe(200);
+    await api.call("add_relation", {
+      projectId: destination.id,
+      ticketId: extra.id,
+      targetId: target.id,
+      type: "duplicate",
+    });
+    expect(await outcome(third.id)).toEqual({
+      reportId: third.id,
+      disposition: "cleared",
+      revision: 2,
+    });
+    expect(await (await confirm()).json()).toEqual({ version: 2 });
+    expect((await write(report.id, 1, null)).status).toBe(409);
+    const confirmed = { reportId: report.id, ...duplicate, progress: "open", revision: 1 };
+    expect(await outcome()).toEqual(confirmed);
+    await link(second.id, target.id, "related");
+    expect((await read(second.id)).status).toBe(404);
+    expect(
+      (await write(second.id, 1, { disposition: "promoted", targetId: target.id })).status,
+    ).toBe(200);
+    const change = (expectedVersion: number, status: "done" | "todo") =>
+      api.call("update_ticket", {
+        projectId: destination.id,
+        ticketId: target.id,
+        expectedVersion,
+        changes: { status },
+      });
+    const done = await change(target.version, "done");
+    expect(await outcome(second.id)).toEqual({
+      ...confirmed,
+      reportId: second.id,
+      disposition: "promoted",
+      progress: "done",
+      revision: 2,
+    });
+    await change(done.version, "todo");
+    expect(await outcome()).toEqual({ ...confirmed, revision: 3 });
+    await api.call("remove_relation", { projectId, relationId: candidate.id });
+    expect(await outcome()).toEqual({ reportId: report.id, disposition: "cleared", revision: 4 });
+    const replacement = await api.call("create_ticket", {
+      projectId: destination.id,
+      title: "Correct target",
+    });
+    await link(report.id, replacement.id);
+    expect((await write(report.id, 2, { ...duplicate, targetId: replacement.id })).status).toBe(
+      200,
+    );
+    expect(await outcome()).toEqual({ ...confirmed, targetId: replacement.id, revision: 5 });
+    expect(
+      (await write(report.id, 3, { disposition: "closed", reason: "out_of_scope" })).status,
+    ).toBe(200);
+    expect(await outcome()).toEqual({
+      reportId: report.id,
+      disposition: "closed",
+      reason: "out_of_scope",
+      revision: 6,
+    });
+    expect((await write(report.id, 4, null)).status).toBe(200);
+    expect(await outcome()).toEqual({ reportId: report.id, disposition: "cleared", revision: 7 });
+    expect((await write(report.id, 5, { disposition: "withdrawn" })).status).toBe(200);
+    expect(await outcome()).toEqual({ reportId: report.id, disposition: "withdrawn", revision: 8 });
+    await api.call("update_ticket", {
+      projectId: destination.id,
+      ticketId: target.id,
+      expectedVersion: 3,
+      changes: { archived: true },
+    });
+    expect(await outcome(second.id)).toEqual({
+      reportId: second.id,
+      disposition: "cleared",
+      revision: 4,
+    });
+    await api.call("set_member", { projectId: destination.id, email: sharer.email, role: null });
+    expect((await read()).status).toBe(404);
   });
 
   it("toggles project quarantine with project.manage + admin scope, emits project.updated, and rejects intake+quarantine keys", async () => {

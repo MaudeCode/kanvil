@@ -151,6 +151,7 @@ async function initializeApplication(
       publicUrl: config.KANVIL_URL,
       mail: senders.mail,
       sources: adapters.importSources(config),
+      feedbackRoutes: config.KANVIL_FEEDBACK_ROUTES,
       claimMaxLeaseSeconds: config.KANVIL_CLAIM_MAX_LEASE_SECONDS,
     }),
     access = createAccess(auth, domain, config, database),
@@ -463,6 +464,12 @@ async function initializeApplication(
   app.use("/api/v1/*", async (c, next) => {
     access.checkOrigin(c.req.raw);
     const actor = await access.authenticate(c.req.raw);
+    if (
+      actor.scopes.includes("feedback") &&
+      (c.req.method !== "GET" ||
+        !/^\/api\/v1\/projects\/[^/]+\/tickets\/[^/]+\/feedback-outcome$/.test(c.req.path))
+    )
+      fail(403, "insufficient_scope", "Feedback credentials can only reconcile reports");
     if (
       intakeOnly(actor) &&
       !intakeRoutes.some(([method, path]) => c.req.method === method && path.test(c.req.path))
@@ -816,7 +823,8 @@ async function initializeApplication(
       },
     });
     app.openapi(route, async (c) => {
-      if (name === "create_download_url") c.header("Cache-Control", "no-store");
+      if (name === "create_download_url" || name === "get_feedback_outcome")
+        c.header("Cache-Control", "no-store");
       // A repeated query parameter carries a list, such as `status=todo&status=done`.
       const values =
         spec.method === "GET"

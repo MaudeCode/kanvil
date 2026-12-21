@@ -1130,3 +1130,23 @@ export const views = pgTable(
       .where(sql`${table.isDefault} = true`),
   ],
 );
+
+// Retain the opaque report ID after deletion. The migration clears invalidated links
+// atomically with the underlying ticket, project or relation change.
+export const feedbackOutcomes = pgTable(
+  "feedback_outcomes",
+  {
+    reportId: uuid("report_id").primaryKey(),
+    inboxId: uuid("inbox_id").notNull(),
+    destinationId: uuid("destination_id").notNull(),
+    disposition: text("disposition").notNull(),
+    reason: text("reason"),
+    targetId: uuid("target_id"),
+    relationId: uuid("relation_id"),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [
+    index("feedback_target").on(table.targetId),
+    index("feedback_relation").on(table.relationId),
+  ],
+);
