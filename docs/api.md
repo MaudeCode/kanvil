@@ -24,7 +24,7 @@ Repository issue sync uses the server-forced intake hold as a quarantine marker:
 
 ## Confirmed feedback outcomes
 
-These private operations share `/api/v1/projects/{projectId}/tickets/{ticketId}/feedback-outcome`. Both identifiers must be UUIDs. Use the original intake ticket ID as an opaque correlation. The delivery receipt remains separate and still requires the original sender and an active hold.
+The per-report operations share `/api/v1/projects/{projectId}/tickets/{ticketId}/feedback-outcome`. Both identifiers must be UUIDs. Use the original intake ticket ID as an opaque correlation. The delivery receipt remains separate and still requires the original sender and an active hold.
 
 Feedback is disabled by default. Create an API credential with only `["feedback"]` and exactly the inbox and destination UUIDs in `projectIds`. Use an account with read access to both. Configure `KANVIL_FEEDBACK_ROUTES` as a JSON object keyed by quarantined inbox UUID. Each entry names one non-quarantined destination and the credential **ID** returned on creation. Keep the bearer secret with the service.
 
@@ -52,6 +52,8 @@ A linked report must have exactly one outgoing duplicate or symmetric related ed
 **GET** `get_feedback_outcome` reads one report with the pinned service key. It grants no ticket, search, event, attachment or list access. Both project grants are checked on every read. The response contains `reportId`, a per-report increasing `revision` and `disposition`, plus only the closure reason or the linked target UUID and its current `progress`. Backlog and To do map to `open`, In progress and In review to `in_progress`, and Done and Cancelled to `done` and `cancelled`. Reopening the target changes progress. No value certifies a fix or a release.
 
 Keep the latest revision per report. A `cleared` tombstone drops the old target and reason. Explicit clearing, removal or supersession of a link, ticket deletion, relocation or archival, project archival, transfer or quarantine changes invalidate the association. Reopening a closed inbox ticket clears its neutral closure. Restoring an archived ticket or recreating a relation requires a fresh decision. Missing decisions return `404`. Stop using any cached association on loss of access or configuration (`401`, `403` or `404`).
+
+**GET** `list_feedback_outcomes` at `/api/v1/projects/{inboxId}/feedback-outcomes` lists the reports whose outcome changed, with the same pinned key and the same grants checked on every request. It returns `items` of `{reportId, revision}` only, oldest change first, plus `cursor` and `hasMore`. Pass `cursor` from the previous page to read what changed after it, and `limit` from 1 to 500 (default 100). Without a cursor the list starts at the first change and contains every report the route has an outcome for. Each report appears once per page with its latest revision. Every revision change appears, including decisions, clearing, invalidation and a change of the target's status, so a listed report whose `revision` is newer than the cached one needs a `get_feedback_outcome` read. A change appears only after it commits and never behind a cursor already returned. Store the cursor after processing a page. It is opaque and bound to the configured destination: a cursor from another route returns `410 snapshot_required`. Then discard every cached association and list again without a cursor. Loss of access or configuration returns `403` or `404` as above.
 
 ## Writes and ownership
 

@@ -1215,7 +1215,7 @@ export function createDomain(
         { isolationLevel: "repeatable read", accessMode: "read only" },
       );
     }
-    if (name === "get_feedback_outcome")
+    if (spec.scope === "feedback")
       return database.db.transaction(
         async (tx) => {
           const ctx = await context(
@@ -1227,7 +1227,7 @@ export function createDomain(
             permission,
             name,
           );
-          await authorizeFeedback(ctx, services.feedbackRoutes, true);
+          await authorizeFeedback(ctx, services.feedbackRoutes, name);
           return invoke(ctx);
         },
         { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -1309,7 +1309,7 @@ export function createDomain(
         name,
       );
       if (name === "set_feedback_outcome")
-        await authorizeFeedback(ctx, services.feedbackRoutes, false);
+        await authorizeFeedback(ctx, services.feedbackRoutes, name);
       if (receipt) {
         // Time-entry receipts must not disclose a moved or deleted ticket through its old project.
         if (

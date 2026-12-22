@@ -1,4 +1,5 @@
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, or } from "drizzle-orm";
+import type { Operation } from "@kanvil/contracts";
 import type { Config } from "./config.ts";
 import {
   assertVersion,
@@ -19,8 +20,9 @@ import { feedbackOutcomes, relations, tickets } from "./schema.ts";
 export async function authorizeFeedback(
   ctx: Context,
   routes: Config["KANVIL_FEEDBACK_ROUTES"] | undefined,
-  read: boolean,
+  operation: Operation,
 ) {
+  const read = operation !== "set_feedback_outcome";
   const inbox = project(ctx);
   const route = routes?.[inbox.id];
   if (
@@ -38,7 +40,7 @@ export async function authorizeFeedback(
       route.destinationId,
       undefined,
       read ? null : "ticket.write",
-      read ? "get_feedback_outcome" : "set_feedback_outcome",
+      operation,
     ),
   );
   if (destination.quarantined || destination.archivedAt)
@@ -99,7 +101,10 @@ async function verifyLink(
   return edge.id;
 }
 
-export const feedbackHandlers: Pick<Handlers, "set_feedback_outcome" | "get_feedback_outcome"> = {
+export const feedbackHandlers: Pick<
+  Handlers,
+  "set_feedback_outcome" | "get_feedback_outcome" | "list_feedback_outcomes"
+> = {
   async set_feedback_outcome(ctx, input) {
     const report = await getTicket(ctx, input.ticketId);
     if (!report.intakeCredentialId || report.archived) fail(404, "not_found", "Report unavailable");
@@ -174,5 +179,35 @@ export const feedbackHandlers: Pick<Handlers, "set_feedback_outcome" | "get_feed
           ? "in_progress"
           : status;
     return { ...result, targetId, progress };
+  },
+  // The stamp moves on every row change, including target status, so progress is covered.
+  async list_feedback_outcomes(ctx, input) {
+    const destinationId = requireRow(ctx.feedbackDestinationId);
+    const [position = "0", boundTo] = input.cursor?.split(".") ?? [];
+    if (boundTo && boundTo !== destinationId)
+      fail(410, "snapshot_required", "The route changed; discard cached outcomes and start over");
+    const rows = await ctx.db
+      .select({
+        reportId: feedbackOutcomes.reportId,
+        revision: feedbackOutcomes.revision,
+        changed: feedbackOutcomes.changed,
+      })
+      .from(feedbackOutcomes)
+      .where(
+        and(
+          eq(feedbackOutcomes.inboxId, project(ctx).id),
+          eq(feedbackOutcomes.destinationId, destinationId),
+          gt(feedbackOutcomes.changed, BigInt(position)),
+        ),
+      )
+      .orderBy(asc(feedbackOutcomes.changed))
+      .limit(input.limit + 1);
+    const items = rows.slice(0, input.limit);
+    const last = items.at(-1)?.changed ?? BigInt(position);
+    return {
+      items: items.map(({ reportId, revision }) => ({ reportId, revision })),
+      cursor: `${last}.${destinationId}`,
+      hasMore: rows.length > input.limit,
+    };
   },
 };

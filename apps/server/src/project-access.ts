@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, or, sql, type SQLWrapper } from "d
 import { z } from "zod";
 import {
   isSeededRole,
+  operations,
   permissions,
   roles,
   type CredentialScope,
@@ -31,7 +32,8 @@ export function hasScope(actor: Actor, scope: CredentialScope, operation?: Opera
       actor.scopes.length === 1 &&
       actor.scopes[0] === "feedback" &&
       scope === "feedback" &&
-      operation === "get_feedback_outcome"
+      !!operation &&
+      operations[operation].scope === "feedback"
     );
   if (intakeOnly(actor)) return !!operation && intakeOperations.has(operation);
   if (scope === "quarantine") return actor.scopes.includes("quarantine");

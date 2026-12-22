@@ -186,9 +186,30 @@ describe("quarantined projects", () => {
       expect(response.status).toBe(200);
       return response.json();
     };
+    const list = (query = "", key = service.key) =>
+      fetchApp(`/api/v1/projects/${projectId}/feedback-outcomes${query}`, {
+        headers: bearerHeaders(key),
+      });
+    const changes = async (cursor?: string, limit = 100) => {
+      const response = await list(`?limit=${limit}${cursor ? `&cursor=${cursor}` : ""}`);
+      expect(response.status, await response.clone().text()).toBe(200);
+      const page = z
+        .object({
+          items: z.array(z.object({ reportId: z.string(), revision: z.number() })),
+          cursor: z.string(),
+          hasMore: z.boolean(),
+        })
+        .parse(await response.json());
+      return {
+        ...page,
+        revisions: Object.fromEntries(page.items.map((i) => [i.reportId, i.revision])),
+      };
+    };
     expect((await read(second.id)).status).toBe(404);
-    for (const key of [intake.key, triage.key, (await createKey(["feedback"], pair)).key])
+    for (const key of [intake.key, triage.key, (await createKey(["feedback"], pair)).key]) {
       expect((await read(report.id, key)).status).toBe(403);
+      expect((await list("", key)).status).toBe(403);
+    }
     for (const suffix of ["", "/" + report.id, "/" + report.id + "/attachments"])
       expect(
         (
@@ -238,6 +259,21 @@ describe("quarantined projects", () => {
     expect((await write(report.id, 1, null)).status).toBe(409);
     const confirmed = { reportId: report.id, ...duplicate, progress: "open", revision: 1 };
     expect(await outcome()).toEqual(confirmed);
+    const start = await changes();
+    expect(start.items).toEqual([
+      { reportId: report.id, revision: 1 },
+      { reportId: third.id, revision: 2 },
+    ]);
+    const firstPage = await changes(undefined, 1);
+    expect(firstPage).toMatchObject({ items: [start.items[0]], hasMore: true });
+    expect(await changes(firstPage.cursor)).toMatchObject({
+      items: [start.items[1]],
+      cursor: start.cursor,
+      hasMore: false,
+    });
+    expect(await changes(start.cursor)).toMatchObject({ items: [], cursor: start.cursor });
+    const elsewhere = start.cursor.replace(destination.id, foreign.id);
+    expect((await list(`?cursor=${elsewhere}`)).status).toBe(410);
     await link(second.id, target.id, "related");
     expect((await read(second.id)).status).toBe(404);
     expect(
@@ -251,6 +287,8 @@ describe("quarantined projects", () => {
         changes: { status },
       });
     const done = await change(target.version, "done");
+    const progressed = await changes(start.cursor);
+    expect(progressed.revisions).toEqual({ [second.id]: 2, [report.id]: 2 });
     expect(await outcome(second.id)).toEqual({
       ...confirmed,
       reportId: second.id,
@@ -260,6 +298,10 @@ describe("quarantined projects", () => {
     });
     await change(done.version, "todo");
     expect(await outcome()).toEqual({ ...confirmed, revision: 3 });
+    expect((await changes(progressed.cursor)).revisions).toEqual({
+      [second.id]: 3,
+      [report.id]: 3,
+    });
     await api.call("remove_relation", { projectId, relationId: candidate.id });
     expect(await outcome()).toEqual({ reportId: report.id, disposition: "cleared", revision: 4 });
     const replacement = await api.call("create_ticket", {
@@ -284,6 +326,12 @@ describe("quarantined projects", () => {
     expect(await outcome()).toEqual({ reportId: report.id, disposition: "cleared", revision: 7 });
     expect((await write(report.id, 5, { disposition: "withdrawn" })).status).toBe(200);
     expect(await outcome()).toEqual({ reportId: report.id, disposition: "withdrawn", revision: 8 });
+    // A change that started earlier but commits later must still follow the reader's cursor.
+    const late = await fixture.database.pool.connect();
+    await late.query("BEGIN");
+    await late.query("UPDATE feedback_outcomes SET reason = reason WHERE report_id = $1", [
+      third.id,
+    ]);
     await api.call("update_ticket", {
       projectId: destination.id,
       ticketId: target.id,
@@ -295,8 +343,14 @@ describe("quarantined projects", () => {
       disposition: "cleared",
       revision: 4,
     });
+    const archived = await changes(progressed.cursor);
+    expect(archived.revisions).toEqual({ [second.id]: 4, [report.id]: 8 });
+    await late.query("COMMIT");
+    late.release();
+    expect((await changes(archived.cursor)).revisions).toEqual({ [third.id]: 3 });
     await api.call("set_member", { projectId: destination.id, email: sharer.email, role: null });
     expect((await read()).status).toBe(404);
+    expect((await list()).status).toBe(404);
   });
 
   it("toggles project quarantine with project.manage + admin scope, emits project.updated, and rejects intake+quarantine keys", async () => {
