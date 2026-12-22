@@ -2533,6 +2533,8 @@ const feedbackClosed = z.strictObject({
 const feedbackWithdrawn = z.strictObject({ disposition: z.literal("withdrawn") });
 const feedbackRevision = { reportId: z.uuid(), revision: version };
 const feedbackPath = "/projects/{projectId}/tickets/{ticketId}/feedback-outcome";
+// Opaque to callers; it binds the change position to the configured destination.
+const feedbackCursor = z.string().regex(/^\d{1,18}\.[0-9a-f-]{36}$/);
 export const operations = {
   list_workspaces: op(
     z.object({}),
@@ -3531,6 +3533,22 @@ export const operations = {
     feedbackPath,
     "feedback",
     "Reconcile one confirmed outcome or tombstone by opaque report UUID. Only the configured feedback service key may read it.",
+  ),
+  list_feedback_outcomes: op(
+    z.strictObject({
+      projectId: z.uuid(),
+      cursor: feedbackCursor.optional(),
+      limit: z.coerce.number().int().min(1).max(500).default(100),
+    }),
+    z.strictObject({
+      items: z.array(z.strictObject(feedbackRevision)),
+      cursor: feedbackCursor,
+      hasMore: z.boolean(),
+    }),
+    "GET",
+    "/projects/{projectId}/feedback-outcomes",
+    "feedback",
+    "List reports whose outcome or target progress changed after a cursor, oldest change first. Only the configured feedback service key may read it.",
   ),
   get_intake_receipt: op(
     ticketInput,

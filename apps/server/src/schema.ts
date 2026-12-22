@@ -1144,8 +1144,11 @@ export const feedbackOutcomes = pgTable(
     targetId: uuid("target_id"),
     relationId: uuid("relation_id"),
     revision: integer("revision").notNull().default(1),
+    // Commit-ordered change stamp; a deferred trigger sets it, so the application never does.
+    changed: bigint("changed", { mode: "bigint" }),
   },
   (table) => [
+    index("feedback_changes").on(table.inboxId, table.destinationId, table.changed),
     index("feedback_target").on(table.targetId),
     index("feedback_relation").on(table.relationId),
   ],

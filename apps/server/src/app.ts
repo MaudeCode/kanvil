@@ -467,7 +467,9 @@ async function initializeApplication(
     if (
       actor.scopes.includes("feedback") &&
       (c.req.method !== "GET" ||
-        !/^\/api\/v1\/projects\/[^/]+\/tickets\/[^/]+\/feedback-outcome$/.test(c.req.path))
+        !/^\/api\/v1\/projects\/[^/]+\/(?:tickets\/[^/]+\/feedback-outcome|feedback-outcomes)$/.test(
+          c.req.path,
+        ))
     )
       fail(403, "insufficient_scope", "Feedback credentials can only reconcile reports");
     if (
@@ -763,6 +765,7 @@ async function initializeApplication(
       method: "GET" | "POST" | "PATCH" | "DELETE";
       path: string;
       description: string;
+      scope?: string;
     },
     base: string,
     secured: boolean,
@@ -823,7 +826,7 @@ async function initializeApplication(
       },
     });
     app.openapi(route, async (c) => {
-      if (name === "create_download_url" || name === "get_feedback_outcome")
+      if (name === "create_download_url" || spec.scope === "feedback")
         c.header("Cache-Control", "no-store");
       // A repeated query parameter carries a list, such as `status=todo&status=done`.
       const values =
