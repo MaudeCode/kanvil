@@ -115,6 +115,8 @@ export interface Actor {
   machine: boolean;
   apiKey?: boolean;
   ownerId: string;
+  // The agent a machine credential's request names; a label only, see `requestAgent`.
+  agent?: string;
   scopes: readonly CredentialScope[];
   projectIds?: readonly string[];
   // When the session signed in; credentials have none. Destructive account-level writes need a
@@ -777,7 +779,11 @@ export async function publishMany(ctx: Context, pending: PendingEvent[], notifyF
         ).map((row) => [row.id, { key: row.key, title: row.title }])
       : [],
   );
-  const source = { kind: ctx.actor.machine ? "credential" : "session", id: ctx.actor.ownerId };
+  const source = {
+    kind: ctx.actor.machine ? "credential" : "session",
+    id: ctx.actor.ownerId,
+    ...(ctx.actor.agent ? { agent: ctx.actor.agent } : {}),
+  };
   const rows = await appendEvents(
     ctx.db,
     pending.map((item) => ({
@@ -1370,6 +1376,7 @@ export function createDomain(
     credential?: {
       ownerId: string;
       apiKey?: boolean;
+      agent?: string | undefined;
       scopes: readonly CredentialScope[];
       projectIds?: readonly string[] | undefined;
     },
@@ -1383,6 +1390,7 @@ export function createDomain(
       machine: !!credential,
       ownerId: credential?.ownerId ?? id,
       ...(credential?.apiKey ? { apiKey: true } : {}),
+      ...(credential?.agent ? { agent: credential.agent } : {}),
       scopes: credential?.scopes ?? scopes,
       ...(credential?.projectIds ? { projectIds: credential.projectIds } : {}),
       ...(signedInAt && !credential ? { signedInAt } : {}),

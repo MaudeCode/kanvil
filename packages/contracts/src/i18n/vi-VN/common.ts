@@ -399,6 +399,7 @@ export default {
     projectArchived: "Dự án đã lưu trữ",
   },
   person: {
+    agent: "Tác nhân",
     deleted: "Tài khoản đã xóa",
     former: "Cựu thành viên",
   },

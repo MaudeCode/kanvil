@@ -408,6 +408,7 @@ export default {
     projectArchived: "Проектот е архивиран",
   },
   person: {
+    agent: "Агент",
     deleted: "Избришана сметка",
     former: "Поранешен член",
   },

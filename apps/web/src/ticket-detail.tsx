@@ -441,7 +441,11 @@ export function TicketDetail({
             <dl className="mt-4 grid grid-cols-[80px_minmax(0,1fr)] gap-x-2 gap-y-1.5 border-t pt-4 text-xs [&_dd]:m-0 [&_dd]:min-w-0 [&_dd]:wrap-anywhere [&_dt]:text-muted-foreground">
               <dt>{t("detail.page.created")}</dt>
               <dd>
-                <ActorName projectId={projectId} actorId={ticket.createdBy} />
+                <ActorName
+                  projectId={projectId}
+                  actorId={ticket.createdBy}
+                  agent={ticket.createdByAgent}
+                />
                 {" · "}
                 <RelativeTime value={ticket.createdAt} />
               </dd>

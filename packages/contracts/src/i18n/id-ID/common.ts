@@ -392,6 +392,7 @@ export default {
     projectArchived: "Proyek diarsipkan",
   },
   person: {
+    agent: "Agen",
     deleted: "Akun yang dihapus",
     former: "Mantan anggota",
   },

@@ -87,7 +87,11 @@ export function SearchResultContent({
           {result.actorId && (
             <>
               {" · "}
-              <ActorName projectId={result.project.id} actorId={result.actorId} />
+              <ActorName
+                projectId={result.project.id}
+                actorId={result.actorId}
+                agent={result.agent}
+              />
             </>
           )}
         </span>

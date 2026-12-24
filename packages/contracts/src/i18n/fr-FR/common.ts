@@ -411,6 +411,7 @@ export default {
     projectArchived: "Projet archivé",
   },
   person: {
+    agent: "Agent",
     deleted: "Compte supprimé",
     former: "Ancien membre",
   },

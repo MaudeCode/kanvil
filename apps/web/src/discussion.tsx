@@ -415,6 +415,7 @@ function Comment({
             projectId={projectId}
             workspaceId={epic ? workspaceId : undefined}
             actorId={comment.actorId}
+            agent={comment.agent}
             avatar
           />
         </strong>

@@ -375,6 +375,7 @@ export default {
     projectArchived: "專案已封存",
   },
   person: {
+    agent: "代理程式",
     deleted: "已刪除的帳號",
     former: "前成員",
   },

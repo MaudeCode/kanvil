@@ -41,6 +41,7 @@ import {
   evidenceKindLabels,
   evidenceOutcomeLabels,
 } from "@kanvil/contracts";
+import { eventAgent } from "@kanvil/contracts/agents";
 import { t } from "@kanvil/contracts/i18n";
 import { api, ActorName, useOperation, useProjectAccess } from "./data.tsx";
 import {
@@ -354,8 +355,12 @@ export function Evidence({ ticket }: { ticket: Ticket }) {
               }
               meta={
                 <>
-                  <ActorName projectId={ticket.projectId} actorId={item.actorId} /> ·{" "}
-                  <RelativeTime value={item.createdAt} />
+                  <ActorName
+                    projectId={ticket.projectId}
+                    actorId={item.actorId}
+                    agent={item.agent}
+                  />{" "}
+                  · <RelativeTime value={item.createdAt} />
                 </>
               }
             />
@@ -580,8 +585,12 @@ export function Activity({ ticket }: { ticket: Ticket }) {
           >
             <span>{formatEvent(event)}</span>
             <span className="text-muted-foreground">
-              <ActorName projectId={ticket.projectId} actorId={event.actorId} /> ·{" "}
-              <RelativeTime value={event.createdAt} />
+              <ActorName
+                projectId={ticket.projectId}
+                actorId={event.actorId}
+                agent={eventAgent(event)}
+              />{" "}
+              · <RelativeTime value={event.createdAt} />
             </span>
           </li>
         ))}

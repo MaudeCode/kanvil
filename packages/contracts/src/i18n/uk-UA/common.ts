@@ -419,6 +419,7 @@ export default {
     projectArchived: "Проєкт в архіві",
   },
   person: {
+    agent: "Агент",
     deleted: "Видалений обліковий запис",
     former: "Колишній учасник",
   },

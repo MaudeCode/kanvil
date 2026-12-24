@@ -996,6 +996,7 @@ export const ticketSchema = z.object({
   number: z.number().int().positive(),
   version,
   createdBy: z.string(),
+  createdByAgent: z.string().nullable().default(null),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
@@ -1140,6 +1141,8 @@ export const commentSchema = z.object({
   projectId: z.uuid(),
   ticketId: z.uuid(),
   actorId: z.string(),
+  // The agent that acted for the account; null when the person did, or on an older server.
+  agent: z.string().nullable().default(null),
   body: z.string(),
   version,
   createdAt: timestamp,
@@ -1201,6 +1204,7 @@ export const evidenceSchema = evidenceFields.extend({
   projectId: z.uuid(),
   ticketId: z.uuid(),
   actorId: z.string(),
+  agent: z.string().nullable().default(null),
   createdAt: timestamp,
 });
 // Observed timestamps, never an estimate of agent effort. Running entries have no duration.
@@ -1335,6 +1339,7 @@ export const searchResultSchema = z.object({
   // empty when only the title or key matched.
   snippet: z.string().optional(),
   actorId: z.string().nullable(),
+  agent: z.string().nullable().default(null),
   at: timestamp,
 });
 export type SearchResult = z.output<typeof searchResultSchema>;
