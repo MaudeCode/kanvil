@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, or, sql } from "drizzle-orm";
 import type { Operation } from "@kanvil/contracts";
 import type { Config } from "./config.ts";
 import {
@@ -48,8 +48,9 @@ export async function authorizeFeedback(
   ctx.feedbackDestinationId = destination.id;
 }
 
-// Only an explicit decision can bind a relation. A canonical target cannot
-// itself be an intake report or a duplicate, so chains and cycles stop here.
+// Only an explicit decision can bind a relation. The report's own relation must name the given
+// ticket; the outcome then stores the ticket that one was merged into. The database resolves it,
+// so the invalidation triggers follow the same rule.
 async function verifyLink(
   ctx: Context,
   reportId: string,
@@ -59,16 +60,12 @@ async function verifyLink(
 ) {
   const target = one(
     await ctx.db
-      .select({ id: tickets.id })
+      .select({
+        id: tickets.id,
+        canonicalId: sql<string | null>`canonical_ticket(${tickets.id}, ${tickets.projectId})`,
+      })
       .from(tickets)
-      .where(
-        and(
-          isNull(tickets.intakeCredentialId),
-          eq(tickets.projectId, destinationId),
-          eq(tickets.id, targetId),
-          eq(tickets.archived, false),
-        ),
-      ),
+      .where(and(eq(tickets.projectId, destinationId), eq(tickets.id, targetId))),
   );
   const candidates = await ctx.db
     .select()
@@ -89,16 +86,10 @@ async function verifyLink(
     candidates.length !== 1 ||
     (duplicate && edge.type !== "duplicate") ||
     (edge.targetId !== target.id && edge.sourceId !== target.id) ||
-    (
-      await ctx.db
-        .select({ id: relations.id })
-        .from(relations)
-        .where(and(eq(relations.type, "duplicate"), eq(relations.sourceId, target.id)))
-        .limit(1)
-    ).length
+    !target.canonicalId
   )
     fail(409, "invalid_relation", "Expected one relation to a canonical target");
-  return edge.id;
+  return { targetId: target.canonicalId, relationId: edge.id };
 }
 
 export const feedbackHandlers: Pick<
@@ -112,22 +103,22 @@ export const feedbackHandlers: Pick<
     await assertWorkerClaim(ctx, report, input.claimId);
     const destinationId = requireRow(ctx.feedbackDestinationId);
     const { outcome } = input;
-    const targetId = outcome && "targetId" in outcome ? outcome.targetId : null;
+    const link =
+      outcome && "targetId" in outcome
+        ? await verifyLink(
+            ctx,
+            report.id,
+            destinationId,
+            outcome.targetId,
+            outcome.disposition === "confirmed_duplicate",
+          )
+        : { targetId: null, relationId: null };
     const decision = {
       inboxId: report.projectId,
       destinationId,
       disposition: outcome?.disposition ?? "cleared",
       reason: outcome?.disposition === "closed" ? outcome.reason : null,
-      targetId,
-      relationId: targetId
-        ? await verifyLink(
-            ctx,
-            report.id,
-            destinationId,
-            targetId,
-            outcome?.disposition === "confirmed_duplicate",
-          )
-        : null,
+      ...link,
     };
     await ctx.db
       .insert(feedbackOutcomes)
