@@ -2,6 +2,7 @@ import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextp
 import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
 import { ApiError, operations, isOperation, scopes, type Operation } from "@kanvil/contracts";
+import { requestAgent } from "@kanvil/contracts/agents";
 import { errorEnvelope, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -216,6 +217,7 @@ export function createMcp(
         request,
         await domain.actor(claims.sub, {
           ownerId: `${claims.sub}:${clientId}`,
+          agent: requestAgent(request.headers),
           scopes: permissions,
         }),
         true,

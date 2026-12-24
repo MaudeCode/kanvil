@@ -243,6 +243,7 @@ export const epicHandlers: Pick<
           workspaceId: workspace(ctx).id,
           epicId: input.epicId,
           actorId: ctx.actor.id,
+          agent: ctx.actor.agent ?? null,
           body: input.body,
         })
         .returning(),

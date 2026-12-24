@@ -2640,7 +2640,10 @@ describe("HTTP, realtime, and MCP", () => {
     ]);
     const machine = createClient({
       baseUrl: fixture.config.KANVIL_URL,
-      headers: () => ({ Authorization: `Bearer ${issued.key}` }),
+      headers: () => ({
+        Authorization: `Bearer ${issued.key}`,
+        "User-Agent": "codex-mcp-client/0.180.0",
+      }),
       fetch: async (input, init) => application.app.fetch(new Request(input, init)),
     });
     await machine.call("add_comment", {
@@ -2659,7 +2662,7 @@ describe("HTTP, realtime, and MCP", () => {
     expect(added[0]?.event.data).toMatchObject({
       key: ticket.key,
       title: ticket.title,
-      source: { kind: "credential", id: issued.id },
+      source: { kind: "credential", id: issued.id, agent: "codex" },
     });
     expect(await human.notificationPreferences().queryFn()).toMatchObject({
       inApp: true,

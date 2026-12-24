@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { credentialProjectsSchema, hasAdminRole, credentialScopes } from "@kanvil/contracts";
+import { requestAgent } from "@kanvil/contracts/agents";
 import { fail, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
@@ -68,16 +69,20 @@ function parseCredentialAccess(key: { permissions?: unknown; metadata?: unknown 
   };
 }
 export function createAccess(auth: Auth, domain: Domain, config: Config, database: Database) {
-  async function credentialActor(key: {
-    id: string;
-    referenceId: string;
-    permissions?: unknown;
-    metadata?: unknown;
-  }) {
+  async function credentialActor(
+    key: {
+      id: string;
+      referenceId: string;
+      permissions?: unknown;
+      metadata?: unknown;
+    },
+    agent: string,
+  ) {
     const parsed = parseCredentialAccess(key);
     return domain.actor(key.referenceId, {
       ownerId: key.id,
       apiKey: true,
+      agent,
       ...parsed,
     });
   }
@@ -88,7 +93,7 @@ export function createAccess(auth: Auth, domain: Domain, config: Config, databas
       const result = await auth.api.verifyApiKey({ body: { key: token } });
       if (!result.valid || !result.key)
         fail(401, "unauthorized", "The API credential is invalid or expired");
-      return credentialActor(result.key);
+      return credentialActor(result.key, requestAgent(request.headers));
     }
     const session = await auth.api.getSession({ headers: request.headers });
     if (!session) fail(401, "unauthorized", "Sign in to continue");

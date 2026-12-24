@@ -398,6 +398,7 @@ export default {
     projectArchived: "प्रोजेक्ट संग्रहीत",
   },
   person: {
+    agent: "एजेंट",
     deleted: "हटाया गया खाता",
     former: "पूर्व सदस्य",
   },

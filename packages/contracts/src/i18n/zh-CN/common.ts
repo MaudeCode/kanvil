@@ -375,6 +375,7 @@ export default {
     projectArchived: "项目已归档",
   },
   person: {
+    agent: "智能体",
     deleted: "已删除的账户",
     former: "前成员",
   },

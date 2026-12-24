@@ -1,4 +1,5 @@
 import { formatEvent, formatTimestamp } from "@kanvil/contracts";
+import { eventAgent } from "@kanvil/contracts/agents";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
 import { useState } from "react";
 import { Alert, Linking, View } from "react-native";
@@ -18,6 +19,7 @@ import {
 } from "@kanvil/contracts";
 import { useConnection, useOperation, useProjectAccess } from "./data.tsx";
 import {
+  AgentCaption,
   Body,
   Button,
   Choice,
@@ -176,6 +178,7 @@ export function Evidence({ ticket }: { ticket: Ticket }) {
             {evidenceKindLabels[item.kind]} · {evidenceOutcomeLabels[item.outcome]}
             {item.commit ? ` · ${item.commit}` : ""}
           </Body>
+          <AgentCaption agent={item.agent}>{formatTimestamp(item.createdAt)}</AgentCaption>
           <Markdown>{item.note}</Markdown>
         </View>
       ))}
@@ -382,7 +385,7 @@ export function Activity({ ticket }: { ticket: Ticket }) {
       {events.data?.items.map((event) => (
         <View key={event.id}>
           <Body>{formatEvent(event)}</Body>
-          <Body muted>{formatTimestamp(event.createdAt)}</Body>
+          <AgentCaption agent={eventAgent(event)}>{formatTimestamp(event.createdAt)}</AgentCaption>
         </View>
       ))}
       <Pager

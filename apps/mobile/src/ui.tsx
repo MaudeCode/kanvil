@@ -73,9 +73,11 @@ import {
   createHeaderFallback,
   type HeaderAction,
 } from "./navigation-actions.tsx";
+import { agentName } from "@kanvil/contracts/agents";
 import { markdownIcons } from "@kanvil/contracts/icons";
 import { ProjectIcon } from "./project-icon.tsx";
 import {
+  AgentSymbol,
   PropertyValue,
   TicketTag,
   TicketGlyph,
@@ -1616,6 +1618,20 @@ export function EmptyState({
     </View>
   );
 }
+// A muted line led by the agent that acted, or the line alone when a person did.
+export function AgentCaption({ agent, children }: { agent: string | null; children: string }) {
+  const color = usePalette();
+  if (!agent) return <Body muted>{children}</Body>;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <AgentSymbol agent={agent} color={color.muted} size={14} />
+      <View style={{ flexShrink: 1 }}>
+        <Body muted>{[agentName(agent), children].join(" · ")}</Body>
+      </View>
+    </View>
+  );
+}
+
 export function Body({
   children,
   muted = false,

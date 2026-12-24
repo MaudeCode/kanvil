@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { errorSchema, isOperation, operations } from "@kanvil/contracts";
+import { eventAgent } from "@kanvil/contracts/agents";
 import { z } from "zod";
 import { createApplication } from "./app.ts";
 import { createFixture } from "./test-fixture.ts";
@@ -60,11 +61,11 @@ describe("MCP tool list", () => {
     reader: Client;
   const connections: Client[] = [];
 
-  const connect = async (token: string) => {
+  const connect = async (token: string, headers: Record<string, string> = {}) => {
     const client = new Client({ name: "kanvil-mcp-test", version: "1.0.0" });
     await client.connect(
       new StreamableHTTPClientTransport(new URL("/mcp", fixture.config.KANVIL_URL), {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        requestInit: { headers: { ...headers, Authorization: `Bearer ${token}` } },
         fetch: async (input, init) => application.app.fetch(new Request(input, init)),
       }),
     );
@@ -84,6 +85,22 @@ describe("MCP tool list", () => {
         },
       })
     ).key;
+  // Each OAuth client has its own write budget.
+  const tokenFor = async (clientId: string) =>
+    (
+      await fixture.auth.api.signJWT({
+        body: {
+          payload: {
+            sub: owner.id,
+            aud: `${fixture.config.KANVIL_URL}/mcp`,
+            iss: (await fixture.auth.$context).baseURL,
+            client_id: clientId,
+            scope: "kanvil:read kanvil:write",
+            exp: Math.floor(Date.now() / 1000) + 300,
+          },
+        },
+      })
+    ).token;
   beforeAll(async () => {
     fixture = await createFixture();
     application = await createApplication(fixture.database, {
@@ -590,21 +607,49 @@ describe("MCP tool list", () => {
     });
   });
 
-  it("counts OAuth writes through run_operation, but not reads or refusals", async () => {
-    const { baseURL } = await fixture.auth.$context;
-    const { token } = await fixture.auth.api.signJWT({
-      body: {
-        payload: {
-          sub: owner.id,
-          aud: `${fixture.config.KANVIL_URL}/mcp`,
-          iss: baseURL,
-          client_id: "mcp-test-client",
-          scope: "kanvil:read kanvil:write",
-          exp: Math.floor(Date.now() / 1000) + 300,
-        },
-      },
+  it("labels what an agent writes with the agent, and what its account writes with none", async () => {
+    const claude = await connect(await keyFor(["read", "write"]), { "X-Kanvil-Agent": "Claude" }),
+      codex = await connect(await tokenFor("mcp-agent-client"), {
+        "User-Agent": "codex-mcp-client/0.180.0",
+      }),
+      target = { projectId: project.id };
+    await claude.callTool({ name: "create_ticket", arguments: { ...target, title: "By Claude" } });
+    const { tickets } = await application.domain.snapshot(owner, project.id),
+      ticket = tickets.find((row) => row.title === "By Claude")!;
+    const on = { ...target, ticketId: ticket.id };
+    await claude.callTool({ name: "add_comment", arguments: { ...on, body: "Labelled note" } });
+    await codex.callTool({
+      name: "add_evidence",
+      arguments: { ...on, kind: "test", title: "Run", url: "https://example.test/run" },
     });
-    const oauth = await connect(token);
+    await application.domain.execute("add_comment", { ...on, body: "Labelled note" }, owner);
+
+    expect(ticket).toMatchObject({ createdBy: owner.id, createdByAgent: "claude" });
+    const comments = await application.domain.execute("list_comments", on, owner);
+    expect(comments.items.map((row) => [row.actorId, row.agent])).toEqual([
+      [owner.id, "claude"],
+      [owner.id, null],
+    ]);
+    expect(await application.domain.execute("list_evidence", on, owner)).toMatchObject([
+      { agent: "codex" },
+    ]);
+    const activity = await application.domain.execute("list_activity", on, owner);
+    expect(activity.items.map((event) => [event.type, eventAgent(event)])).toEqual([
+      ["comment.created", null],
+      ["evidence.added", "codex"],
+      ["comment.created", "claude"],
+      ["ticket.created", "claude"],
+    ]);
+    const found = await application.domain.execute(
+      "search_workspace",
+      { q: "Labelled note", type: "comment" },
+      owner,
+    );
+    expect(new Set(found.items.map((hit) => hit.agent))).toEqual(new Set(["claude", null]));
+  });
+
+  it("counts OAuth writes through run_operation, but not reads or refusals", async () => {
+    const oauth = await connect(await tokenFor("mcp-test-client"));
     const write = () =>
       run(oauth, "run_operation", "add_relation", {
         projectId: project.id,

@@ -412,6 +412,7 @@ export default {
     projectArchived: "Progetto archiviato",
   },
   person: {
+    agent: "Agente",
     deleted: "Account eliminato",
     former: "Ex membro",
   },

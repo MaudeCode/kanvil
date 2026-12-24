@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./agents": "./src/agents.ts",
     "./theme": "./src/theme.ts",
     "./drafts": "./src/drafts.ts",
     "./instance": "./src/instance.ts",

@@ -393,6 +393,7 @@ export default {
     projectArchived: "プロジェクトがアーカイブ済み",
   },
   person: {
+    agent: "エージェント",
     deleted: "削除されたアカウント",
     former: "元メンバー",
   },

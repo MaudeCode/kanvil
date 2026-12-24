@@ -428,6 +428,14 @@ Results from operations, through their own tools and the runners, are smaller th
 
 The `initialize` response carries `instructions`, at most 600 characters of English for agents: what ticket keys look like, how to work a ticket through claim, status, comment, evidence, `done`, and release, that tickets with `automationReady: false` stay with people, how to use the discovery tools, and how replies are shortened.
 
+### Agent names
+
+Kanvil shows the agent that made a change in place of the account that owns its credential. For a request made with an API key or an MCP OAuth token, over HTTP or MCP, the server takes the name from the `X-Kanvil-Agent` header (up to 40 letters, digits, spaces, dots, hyphens, or underscores), then from a known agent in the `User-Agent`. Claude Code and Codex are recognized without setup. A client that identifies itself otherwise, such as one behind an MCP bridge, sends the header, for example `X-Kanvil-Agent: antigravity`.
+
+`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `gemini`, and `forge` show their own symbol. Any other name shows as sent. A credential that names no agent is stored as `agent` and shows as "Agent".
+
+Comments and evidence return the name as `agent`, tickets as `createdByAgent`, search results as `agent`, and events as `data.source.agent`; it is `null` or missing when the person acted. `actorId` and `createdBy` still hold the account. The name is self-reported: it labels history and never affects scopes, permissions, or claims.
+
 Clients supporting custom headers can connect using a scoped API credential. Interactive clients can discover OAuth authorization through the endpoint's protected-resource metadata, then sign in and consent through Kanvil. Resource scopes are `kanvil:read`, `kanvil:write`, `kanvil:claim`, and `kanvil:admin`. The web app supplies the login and consent pages. Configure OIDC callback URLs as `/api/auth/callback/oidc` and explicitly link an existing local account from Settings before using OIDC sign-in. Protocol compatibility is tested using the official SDK, including discovery, tool listing, and writes.
 
 ## Instance administration and profile photos

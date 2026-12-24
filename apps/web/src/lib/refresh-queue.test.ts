@@ -391,6 +391,7 @@ it.each(["web", "native"])(
       ...input,
       id: "00000000-0000-4000-8000-000000000004",
       actorId: "actor",
+      agent: null,
       version: 1,
       createdAt: event.createdAt,
       updatedAt: event.createdAt,

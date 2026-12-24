@@ -29,6 +29,7 @@ import {
 } from "@tanstack/react-router";
 import { Settings, FolderOpen, ChevronRight } from "lucide-react";
 import { hasAdminRole, formatEvent, type Output } from "@kanvil/contracts";
+import { eventAgent } from "@kanvil/contracts/agents";
 import { formatNumber, t } from "@kanvil/contracts/i18n";
 import { Trans } from "react-i18next";
 import {
@@ -450,8 +451,12 @@ function WorkOverview({ workspaceId }: { workspaceId: string }) {
                     )}
                     <p className="m-0 text-muted-foreground">
                       {(linked || title) && `${formatEvent(event)} · `}
-                      <ActorName projectId={event.projectId} actorId={event.actorId} /> ·{" "}
-                      {projectName(event.projectId)}
+                      <ActorName
+                        projectId={event.projectId}
+                        actorId={event.actorId}
+                        agent={eventAgent(event)}
+                      />{" "}
+                      · {projectName(event.projectId)}
                     </p>
                   </div>
                   <RelativeTime

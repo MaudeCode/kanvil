@@ -326,6 +326,7 @@ export const tickets = pgTable(
     createdBy: text("created_by")
       .notNull()
       .references(() => user.id),
+    createdByAgent: text("created_by_agent"),
     version: integer("version").notNull().default(1),
     createdAt: time("created_at"),
     updatedAt: time("updated_at"),
@@ -390,6 +391,8 @@ export const relations = pgTable(
 const discussionColumns = () => ({
   id: uuid("id").primaryKey().defaultRandom(),
   actorId: actor(),
+  // The agent that acted for the account; null when the person did.
+  agent: text("agent"),
   body: text("body").notNull(),
   version: integer("version").notNull().default(1),
   createdAt: time("created_at"),
@@ -657,6 +660,7 @@ export const evidence = pgTable("evidence", {
     .notNull()
     .references(() => tickets.id, { onDelete: "cascade" }),
   actorId: actor(),
+  agent: text("agent"),
   title: text("title").notNull(),
   kind: text("kind").notNull(),
   url: text("url").notNull(),

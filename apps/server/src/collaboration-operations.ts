@@ -115,6 +115,7 @@ export async function addComment(ctx: Context, input: ParsedInput<"add_comment">
         projectId: project(ctx).id,
         ticketId: ticket.id,
         actorId: ctx.actor.id,
+        agent: ctx.actor.agent ?? null,
         body: input.body,
       })
       .returning(),
@@ -215,6 +216,7 @@ const transferCredential = z
     projectIds: z.array(z.string()).optional(),
     // API keys can be revoked between issuance and redemption.
     apiKey: z.boolean(),
+    agent: z.string().optional(),
   })
   .nullable();
 function captureTransferCredential({
@@ -223,8 +225,9 @@ function captureTransferCredential({
   projectIds,
   machine,
   apiKey,
+  agent,
 }: Actor) {
-  return machine ? { ownerId, scopes: granted, projectIds, apiKey: apiKey === true } : null;
+  return machine ? { ownerId, scopes: granted, projectIds, apiKey: apiKey === true, agent } : null;
 }
 async function transferIssuer(domain: Domain, row: { actorId: string; credential: unknown }) {
   const credential = transferCredential.parse(row.credential);
@@ -622,6 +625,7 @@ export const collaborationHandlers: Pick<
           projectId: project(ctx).id,
           ticketId: ticket.id,
           actorId: ctx.actor.id,
+          agent: ctx.actor.agent ?? null,
           title: input.title,
           kind: input.kind,
           url: input.url,

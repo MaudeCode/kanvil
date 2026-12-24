@@ -1,5 +1,6 @@
 import { cachedAction, liveRefresh } from "@kanvil/client/refresh";
-import { UserAvatar } from "./components/user-avatar.tsx";
+import { agentName } from "@kanvil/contracts/agents";
+import { AgentSymbol, UserAvatar } from "./components/user-avatar.tsx";
 import { createContext, useContext, useEffect, useState } from "react";
 import { createAuthClient } from "better-auth/react";
 import { adminClient, emailOTPClient } from "better-auth/client/plugins";
@@ -182,6 +183,7 @@ export function usePerson(projectId: string, id: string | null, workspaceId?: st
 export function ActorName({
   projectId,
   actorId,
+  agent,
   avatar = false,
   workspaceId,
 }: {
@@ -189,14 +191,21 @@ export function ActorName({
   workspaceId?: string | undefined;
   // Null for events the server raises on its own clock, such as due-date reminders.
   actorId: string | null;
+  // The agent that acted for the account, shown in its place.
+  agent?: string | null | undefined;
   avatar?: boolean;
 }) {
   const identity = useIdentity(),
-    { name, image } = usePerson(projectId, actorId, workspaceId);
+    person = usePerson(projectId, agent ? null : actorId, workspaceId),
+    name = agent ? agentName(agent) : person.name;
   return (
     <span className={avatar ? "inline-flex items-center gap-2" : ""} title={actorId ?? undefined}>
-      {avatar && <UserAvatar name={name} image={image} className="size-7 text-[10px]" />}
-      {actorId === identity.id ? t("shell.you") : name}
+      {avatar ? (
+        <UserAvatar name={name} image={person.image} agent={agent} className="size-7 text-[10px]" />
+      ) : (
+        agent && <AgentSymbol agent={agent} className="mr-1" />
+      )}
+      {!agent && actorId === identity.id ? t("shell.you") : name}
     </span>
   );
 }

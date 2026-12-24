@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import { tintedSurface } from "@kanvil/contracts/themes";
 import { Text, View, useColorScheme } from "react-native";
-import Svg, { Rect, SvgXml } from "react-native-svg";
+import Svg, { Path, Rect, SvgXml } from "react-native-svg";
 import { useQuery } from "@tanstack/react-query";
 import {
   iconFromLibrary,
@@ -19,6 +19,7 @@ import {
   type Ticket,
   type LabelColor,
 } from "@kanvil/contracts";
+import { agentSymbol } from "@kanvil/contracts/agents";
 import { avatarInitials } from "@kanvil/contracts/users";
 import { t } from "@kanvil/contracts/i18n";
 import { useConnection, useIdentity } from "./data.tsx";
@@ -59,13 +60,39 @@ export function TicketGlyph({
   );
 }
 
+export function AgentSymbol({
+  agent,
+  color,
+  size,
+}: {
+  agent: string;
+  color: string;
+  size: number;
+}) {
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Path d={agentSymbol(agent)} fill={color} fillRule="evenodd" />
+    </Svg>
+  );
+}
+
 export function UserAvatar({
   name,
   image,
+  agent,
   size = 20,
 }: {
   name: string;
   image?: string | null;
+  // Shows this agent's symbol in place of a person's photo or initials.
+  agent?: string | null;
   size?: number;
 }) {
   const color = useNativePalette();
@@ -83,10 +110,14 @@ export function UserAvatar({
         justifyContent: "center",
       }}
     >
-      <Text style={{ color: color.accent, fontSize: size * 0.42, fontWeight: "600" }}>
-        {avatarInitials(name)}
-      </Text>
-      {image && (
+      {agent ? (
+        <AgentSymbol agent={agent} color={color.accent} size={size / 2} />
+      ) : (
+        <Text style={{ color: color.accent, fontSize: size * 0.42, fontWeight: "600" }}>
+          {avatarInitials(name)}
+        </Text>
+      )}
+      {image && !agent && (
         <AccountImage
           uri={image}
           style={{ position: "absolute", width: size, height: size, borderRadius: size / 2 }}

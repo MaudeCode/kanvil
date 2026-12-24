@@ -412,6 +412,7 @@ export default {
     projectArchived: "Έργο αρχειοθετημένο",
   },
   person: {
+    agent: "Πράκτορας",
     deleted: "Διαγραμμένος λογαριασμός",
     former: "Πρώην μέλος",
   },

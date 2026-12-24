@@ -406,6 +406,7 @@ export default {
     projectArchived: "Proje arşivlendi",
   },
   person: {
+    agent: "Ajan",
     deleted: "Silinmiş hesap",
     former: "Eski üye",
   },

@@ -11,6 +11,7 @@ import { Alert, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memberName, type Ticket, type Output } from "@kanvil/contracts";
+import { agentName } from "@kanvil/contracts/agents";
 import { useConnection, useIdentity, useOperation, useProjectAccess } from "./data.tsx";
 import {
   Body,
@@ -452,13 +453,16 @@ function Comment({
         <UserAvatar
           name={memberName(members.data, deleted.data, comment.actorId)}
           image={members.data?.find((member) => member.userId === comment.actorId)?.image ?? null}
+          agent={comment.agent}
           size={28}
         />
         <View style={{ flex: 1, gap: 2 }}>
           <Body small>
-            {comment.actorId === identity.id
-              ? t("native.discussion.you")
-              : memberName(members.data, deleted.data, comment.actorId)}
+            {comment.agent
+              ? agentName(comment.agent)
+              : comment.actorId === identity.id
+                ? t("native.discussion.you")
+                : memberName(members.data, deleted.data, comment.actorId)}
           </Body>
           <Body muted small accessibilityLabel={formatTimestamp(comment.createdAt)}>
             {formatRelativeTime(comment.createdAt)}

@@ -376,6 +376,7 @@ export default {
     projectArchived: "프로젝트 보관됨",
   },
   person: {
+    agent: "에이전트",
     deleted: "삭제된 계정",
     former: "이전 멤버",
   },
