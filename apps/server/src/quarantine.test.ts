@@ -153,6 +153,15 @@ describe("quarantined projects", () => {
       targetId: string,
       type: "duplicate" | "related" = "duplicate",
     ) => api.call("add_relation", { projectId, ticketId, targetId, type });
+    const merge = (ticketId: string, targetId: string) =>
+      api.call("add_relation", {
+        projectId: destination.id,
+        ticketId,
+        targetId,
+        type: "duplicate",
+      });
+    const unlink = ({ id: relationId }: { id: string }) =>
+      api.call("remove_relation", { projectId: destination.id, relationId });
     const candidate = await link(report.id, target.id);
     const triage = await createKey(["write", "quarantine"], pair);
     const path = (id: string) => `/api/v1/projects/${projectId}/tickets/${id}/feedback-outcome`;
@@ -234,27 +243,20 @@ describe("quarantined projects", () => {
     const ambiguous = await link(third.id, other.id);
     expect((await write(third.id, 1, { ...duplicate, targetId: extra.id })).status).toBe(409);
     await api.call("remove_relation", { projectId, relationId: ambiguous.id });
-    const cycle = await api.call("add_relation", {
-      projectId: destination.id,
-      ticketId: extra.id,
-      targetId: third.id,
-      type: "duplicate",
-    });
+    const cycle = await merge(extra.id, third.id);
     expect((await write(third.id, 1, { ...duplicate, targetId: extra.id })).status).toBe(409);
     await api.call("remove_relation", { projectId, relationId: cycle.id });
 
     expect((await write(third.id, 1, { ...duplicate, targetId: extra.id })).status).toBe(200);
-    await api.call("add_relation", {
-      projectId: destination.id,
-      ticketId: extra.id,
-      targetId: target.id,
-      type: "duplicate",
-    });
+    const beforeMerge = await changes();
+    const merged = await merge(extra.id, target.id);
     expect(await outcome(third.id)).toEqual({
       reportId: third.id,
-      disposition: "cleared",
+      ...duplicate,
+      progress: "open",
       revision: 2,
     });
+    expect((await changes(beforeMerge.cursor)).revisions).toEqual({ [third.id]: 2 });
     expect(await (await confirm()).json()).toEqual({ version: 2 });
     expect((await write(report.id, 1, null)).status).toBe(409);
     const confirmed = { reportId: report.id, ...duplicate, progress: "open", revision: 1 };
@@ -288,7 +290,11 @@ describe("quarantined projects", () => {
       });
     const done = await change(target.version, "done");
     const progressed = await changes(start.cursor);
-    expect(progressed.revisions).toEqual({ [second.id]: 2, [report.id]: 2 });
+    expect(progressed.revisions).toEqual({
+      [second.id]: 2,
+      [report.id]: 2,
+      [third.id]: 3,
+    });
     expect(await outcome(second.id)).toEqual({
       ...confirmed,
       reportId: second.id,
@@ -301,7 +307,11 @@ describe("quarantined projects", () => {
     expect((await changes(progressed.cursor)).revisions).toEqual({
       [second.id]: 3,
       [report.id]: 3,
+      [third.id]: 4,
     });
+    await unlink(merged);
+    const original = { ...confirmed, reportId: third.id, targetId: extra.id };
+    expect(await outcome(third.id)).toEqual({ ...original, revision: 5 });
     await api.call("remove_relation", { projectId, relationId: candidate.id });
     expect(await outcome()).toEqual({ reportId: report.id, disposition: "cleared", revision: 4 });
     const replacement = await api.call("create_ticket", {
@@ -344,10 +354,107 @@ describe("quarantined projects", () => {
       revision: 4,
     });
     const archived = await changes(progressed.cursor);
-    expect(archived.revisions).toEqual({ [second.id]: 4, [report.id]: 8 });
+    expect(archived.revisions).toEqual({
+      [second.id]: 4,
+      [report.id]: 8,
+      [third.id]: 5,
+    });
     await late.query("COMMIT");
     late.release();
-    expect((await changes(archived.cursor)).revisions).toEqual({ [third.id]: 3 });
+    expect((await changes(archived.cursor)).revisions).toEqual({ [third.id]: 6 });
+
+    const makeTarget = (title: string) =>
+      api.call("create_ticket", { projectId: destination.id, title });
+    const middle = await makeTarget("Middle");
+    const last = await makeTarget("Last");
+    const near = await merge(extra.id, middle.id);
+    const far = await merge(middle.id, last.id);
+    expect(await outcome(third.id)).toEqual({ ...original, targetId: last.id, revision: 8 });
+    // The duplicate's own status never reaches the report, whether it closes after or before the merge.
+    await api.call("update_ticket", {
+      projectId: destination.id,
+      ticketId: extra.id,
+      expectedVersion: extra.version,
+      changes: { status: "cancelled" },
+    });
+    expect(await outcome(third.id)).toEqual({ ...original, targetId: last.id, revision: 8 });
+    await unlink(near);
+    expect(await outcome(third.id)).toEqual({ ...original, progress: "cancelled", revision: 9 });
+    await merge(extra.id, middle.id);
+    expect(await outcome(third.id)).toEqual({ ...original, targetId: last.id, revision: 10 });
+    await unlink(far);
+    await fixture.database.pool.query(
+      `WITH closed AS (UPDATE tickets SET (status, state_id) =
+           (SELECT status, state_id FROM tickets WHERE id = $4) WHERE id = $1)
+       INSERT INTO ticket_relations (project_id, source_id, target_id, type)
+       VALUES ($2, $1, $3, 'duplicate')`,
+      [middle.id, destination.id, last.id, extra.id],
+    );
+    expect(await outcome(third.id)).toMatchObject({ targetId: last.id, progress: "open" });
+
+    for (const [disposition, type] of [
+      ["promoted", "related"],
+      ["confirmed_duplicate", "duplicate"],
+    ] as const) {
+      const follower = await submit();
+      await link(follower.id, extra.id, type);
+      expect((await write(follower.id, 1, { disposition, targetId: extra.id })).status).toBe(200);
+      expect(await outcome(follower.id)).toMatchObject({
+        disposition,
+        targetId: last.id,
+        revision: 1,
+      });
+    }
+
+    const received = await makeTarget("Received");
+    await fixture.database.pool.query(
+      "UPDATE tickets SET intake_credential_id = $2 WHERE id = $1",
+      [received.id, intake.id],
+    );
+    let version = 2;
+    for (const [ending, ends] of Object.entries({
+      fork: [replacement.id, (await makeTarget("Fork")).id],
+      loop: [extra.id],
+      foreign: [other.id],
+      archived: [target.id],
+      intake: [received.id],
+    })) {
+      const rebind = () => write(third.id, version, { ...duplicate, targetId: extra.id });
+      expect((await rebind()).status, ending).toBe(200);
+      version++;
+      const added = [];
+      for (const end of ends) added.push(await merge(last.id, end));
+      const cleared = await outcome(third.id);
+      expect(cleared, ending).toMatchObject({ disposition: "cleared" });
+      const refused = await rebind();
+      expect(refused.status, ending).toBe(409);
+      expect(errorSchema.parse(await refused.json()).error.code).toBe("invalid_relation");
+      for (const relation of added) await unlink(relation);
+      expect(await outcome(third.id), ending).toEqual(cleared);
+    }
+    expect((await write(third.id, version, { ...duplicate, targetId: extra.id })).status).toBe(200);
+    // Archiving or deleting a merged ticket on the way does not lose the report.
+    const stored = await api.call("update_ticket", {
+      projectId: destination.id,
+      ticketId: middle.id,
+      expectedVersion: middle.version,
+      changes: { archived: true },
+    });
+    expect(await outcome(third.id)).toMatchObject({ targetId: last.id, progress: "open" });
+    await api.call("delete_ticket", {
+      projectId: destination.id,
+      ticketId: middle.id,
+      expectedVersion: stored.version,
+    });
+    expect(await outcome(third.id)).toMatchObject({ targetId: extra.id, progress: "cancelled" });
+    await merge(extra.id, last.id);
+    expect(await outcome(third.id)).toMatchObject({ targetId: last.id, progress: "open" });
+    await api.call("delete_ticket", {
+      projectId: destination.id,
+      ticketId: last.id,
+      expectedVersion: last.version,
+    });
+    expect(await outcome(third.id)).toMatchObject({ targetId: extra.id, progress: "cancelled" });
     await api.call("set_member", { projectId: destination.id, email: sharer.email, role: null });
     expect((await read()).status).toBe(404);
     expect((await list()).status).toBe(404);
