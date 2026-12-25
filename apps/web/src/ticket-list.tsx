@@ -108,7 +108,9 @@ import {
   useCustomFields,
   useTicketChange,
   useWorkflow,
-  type PropertyName,
+  type ChoiceName,
+  EpicProperty,
+  editEpics,
   type PropertyValues,
   type StatusValue,
 } from "./components/ticket-property.tsx";
@@ -218,7 +220,7 @@ function TicketSectionHeader({
   );
 }
 // Inline property editing on a row; readers see the plain value.
-const PropertyCell = memo(function TicketPropertyCell<P extends PropertyName>({
+const PropertyCell = memo(function TicketPropertyCell<P extends ChoiceName>({
   ticket,
   property,
   value,
@@ -247,6 +249,19 @@ const PropertyCell = memo(function TicketPropertyCell<P extends PropertyName>({
     />
   );
 });
+function EpicCell({ ticket }: { ticket: TicketListRow }) {
+  const access = useProjectAccess(ticket.projectId),
+    { change, pending } = useTicketChange(ticket);
+  return (
+    <EpicProperty
+      variant="cell"
+      projectId={ticket.projectId}
+      value={ticket.epicIds}
+      disabled={!access.canWrite || pending}
+      onChange={(edit) => void change({ epic: editEpics(ticket.epicIds, edit) })}
+    />
+  );
+}
 // Built at render, so headers and accessible names follow the interface language.
 const ticketColumns = (
   locale: ReturnType<typeof activeLocale>,
@@ -365,6 +380,13 @@ const ticketColumns = (
     cell: ({ row }) => (
       <PropertyCell ticket={row.original} property="assignee" value={row.original.assigneeId} />
     ),
+  },
+  {
+    accessorKey: "epicIds",
+    header: ticketColumnLabels.epicIds,
+    size: 180,
+    minSize: 120,
+    cell: ({ row }) => <EpicCell ticket={row.original} />,
   },
   {
     accessorKey: "startAt",

@@ -2,7 +2,7 @@
 // and the Markdown and visual editors.
 export default {
   epic: {
-    open: "Otwórz epik",
+    open: "Otwórz epik {{title}}",
     create: "Nowy epik",
     edit: "Edytuj epik",
     archive: "Archiwizuj epik",

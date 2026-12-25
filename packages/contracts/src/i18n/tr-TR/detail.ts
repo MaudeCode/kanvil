@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Epiği aç",
+    open: "{{title}} epiğini aç",
     create: "Yeni epik",
     edit: "Epiği düzenle",
     archive: "Epiği arşivle",

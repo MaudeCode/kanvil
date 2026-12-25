@@ -40,7 +40,7 @@ import {
   propertyOrder,
   usePropertyOptions,
   useTicketChange,
-  type PropertyName,
+  type ChoiceName,
   type TicketChange,
 } from "./ticket-property.tsx";
 import { DateCalendar, endOfDay } from "./date-picker.tsx";
@@ -86,7 +86,7 @@ function PropertyMenu({
   disabled,
   onChange,
 }: {
-  property: PropertyName;
+  property: ChoiceName;
   ticket: TicketListRow;
   enabled: boolean;
   disabled: boolean;

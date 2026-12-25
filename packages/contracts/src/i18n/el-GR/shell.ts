@@ -187,6 +187,7 @@ export default {
     difficulty: "Δυσκολία",
     kind: "Τύπος",
     assigneeId: "Υπεύθυνος",
+    epicIds: "Έπος",
     startAt: "Έναρξη",
     dueAt: "Προθεσμία",
     createdAt: "Δημιουργία",

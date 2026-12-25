@@ -187,6 +187,7 @@ export default {
     difficulty: "Schwierigkeit",
     kind: "Art",
     assigneeId: "Bearbeiter",
+    epicIds: "Epic",
     startAt: "Start",
     dueAt: "Fällig",
     createdAt: "Erstellt",

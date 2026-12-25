@@ -23,8 +23,14 @@ import {
   planInitialBulkBatches,
   planRecoveryBulkBatches,
   runBulkTicketUpdate,
+  type BulkChanges,
+  type BulkEdit,
 } from "./bulk-edit.ts";
 
+const writing =
+  (changes: BulkChanges): BulkEdit =>
+  () =>
+    changes;
 const event = eventSchema.parse({
   id: "1",
   projectId: "00000000-0000-4000-8000-000000000001",
@@ -157,6 +163,29 @@ it("retains every affected scope while excluding unrelated queries", () => {
     true,
     false,
   ]);
+  cache.clear();
+});
+it("refreshes an Epic's tickets, counts and filtered lists when a ticket's Epics change", () => {
+  const cache = new QueryClient();
+  const { projectId } = event,
+    empty = { items: [], total: 0 };
+  for (const [name, input] of [
+    ["list_epic_tickets", { workspaceId: "w", epicId: "e" }],
+    ["get_epic", { workspaceId: "w", epicId: "e" }],
+    ["list_tickets", { projectId, epicId: "e" }],
+    ["list_tickets", { projectId }],
+  ] as const)
+    cache.setQueryData(["kanvil", "fixture", name, input], empty);
+  // Older events and single-Epic writes name only `epicId`.
+  for (const field of ["epicIds", "epicId"]) {
+    const changed = { ...event, ticketId: "changed", data: { changedFields: [field] } };
+    expect(cache.getQueryCache().findAll().map(affectedBy(changed)), field).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  }
   cache.clear();
 });
 it("refreshes discussion, activity and unread data without reloading ticket rows for a comment", () => {
@@ -589,6 +618,7 @@ it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload,
   }).subscribe(() => {});
   try {
     // 1. Non-sorting 3-batch edit with mid-flight SSE echoes: 0 collection reloads.
+    const nonSortingEdit = writing({ difficulty: "high" });
     const nonSorting = await runBulkTicketUpdate({
       api: bulkTestClient((payload) => {
         const updated = payload.tickets.map((item) => {
@@ -606,9 +636,9 @@ it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload,
       }),
       cache,
       projectId: ticket.projectId,
-      changes: { difficulty: "high" },
+      edit: nonSortingEdit,
       label: "Difficulty",
-      batches: planInitialBulkBatches(rows),
+      batches: planInitialBulkBatches(rows, nonSortingEdit),
       totalCount: rows.length,
     });
     expect(nonSorting.status).toBe("complete");
@@ -616,6 +646,7 @@ it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload,
 
     // 2. Sorting 3-batch edit: 1 coalesced reload instead of 3.
     const rowsV2 = rows.map((row) => ({ ...row, version: 2 }));
+    const sortingEdit = writing({ priority: "high" });
     const sorting = await runBulkTicketUpdate({
       api: bulkTestClient((payload) =>
         Response.json(
@@ -627,9 +658,9 @@ it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload,
       ),
       cache,
       projectId: ticket.projectId,
-      changes: { priority: "high" },
+      edit: sortingEdit,
       label: "Priority",
-      batches: planInitialBulkBatches(rowsV2),
+      batches: planInitialBulkBatches(rowsV2, sortingEdit),
       totalCount: rowsV2.length,
     });
     expect(sorting.status).toBe("complete");
@@ -639,6 +670,7 @@ it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload,
     reads = 0;
     let attempt = 0;
     const rowsV3 = rows.map((row) => ({ ...row, version: 3 }));
+    const partialEdit = writing({ priority: "low" });
     const partial = await runBulkTicketUpdate({
       api: bulkTestClient((payload) => {
         attempt++;
@@ -656,9 +688,9 @@ it("coalesces multi-batch bulk refreshes and SSE echoes into at most one reload,
       }),
       cache,
       projectId: ticket.projectId,
-      changes: { priority: "low" },
+      edit: partialEdit,
       label: "Priority",
-      batches: planInitialBulkBatches(rowsV3),
+      batches: planInitialBulkBatches(rowsV3, partialEdit),
       totalCount: rowsV3.length,
     });
     expect(partial.status).toBe("failed");
@@ -690,7 +722,8 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
   );
   let seq = 0;
   const nextId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}`;
-  const initialBatches = planInitialBulkBatches(rows, nextId);
+  const toHigh = writing({ priority: "high" });
+  const initialBatches = planInitialBulkBatches(rows, toHigh, nextId);
   expect(initialBatches.map((batch) => batch.tickets.length)).toEqual([100, 100, 1]);
 
   // Definite 409 on batch 2 -> no uncertain batch; retry reconciles versions and allocates new requestIds.
@@ -712,7 +745,7 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
     }),
     cache,
     projectId: ticket.projectId,
-    changes: { priority: "high" },
+    edit: toHigh,
     label: "Priority",
     batches: initialBatches,
     totalCount: rows.length,
@@ -724,7 +757,7 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
   expect(definite.recovery.remainingIds).toHaveLength(101);
   expect(definite.recovery.uncertain).toBeUndefined();
   const reconciled = new Map(
-    rows.map((row, index) => [row.id, { id: row.id, version: index === 150 ? 5 : row.version }]),
+    rows.map((row, index) => [row.id, { ...row, version: index === 150 ? 5 : row.version }]),
   );
   const definiteRetry = planRecoveryBulkBatches(definite.recovery, reconciled, nextId);
   expect(definiteRetry).toHaveLength(2);
@@ -754,8 +787,8 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
     }),
     cache,
     projectId: ticket.projectId,
-    changes: { difficulty: "high" },
-    label: "Difficulty",
+    edit: toHigh,
+    label: "Priority",
     batches: initialBatches,
     totalCount: rows.length,
   });
@@ -765,7 +798,7 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
   const updatedAfter503 = new Map(
     rows.map((row, index) => [
       row.id,
-      { id: row.id, version: index === 150 ? 2 : index === 200 ? 4 : row.version },
+      { ...row, version: index === 150 ? 2 : index === 200 ? 4 : row.version },
     ]),
   );
   const uncertainRetry = planRecoveryBulkBatches(uncertain.recovery, updatedAfter503, nextId);
@@ -776,6 +809,37 @@ it("reconciles versions with new requestIds after 409 conflicts and preserves ex
   expect(uncertainRetry[1]!.requestId).not.toBe(initialBatches[2]!.requestId);
   expect(uncertainRetry[1]!.tickets).toEqual([{ ticketId: rows[200]!.id, expectedVersion: 4 }]);
   cache.clear();
+});
+
+const epicRow = (id: string, epicIds: string[], version = 1) => ({ id, epicIds, version });
+const join: BulkEdit = ({ epicIds }) => ({ epicIds: [...epicIds, "new"] });
+it("plans a bulk edit from each ticket's own Epics, again after a failure", () => {
+  const batches = planInitialBulkBatches(
+    [epicRow("a", []), epicRow("b", ["old"]), epicRow("c", [])],
+    join,
+  );
+  expect(batches).toMatchObject([
+    { changes: { epicIds: ["new"] }, tickets: [{ ticketId: "a" }, { ticketId: "c" }] },
+    { changes: { epicIds: ["old", "new"] }, tickets: [{ ticketId: "b" }] },
+  ]);
+  // Someone else adds the leftover ticket to an Epic before the retry.
+  const retry = planRecoveryBulkBatches(
+    {
+      projectId: ticket.projectId,
+      edit: join,
+      label: "Epic",
+      completedIds: ["a", "c"],
+      remainingIds: ["b"],
+      totalCount: 3,
+    },
+    new Map([["b", epicRow("b", ["old", "theirs"], 2)]]),
+  );
+  expect(retry).toMatchObject([
+    {
+      changes: { epicIds: ["old", "theirs", "new"] },
+      tickets: [{ ticketId: "b", expectedVersion: 2 }],
+    },
+  ]);
 });
 
 it("refreshes list readiness on hold, status, dependency, difficulty-presence and claim changes while preserving readiness on priority edits", async () => {

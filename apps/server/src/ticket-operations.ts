@@ -7,7 +7,6 @@ import {
   desc,
   eq,
   exists,
-  getTableColumns,
   gt,
   inArray,
   isNull,
@@ -39,7 +38,10 @@ import {
   stagedUploads,
   subscriptions,
   ticketAliases,
+  ticketColumns,
+  ticketEpics,
   tickets,
+  type TicketRow,
 } from "./schema.ts";
 import { user } from "./auth-schema.ts";
 import { unreadCommentCounts } from "./discussion.ts";
@@ -300,17 +302,17 @@ async function registerLabels(ctx: Context, labels: readonly string[] | undefine
       .values(own.map((name) => ({ projectId: project(ctx).id, name })))
       .onConflictDoNothing();
 }
-// An Epic the caller can read, of the project's workspace or of another one when the Epic allows
-// other workspaces. Non-members of the Epic's workspace and project-bound credentials read none,
+// The Epics among `epicIds` the caller can read, of the project's workspace or of another one when
+// the Epic allows other workspaces. Non-members of the Epic's workspace and project-bound credentials read none,
 // as they cannot read list_epics.
-async function readableEpic(ctx: Context, epicId: string) {
-  if (ctx.actor.projectIds) return undefined;
-  const [epic] = await ctx.db
+async function readableEpics(ctx: Context, epicIds: readonly string[]) {
+  if (ctx.actor.projectIds || !epicIds.length) return [];
+  return ctx.db
     .select()
     .from(epics)
     .where(
       and(
-        eq(epics.id, epicId),
+        inArray(epics.id, [...epicIds]),
         or(eq(epics.workspaceId, project(ctx).workspaceId), eq(epics.allowOtherWorkspaces, true)),
         ctx.actor.admin
           ? undefined
@@ -327,26 +329,67 @@ async function readableEpic(ctx: Context, epicId: string) {
             ),
       ),
     );
-  return epic;
 }
-// `currentEpicId` is what each ticket holds now: keeping it is not a new membership.
+// Tickets in this Epic, whatever other Epics they belong to.
+export const inEpic = (ctx: Context, epicId: string) =>
+  inArray(
+    tickets.id,
+    ctx.db
+      .select({ id: ticketEpics.ticketId })
+      .from(ticketEpics)
+      .where(eq(ticketEpics.epicId, epicId)),
+  );
+type EpicWrite = Pick<ParsedInput<"update_ticket">["changes"], "epicId" | "epicIds">;
+// The whole membership a write asks for and the field that named it, or nothing when it names none.
+function writtenEpics({ epicId, epicIds }: EpicWrite) {
+  if (epicIds) return { path: "epicIds", ids: epicIds };
+  return epicId === undefined ? undefined : { path: "epicId", ids: epicId ? [epicId] : [] };
+}
+// New memberships need a readable, unarchived Epic; ones a ticket already holds are not checked.
+async function assertJoinableEpics(ctx: Context, epicIds: readonly string[], path: string) {
+  const found = await readableEpics(ctx, epicIds);
+  if (found.length < epicIds.length) fail(404, "not_found", "Epic was not found");
+  if (found.some((epic) => epic.archived)) {
+    const message = "Restore this Epic before adding tickets to it";
+    fail(400, "validation_error", message, [{ path, message }]);
+  }
+}
+// Adds memberships in the order given: a transaction has one timestamp, so each ticket's Epics
+// step it by a microsecond.
+async function joinEpics(
+  ctx: Context,
+  joining: readonly { ticketId: string; epicIds: readonly string[] }[],
+) {
+  await insertAll(
+    joining.flatMap(({ ticketId, epicIds }) =>
+      epicIds.map((epicId, index) => ({
+        ticketId,
+        epicId,
+        createdAt: sql`now() + ${index} * interval '1 microsecond'`,
+      })),
+    ),
+    (batch) => ctx.db.insert(ticketEpics).values(batch).returning(),
+  );
+}
+// `epicId` is derived, so it changed only when another Epic came first.
+export const changedEpicFields = (
+  before: string | null | undefined,
+  after: { epicId: string | null },
+) => (before === after.epicId ? ["epicIds"] : ["epicIds", "epicId"]);
 async function validateReferences(
   ctx: Context,
-  subjects: readonly { id: string; epicId?: string | null }[],
-  changes: Pick<
-    ParsedInput<"update_ticket">["changes"],
-    "assigneeId" | "parentId" | "labels" | "epicId"
-  >,
+  subjects: readonly { id: string; epicIds: readonly string[] }[],
+  changes: EpicWrite &
+    Pick<ParsedInput<"update_ticket">["changes"], "assigneeId" | "parentId" | "labels">,
 ) {
   await registerLabels(ctx, changes.labels);
-  if (changes.epicId && subjects.some((subject) => subject.epicId !== changes.epicId)) {
-    const epic = await readableEpic(ctx, changes.epicId);
-    if (!epic) fail(404, "not_found", "Epic was not found");
-    if (epic.archived) {
-      const message = "Restore this Epic before adding tickets to it";
-      fail(400, "validation_error", message, [{ path: "epicId", message }]);
-    }
-  }
+  const written = writtenEpics(changes);
+  if (written)
+    await assertJoinableEpics(
+      ctx,
+      written.ids.filter((id) => subjects.some((subject) => !subject.epicIds.includes(id))),
+      written.path,
+    );
   if (changes.assigneeId && !(await projectMember(ctx, changes.assigneeId)))
     fail(400, "invalid_assignee", "Assign a project member");
   if (changes.parentId) {
@@ -506,7 +549,7 @@ export async function migrateTicketRow(
 }
 async function persistTicketChanges(
   ctx: Context,
-  currents: readonly (typeof tickets.$inferSelect)[],
+  currents: readonly TicketRow[],
   changes: ParsedInput<"update_ticket">["changes"],
 ) {
   if (!currents.length) return { rows: [], pending: [] as PendingEvent[] };
@@ -516,8 +559,9 @@ async function persistTicketChanges(
     (changes.status !== undefined && currents.some((current) => current.status !== changes.status));
   const sharedState = needsFallbackState ? await resolveState(ctx, changes) : undefined;
   const stateChanged = changes.stateId !== undefined || changes.status !== undefined;
-  const { startAt, dueAt, customFields, ...values } = changes,
-    dates = dateColumns({ startAt, dueAt });
+  const { startAt, dueAt, customFields, epicId, epicIds, ...values } = changes,
+    dates = dateColumns({ startAt, dueAt }),
+    written = writtenEpics({ epicId, epicIds });
   const projectFields = customFields ? await projectCustomFields(ctx) : undefined;
   const nextCustomFields = customFields
     ? currents.map((current) => ({
@@ -556,6 +600,25 @@ async function persistTicketChanges(
         }
     : {};
   const ids = currents.map((current) => current.id);
+  // Memberships go first, so the update below returns them.
+  if (written) {
+    if (currents.some((current) => current.epicIds.some((id) => !written.ids.includes(id))))
+      await ctx.db
+        .delete(ticketEpics)
+        .where(
+          and(
+            inArray(ticketEpics.ticketId, ids),
+            written.ids.length ? notInArray(ticketEpics.epicId, written.ids) : undefined,
+          ),
+        );
+    await joinEpics(
+      ctx,
+      currents.map((current) => ({
+        ticketId: current.id,
+        epicIds: written.ids.filter((id) => !current.epicIds.includes(id)),
+      })),
+    );
+  }
   const updated = await ctx.db
     .update(tickets)
     .set({
@@ -571,7 +634,7 @@ async function persistTicketChanges(
         ? eq(tickets.id, one(ids))
         : and(eq(tickets.projectId, project(ctx).id), inArray(tickets.id, ids)),
     )
-    .returning();
+    .returning(ticketColumns);
   const byId = new Map(updated.map((row) => [row.id, row]));
   const rows = currents.map((current) => requireRow(byId.get(current.id)));
   await subscribeMany(
@@ -584,15 +647,20 @@ async function persistTicketChanges(
   );
   // A state change is a status change, whichever of the two the caller wrote.
   const changedFields = [
-    ...new Set([...Object.keys(changes), ...(stateChanged ? ["status", "stateId"] : [])]),
+    ...new Set([
+      ...Object.keys(changes).filter((field) => field !== "epicId" && field !== "epicIds"),
+      ...(stateChanged ? ["status", "stateId"] : []),
+    ]),
   ];
-  const pendingEvents: PendingEvent[] = rows.map((row) => ({
+  const pendingEvents: PendingEvent[] = rows.map((row, index) => ({
     type: "ticket.updated",
     ticketId: row.id,
     data: {
       version: row.version,
-      changedFields,
-      ...(changes.epicId !== undefined && { epicId: row.epicId }),
+      changedFields: written
+        ? [...changedFields, ...changedEpicFields(currents[index]?.epicId, row)]
+        : changedFields,
+      ...(written && { epicIds: row.epicIds, epicId: row.epicId }),
     },
   }));
   return { rows, pending: pendingEvents };
@@ -782,7 +850,6 @@ async function listQuery(
   return { where, order: [...relevanceOrder(input.q, match.rank), { value: tickets.number }] };
 }
 // Keep the Markdown columns available to search predicates without reading them into list rows.
-const ticketColumns = getTableColumns(tickets);
 const {
   description: _description,
   acceptanceCriteria: _criteria,
@@ -1133,7 +1200,7 @@ function substituteBatchField(
 // Inserts one ticket with the next project number and returns its event for the caller to publish.
 export async function createTicketRow(ctx: Context, input: ParsedInput<"create_ticket">) {
   const id = crypto.randomUUID();
-  await validateReferences(ctx, [{ id, epicId: null }], input);
+  await validateReferences(ctx, [{ id, epicIds: [] }], input);
   const {
       projectId: _projectId,
       requestId: _requestId,
@@ -1142,9 +1209,12 @@ export async function createTicketRow(ctx: Context, input: ParsedInput<"create_t
       startAt,
       dueAt,
       customFields,
+      epicId,
+      epicIds,
       ...fields
     } = input,
-    dates = dateColumns({ startAt, dueAt });
+    dates = dateColumns({ startAt, dueAt }),
+    joined = writtenEpics({ epicId, epicIds })?.ids ?? [];
   assertSchedule(dates.startAt ?? null, dates.dueAt ?? null);
   const state = requireRow(
     await resolveState(ctx, {
@@ -1152,7 +1222,7 @@ export async function createTicketRow(ctx: Context, input: ParsedInput<"create_t
       stateId: input.stateId,
     }),
   );
-  const row = one(
+  const stored = one(
     await ctx.db
       .insert(tickets)
       .values({
@@ -1170,6 +1240,8 @@ export async function createTicketRow(ctx: Context, input: ParsedInput<"create_t
       })
       .returning(),
   );
+  await joinEpics(ctx, [{ ticketId: id, epicIds: joined }]);
+  const row: TicketRow = { ...stored, epicIds: joined, epicId: joined[0] ?? null };
   await subscribe(ctx, row.projectId, row.id, [ctx.actor.id, row.assigneeId]);
   const event: PendingEvent = {
     type: "ticket.created",
@@ -1222,7 +1294,7 @@ const hitRow = z.object({
   status: z.enum(states).nullable(),
 });
 // The row `view: "summary"` returns in place of the whole ticket.
-export const summarize = (ticket: Pick<typeof tickets.$inferSelect, keyof typeof listColumns>) =>
+export const summarize = (ticket: Pick<TicketRow, keyof typeof listColumns>) =>
   ticketSummarySchema.parse(json(ticket));
 const snippetLength = 240;
 // Up to 240 characters of `body` centred on the earliest literal match of a quoted phrase, the
@@ -1410,7 +1482,7 @@ async function readableTicketLookup(ctx: Context) {
   );
   const resolve = async (identifier: string) => {
     const [ticket] = await ctx.db
-      .select()
+      .select(ticketColumns)
       .from(tickets)
       .where(and(scope, ticketMatch(identifier)))
       .limit(1);
@@ -1529,9 +1601,9 @@ async function workspaceSearch(
     summaries =
       input.view === "summary" && ticketIds.length
         ? new Map(
-            (await ctx.db.select().from(tickets).where(inArray(tickets.id, ticketIds))).map(
-              (row) => [row.id, summarize(row)],
-            ),
+            (
+              await ctx.db.select(ticketColumns).from(tickets).where(inArray(tickets.id, ticketIds))
+            ).map((row) => [row.id, summarize(row)]),
           )
         : undefined;
   return {
@@ -1633,7 +1705,7 @@ export const ticketHandlers: Pick<
       eq(tickets.projectId, project(ctx).id),
       input.ticketId ? eq(tickets.id, input.ticketId) : undefined,
       parent ? eq(tickets.parentId, parent.id) : undefined,
-      input.epicId ? eq(tickets.epicId, input.epicId) : undefined,
+      input.epicId ? inEpic(ctx, input.epicId) : undefined,
       related
         ? or(
             inArray(
@@ -1749,7 +1821,8 @@ export const ticketHandlers: Pick<
         stateId: undefined,
         assigneeId: null,
         parentId: null,
-        epicId: null,
+        epicId: undefined,
+        epicIds: [],
         archived: false,
         dueAt: null,
         startAt: null,
@@ -1793,14 +1866,14 @@ export const ticketHandlers: Pick<
     for (const [index, item] of input.tickets.entries()) {
       preparedMeta.push(
         await forBatchItem(item.ref, index, async () => {
-          if (item.epicId && !validatedEpics.has(item.epicId)) {
-            const epic = await readableEpic(ctx, item.epicId);
-            if (!epic) fail(404, "not_found", "Epic was not found");
-            if (epic.archived) {
-              const message = "Restore this Epic before adding tickets to it";
-              fail(400, "validation_error", message, [{ path: "epicId", message }]);
-            }
-            validatedEpics.add(item.epicId);
+          const written = writtenEpics(item);
+          if (written) {
+            await assertJoinableEpics(
+              ctx,
+              written.ids.filter((id) => !validatedEpics.has(id)),
+              written.path,
+            );
+            for (const id of written.ids) validatedEpics.add(id);
           }
           if (item.assigneeId && !validatedAssignees.has(item.assigneeId)) {
             if (!(await projectMember(ctx, item.assigneeId)))
@@ -1853,6 +1926,8 @@ export const ticketHandlers: Pick<
             startAt: _startAt,
             dueAt: _dueAt,
             customFields: _customFields,
+            epicId: _epicId,
+            epicIds: _epicIds,
             ...fields
           } = item;
           const meta = requireRow(preparedMeta[index]);
@@ -1893,6 +1968,13 @@ export const ticketHandlers: Pick<
     );
 
     const inserted = await ctx.db.insert(tickets).values(insertValues).returning();
+    await joinEpics(
+      ctx,
+      input.tickets.map((item, index) => ({
+        ticketId: requireRow(ids[index]),
+        epicIds: writtenEpics(item)?.ids ?? [],
+      })),
+    );
     const rowById = new Map(inserted.map((row) => [row.id, row]));
     const rows = ids.map((id) => requireRow(rowById.get(id)));
     const rowByRef = new Map(
@@ -1989,7 +2071,11 @@ export const ticketHandlers: Pick<
   },
   async duplicate_ticket(ctx, input) {
     const source = await getTicket(ctx, input.ticketId),
-      epic = source.epicId ? await readableEpic(ctx, source.epicId) : undefined;
+      open = new Set(
+        (await readableEpics(ctx, source.epicIds))
+          .filter((epic) => !epic.archived)
+          .map((epic) => epic.id),
+      );
     // Parsing narrows the stored text columns to the contract's enums.
     const copy = operations.create_ticket.input.parse({
       projectId: source.projectId,
@@ -2012,7 +2098,7 @@ export const ticketHandlers: Pick<
           : null,
       parentId: source.parentId,
       // A copy is a new member: an Epic the caller cannot add to no longer takes it.
-      epicId: epic && !epic.archived ? epic.id : null,
+      epicIds: source.epicIds.filter((id) => open.has(id)),
       customFields: source.customFields,
       automationReady: false,
       holdReason: null,
@@ -2070,7 +2156,7 @@ export const ticketHandlers: Pick<
           updatedAt: new Date(),
         })
         .where(eq(tickets.id, current.id))
-        .returning(),
+        .returning(ticketColumns),
     );
     await publish(ctx, "ticket.updated", row.id, { version: row.version, changedFields });
     return row;
@@ -2134,7 +2220,7 @@ export const ticketHandlers: Pick<
           updatedAt: new Date(),
         })
         .where(eq(tickets.id, current.id))
-        .returning(),
+        .returning(ticketColumns),
     );
     // Everything that belongs to the ticket follows it; its earlier activity stays as recorded.
     for (const table of [
@@ -2193,7 +2279,7 @@ export const ticketHandlers: Pick<
     const ids = allowed.map((row) => row.id),
       match = await ctx.search.where(ctx.db, ids, input.q);
     const rows = await ctx.db
-      .select()
+      .select(ticketColumns)
       .from(tickets)
       .where(
         and(
@@ -2259,7 +2345,7 @@ export const ticketHandlers: Pick<
           updatedAt: new Date(),
         })
         .where(eq(tickets.id, ticket.id))
-        .returning(),
+        .returning(ticketColumns),
     );
     await publish(ctx, "ticket.claimed", ticket.id, {
       claimId: claim.id,

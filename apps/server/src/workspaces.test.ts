@@ -1,6 +1,5 @@
-import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { createFixture } from "./test-fixture.ts";
+import { createFixture, migrateBefore } from "./test-fixture.ts";
 import { createDomain, requireRow, type Actor, type Domain } from "./domain.ts";
 import type { Workspace } from "@kanvil/contracts";
 
@@ -987,24 +986,11 @@ describe("workspace boundaries and inherited project access", () => {
 });
 
 it("upgrades populated project data without widening private access", async () => {
-  const { mkdtemp, mkdir, readFile, writeFile, copyFile, rm } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { fileURLToPath } = await import("node:url");
-  const { migrate } = await import("drizzle-orm/node-postgres/migrator");
-  const { drizzle } = await import("drizzle-orm/node-postgres");
-  const folder = await mkdtemp(join(tmpdir(), "kanvil-workspace-upgrade-"));
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
   try {
-    const source = fileURLToPath(new URL("../drizzle/", import.meta.url));
-    const journal = JSON.parse(await readFile(join(source, "meta/_journal.json"), "utf8"));
-    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx < 8);
-    await mkdir(join(folder, "meta"));
-    await writeFile(join(folder, "meta/_journal.json"), JSON.stringify(journal));
-    for (const entry of journal.entries)
-      await copyFile(join(source, `${entry.tag}.sql`), join(folder, `${entry.tag}.sql`));
     fixture = await createFixture({
       beforeMigrate: async (database) => {
-        await migrate(drizzle(database.pool), { migrationsFolder: folder });
+        await migrateBefore(database, "0008_workspaces");
         await database.pool.query(
           `INSERT INTO "user" (id, name, email, role) VALUES ('first', 'First', 'first@upgrade.test', 'user'), ('second', 'Second', 'second@upgrade.test', 'user')`,
         );
@@ -1032,7 +1018,6 @@ it("upgrades populated project data without widening private access", async () =
     ).rejects.toMatchObject({ status: 404 });
   } finally {
     await fixture?.close();
-    await rm(folder, { recursive: true, force: true });
   }
 });
 

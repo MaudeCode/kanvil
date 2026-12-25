@@ -9,9 +9,15 @@ export const bulkBatchSize = 100;
 export type BulkTicketRef = { ticketId: string; expectedVersion: number };
 export type BulkChanges = Input<"bulk_update_tickets">["changes"];
 
+type BulkTicket = Pick<TicketListRow, "id" | "version" | "epicIds">;
+// What to write to one ticket. Most edits write the same to all; joining an Epic depends on the
+// Epics a ticket already has.
+export type BulkEdit = (ticket: BulkTicket) => BulkChanges;
+
 export type BulkBatch = {
   requestId: string;
   tickets: BulkTicketRef[];
+  changes: BulkChanges;
 };
 
 export type BulkProgress = {
@@ -23,7 +29,7 @@ export type BulkProgress = {
 
 export type BulkRecovery = {
   projectId: string;
-  changes: BulkChanges;
+  edit: BulkEdit;
   label: string;
   completedIds: string[];
   remainingIds: string[];
@@ -45,38 +51,41 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
+// One request writes the same values to all its tickets, so those with equal changes share batches.
 export function planInitialBulkBatches(
-  selected: readonly Pick<TicketListRow, "id" | "version">[],
+  selected: readonly BulkTicket[],
+  edit: BulkEdit,
   nextId: () => string = () => crypto.randomUUID(),
 ): BulkBatch[] {
-  return chunk(
-    selected.map((ticket) => ({ ticketId: ticket.id, expectedVersion: ticket.version })),
-    bulkBatchSize,
-  ).map((tickets) => ({ requestId: nextId(), tickets }));
+  const groups = new Map<string, { changes: BulkChanges; tickets: BulkTicketRef[] }>();
+  for (const ticket of selected) {
+    const changes = edit(ticket),
+      key = JSON.stringify(changes),
+      group = groups.get(key) ?? { changes, tickets: [] };
+    group.tickets.push({ ticketId: ticket.id, expectedVersion: ticket.version });
+    groups.set(key, group);
+  }
+  return [...groups.values()].flatMap(({ changes, tickets }) =>
+    chunk(tickets, bulkBatchSize).map((part) => ({ requestId: nextId(), tickets: part, changes })),
+  );
 }
 
 // Reconciles versions for remaining tickets from the latest loaded rows while keeping any
 // uncertain failed batch's exact requestId and expectedVersion payload intact for receipt replay.
 export function planRecoveryBulkBatches(
   recovery: BulkRecovery,
-  latest: ReadonlyMap<string, Pick<TicketListRow, "id" | "version">>,
+  latest: ReadonlyMap<string, BulkTicket>,
   nextId: () => string = () => crypto.randomUUID(),
 ): BulkBatch[] {
-  const batches: BulkBatch[] = [];
-  const covered = new Set<string>();
-  if (recovery.uncertain) {
-    batches.push(recovery.uncertain);
-    for (const item of recovery.uncertain.tickets) covered.add(item.ticketId);
-  }
-  const unstarted: BulkTicketRef[] = [];
-  for (const id of recovery.remainingIds) {
-    if (covered.has(id)) continue;
-    const current = latest.get(id);
-    if (current) unstarted.push({ ticketId: current.id, expectedVersion: current.version });
-  }
-  for (const tickets of chunk(unstarted, bulkBatchSize))
-    batches.push({ requestId: nextId(), tickets });
-  return batches;
+  const covered = new Set(recovery.uncertain?.tickets.map((item) => item.ticketId));
+  const unstarted = recovery.remainingIds.flatMap((id) => {
+    const current = covered.has(id) ? undefined : latest.get(id);
+    return current ? [current] : [];
+  });
+  return [
+    ...(recovery.uncertain ? [recovery.uncertain] : []),
+    ...planInitialBulkBatches(unstarted, recovery.edit, nextId),
+  ];
 }
 
 export type BulkRunOutcome =
@@ -92,7 +101,7 @@ export async function runBulkTicketUpdate({
   api,
   cache,
   projectId,
-  changes,
+  edit,
   label,
   batches,
   priorCompletedIds = [],
@@ -102,7 +111,8 @@ export async function runBulkTicketUpdate({
   api: Pick<ApiClient, "call">;
   cache: QueryClient;
   projectId: string;
-  changes: BulkChanges;
+  // Replanned for the tickets left over when a batch fails.
+  edit: BulkEdit;
   label: string;
   batches: readonly BulkBatch[];
   priorCompletedIds?: readonly string[];
@@ -126,7 +136,7 @@ export async function runBulkTicketUpdate({
         projectId,
         requestId: batch.requestId,
         tickets: batch.tickets,
-        changes,
+        changes: batch.changes,
       };
       try {
         const saved = await api.call("bulk_update_tickets", input);
@@ -153,7 +163,7 @@ export async function runBulkTicketUpdate({
       .flatMap((batch) => batch.tickets.map((item) => item.ticketId));
     const recovery: BulkRecovery = {
       projectId,
-      changes,
+      edit,
       label,
       completedIds,
       remainingIds,

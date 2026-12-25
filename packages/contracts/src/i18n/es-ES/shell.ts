@@ -196,6 +196,7 @@ export default {
     difficulty: "Dificultad",
     kind: "Tipo",
     assigneeId: "Responsable",
+    epicIds: "Épica",
     startAt: "Inicio",
     dueAt: "Vence",
     createdAt: "Creado",

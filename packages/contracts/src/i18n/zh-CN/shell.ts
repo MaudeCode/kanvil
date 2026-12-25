@@ -169,6 +169,7 @@ export default {
     difficulty: "难度",
     kind: "类型",
     assigneeId: "负责人",
+    epicIds: "史诗",
     startAt: "开始",
     dueAt: "截止",
     createdAt: "创建时间",

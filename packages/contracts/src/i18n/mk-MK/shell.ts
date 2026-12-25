@@ -186,6 +186,7 @@ export default {
     difficulty: "Тежина",
     kind: "Вид",
     assigneeId: "Извршител",
+    epicIds: "Епик",
     startAt: "Почеток",
     dueAt: "Рок",
     createdAt: "Креирано",

@@ -1,10 +1,18 @@
+import type { Page } from "@playwright/test";
 import { z } from "zod";
 import { projectSchema } from "../packages/contracts/src/index.ts";
 import { signIn, useEmailLogin } from "./auth.ts";
 import { choose } from "./controls.ts";
 import { expect, test } from "./test.ts";
 
-test("the composer and detail page set a ticket's Epic and leave archived Epics out of the choices", async ({
+// The Epic picker stays open while choices toggle and applies them when it closes.
+async function toggleEpics(page: Page, ...names: string[]) {
+  await page.getByRole("combobox", { name: "Epic", exact: true }).last().click();
+  for (const name of names) await page.getByRole("option", { name, exact: true }).click();
+  await page.keyboard.press("Escape");
+}
+
+test("the composer and detail page add and remove a ticket's Epics and offer an archived Epic only to leave it", async ({
   page,
   browser,
 }) => {
@@ -25,11 +33,12 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
       ).json(),
     );
   const launch = await newEpic("Launch");
-  await newEpic("Migration");
-  const archived = await newEpic("Finished");
-  await page.request.patch(`/api/v1/workspaces/${project.workspaceId}/epics/${archived.id}`, {
-    data: { expectedVersion: archived.version, archived: true },
-  });
+  const migration = await newEpic("Migration");
+  const archive = (epic: { id: string; version: number }) =>
+    page.request.patch(`/api/v1/workspaces/${project.workspaceId}/epics/${epic.id}`, {
+      data: { expectedVersion: epic.version, archived: true },
+    });
+  await archive(await newEpic("Finished"));
 
   await page.goto(`/projects/${project.id}`);
   await page.getByRole("button", { name: "New ticket", exact: true }).click();
@@ -38,8 +47,10 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
   const pill = composer.getByRole("combobox", { name: "Epic", exact: true });
   await expect(pill).toContainText("No epic");
   await pill.click();
-  await expect(page.getByRole("option", { name: "Finished", exact: true })).toHaveCount(0);
-  await page.getByRole("option", { name: "Launch", exact: true }).click();
+  await expect(page.getByRole("option", { name: "Migration", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Finished" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await toggleEpics(page, "Launch");
   await expect(pill).toContainText("Launch");
   await composer.getByRole("button", { name: "Create ticket", exact: true }).click();
   await expect(composer).toHaveCount(0);
@@ -51,10 +62,21 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
   const properties = page.getByRole("region", { name: "Properties", exact: true });
   const row = properties.getByRole("combobox", { name: "Epic", exact: true });
   await expect(row).toContainText("Launch");
-  await choose(page, "Epic", "Migration");
-  await expect(row).toContainText("Migration");
+  // Adding an Epic keeps the first, and each links to its page.
+  await toggleEpics(page, "Migration");
+  await expect(row).toHaveText("LaunchMigration");
+  await archive(migration);
   await page.reload();
-  await expect(row).toContainText("Migration");
+  await expect(row).toHaveText("LaunchMigration");
+  for (const name of ["Launch", "Migration"])
+    await expect(
+      properties.getByRole("link", { name: `Open epic ${name}`, exact: true }),
+    ).toBeVisible();
+  await row.click();
+  await expect(page.getByRole("option", { name: "Launch", exact: true })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await toggleEpics(page, "Migration Archived");
+  await expect(row).toHaveText("Launch");
   await choose(page, "Epic", "No epic");
   await expect(row).toContainText("No epic");
 
@@ -98,9 +120,9 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
   await allow.click();
   await expect(allow).toBeChecked();
   await page.goto(`/projects/${visitor.id}/tickets/${guest.id}`);
-  await choose(page, "Epic", offered);
+  await toggleEpics(page, offered);
   await expect(row).toContainText("Launch");
-  await page.getByRole("link", { name: "Open epic", exact: true }).click();
+  await page.getByRole("link", { name: `Open epic ${offered}`, exact: true }).click();
   await expect(page.getByRole("heading", { name: "Launch", exact: true })).toBeVisible();
   // The member keeps the setting on until it leaves.
   await allow.click();
@@ -148,7 +170,7 @@ test("the composer and detail page set a ticket's Epic and leave archived Epics 
       .getByRole("region", { name: "Properties", exact: true })
       .getByRole("combobox", { name: "Epic", exact: true });
     await expect(property).toBeVisible();
-    await choose(dana, "Epic", offered);
+    await toggleEpics(dana, offered);
     await expect(property).toContainText(offered);
   } finally {
     await context.close();
@@ -283,6 +305,60 @@ test("opens and edits a workspace Epic with discussion while member tickets use 
     "Review the second member",
   ]);
   await page.goto(`/projects/${project.id}/tickets/${ticket.id}`);
-  await page.getByRole("link", { name: "Open epic", exact: true }).click();
+  await page.getByRole("link", { name: "Open epic Ship the outcome", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Ship the outcome", exact: true })).toBeVisible();
+});
+
+test("the selection toolbar adds and removes an Epic without touching each ticket's others", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = projectSchema.pick({ id: true, workspaceId: true }).parse(
+    await (
+      await page.request.post("/api/v1/projects", {
+        data: { key: "EPICBULK", name: "Epic selection" },
+      })
+    ).json(),
+  );
+  const newEpic = async (title: string) =>
+    z.object({ id: z.uuid() }).parse(
+      await (
+        await page.request.post(`/api/v1/workspaces/${project.workspaceId}/epics`, {
+          data: { title },
+        })
+      ).json(),
+    ).id;
+  const theirs = await newEpic("Selection first"),
+    added = await newEpic("Selection second");
+  for (const [title, epicIds] of [
+    ["Holds one", [theirs]],
+    ["Holds none", []],
+  ] as const)
+    await page.request.post(`/api/v1/projects/${project.id}/tickets`, { data: { title, epicIds } });
+  const memberships = async () =>
+    Object.fromEntries(
+      z
+        .object({ items: z.array(z.object({ title: z.string(), epicIds: z.array(z.string()) })) })
+        .parse(await (await page.request.get(`/api/v1/projects/${project.id}/tickets`)).json())
+        .items.map((ticket) => [ticket.title, ticket.epicIds]),
+    );
+  await page.goto(`/projects/${project.id}`);
+  const toolbar = page.getByRole("region", { name: "Selected tickets", exact: true }),
+    epics = toolbar.getByRole("combobox", { name: "Epic", exact: true }),
+    option = (name: string) => page.getByRole("option", { name, exact: true });
+  const selectAll = () =>
+    page.getByRole("checkbox", { name: "Select all displayed tickets" }).click();
+  await selectAll();
+  await epics.click();
+  await expect(option("Selection first")).toHaveAttribute("aria-checked", "mixed");
+  await option("Selection second").click();
+  await page.keyboard.press("Escape");
+  await expect(toolbar).toHaveCount(0);
+  expect(await memberships()).toEqual({ "Holds one": [theirs, added], "Holds none": [added] });
+  await selectAll();
+  await epics.click();
+  await option("Selection second").click();
+  await page.keyboard.press("Escape");
+  await expect(toolbar).toHaveCount(0);
+  expect(await memberships()).toEqual({ "Holds one": [theirs], "Holds none": [] });
 });

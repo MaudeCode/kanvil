@@ -168,7 +168,7 @@ export const families: readonly Family[] = [
       "apps/server/src/consumers.test.ts": 4,
       "apps/server/src/custom-fields.test.ts": 8,
       "apps/server/src/domain.test.ts": 78,
-      "apps/server/src/epics.test.ts": 15,
+      "apps/server/src/epics.test.ts": 17,
       "apps/server/src/foundation.test.ts": 7,
       "apps/server/src/imports.test.ts": 9,
       "apps/server/src/invitations.test.ts": 10,
@@ -296,8 +296,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "epics.spec.ts",
-    2,
-    "Epic assignment, workspace detail navigation, conflict-safe editing, discussion persistence, ticket-list separation and member-preview keyboard/focus behavior in the real DOM.",
+    3,
+    "Epic assignment to one ticket and a selection, workspace detail navigation, conflict-safe editing, discussion persistence, ticket-list separation and member-preview keyboard/focus behavior in the real DOM.",
   ),
   spec(
     "import-export.spec.ts",

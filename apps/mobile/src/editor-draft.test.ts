@@ -48,6 +48,7 @@ function makeTicket(overrides: Partial<Ticket> = {}): Ticket {
     scopes: ["app"],
     assigneeId: null,
     parentId: null,
+    epicIds: [],
     epicId: null,
     automationReady: false,
     holdReason: null,

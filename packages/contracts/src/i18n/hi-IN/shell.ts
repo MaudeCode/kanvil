@@ -180,6 +180,7 @@ export default {
     difficulty: "कठिनाई",
     kind: "प्रकार",
     assigneeId: "असाइनी",
+    epicIds: "एपिक",
     startAt: "आरंभ",
     dueAt: "नियत",
     createdAt: "बनाया गया",

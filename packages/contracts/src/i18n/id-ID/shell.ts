@@ -174,6 +174,7 @@ export default {
     difficulty: "Tingkat kesulitan",
     kind: "Jenis",
     assigneeId: "Penerima tugas",
+    epicIds: "Epik",
     startAt: "Mulai",
     dueAt: "Tenggat",
     createdAt: "Dibuat",

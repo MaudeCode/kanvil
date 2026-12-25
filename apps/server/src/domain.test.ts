@@ -1945,6 +1945,7 @@ describe("ticket operations on PostgreSQL", () => {
       "automationReady",
       "difficulty",
       "epicId",
+      "epicIds",
       "id",
       "key",
       "kind",

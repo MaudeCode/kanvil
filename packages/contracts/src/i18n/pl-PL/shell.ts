@@ -222,6 +222,7 @@ export default {
     difficulty: "Trudność",
     kind: "Rodzaj",
     assigneeId: "Osoba przypisana",
+    epicIds: "Epik",
     startAt: "Początek",
     dueAt: "Termin",
     createdAt: "Utworzono",
