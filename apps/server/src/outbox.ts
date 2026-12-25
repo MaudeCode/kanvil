@@ -34,7 +34,7 @@ import {
   subscriptions,
   tickets,
 } from "./schema.ts";
-import { json, type Context } from "./domain.ts";
+import { json, ticketUrl, type Context } from "./domain.ts";
 import { sendIssueSync } from "./issue-sync.ts";
 import { readSettings } from "./delivery-operations.ts";
 import { driverFor, readRepositorySettings } from "./repository-operations.ts";
@@ -212,10 +212,9 @@ function compose(config: Config, row: Row): Message {
         : row.actorName
           ? `${label} by ${row.actorName}`
           : label,
-    url: new URL(
-      `/projects/${event.projectId}${event.ticketId ? `/tickets/${event.ticketId}` : ""}`,
-      config.KANVIL_URL,
-    ).href,
+    url: event.ticketId
+      ? ticketUrl(config.KANVIL_URL, event.projectId, event.ticketId)
+      : new URL(`/projects/${event.projectId}`, config.KANVIL_URL).href,
   };
 }
 // Chat formats render mentions; a zero-width space keeps ticket text from pinging anyone.

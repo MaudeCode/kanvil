@@ -3,7 +3,7 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
 import { ApiError, operations, isOperation, scopes, type Operation } from "@kanvil/contracts";
 import { requestAgent } from "@kanvil/contracts/agents";
-import { errorEnvelope, type Actor, type Domain } from "./domain.ts";
+import { errorEnvelope, ticketUrl, type Actor, type Domain } from "./domain.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { applicationVersion } from "./version.ts";
@@ -42,16 +42,23 @@ const echoedFields = (name: Operation) => {
 };
 const isEmpty = (value: unknown) =>
   value === null || (typeof value === "object" && Object.keys(value).length === 0);
-// Shrinks an operation's result for an agent: tickets lose `echoed` fields, and objects lose keys
-// that say nothing. Only tickets have `acceptanceCriteria`; a project keeps its `description`.
-const compact = (value: unknown, echoed: string[]): unknown => {
-  if (Array.isArray(value)) return value.map((item) => compact(item, echoed));
+// Every view of a ticket has these keys, and no other object in a result has them all.
+const isTicket = (value: object): value is { projectId: string; id: string } =>
+  ["id", "key", "number", "projectId", "stateId"].every((key) => key in value);
+// Shapes an operation's result for an agent: tickets gain their web `url` and lose `echoed` fields,
+// and objects lose keys that say nothing. A project has no `acceptanceCriteria`, so it keeps its
+// `description`.
+const compact = (value: unknown, echoed: string[], baseUrl: string): unknown => {
+  if (Array.isArray(value)) return value.map((item) => compact(item, echoed, baseUrl));
   if (typeof value !== "object" || value === null) return value;
   const dropped = "acceptanceCriteria" in value ? echoed : [];
+  const linked = isTicket(value)
+    ? { url: ticketUrl(baseUrl, value.projectId, value.id), ...value }
+    : value;
   return Object.fromEntries(
-    Object.entries(value)
+    Object.entries(linked)
       .filter(([key]) => !dropped.includes(key))
-      .map(([key, field]) => [key, compact(field, echoed)] as const)
+      .map(([key, field]) => [key, compact(field, echoed, baseUrl)] as const)
       .filter(([, field]) => !isEmpty(field)),
   );
 };
@@ -132,7 +139,11 @@ export function createMcp(
       refuseUnknownKeys(name, input);
       if (limited && operations[name].method !== "GET") limitWrite(identity.ownerId);
       const value = agentView(name) ? { view: "summary", ...input } : input;
-      return compact(await domain.execute(name, value, identity), echoedFields(name));
+      return compact(
+        await domain.execute(name, value, identity),
+        echoedFields(name),
+        config.KANVIL_URL,
+      );
     };
     // Separate tools, so a client permission rule can allow reads without allowing deletes.
     const runner = (write: boolean) => (args: { name: string; input: Record<string, unknown> }) =>

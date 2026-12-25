@@ -268,6 +268,9 @@ export function json(value: unknown): unknown {
     ),
   );
 }
+// A ticket's page in the web app. It uses the ID, which survives a project move or a new key prefix.
+export const ticketUrl = (baseUrl: string, projectId: string, ticketId: string) =>
+  new URL(`/projects/${projectId}/tickets/${ticketId}`, baseUrl).href;
 export const complete = (status: string) => closedStates.some((closed) => closed === status);
 // Only a trusted writer can clear the hold that intake creation forces.
 export const intakeQuarantined = (ticket: Pick<Ticket, "holdReason">) =>
