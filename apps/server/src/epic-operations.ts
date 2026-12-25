@@ -5,7 +5,6 @@ import {
   eq,
   getTableColumns,
   inArray,
-  isNotNull,
   isNull,
   ne,
   not,
@@ -13,11 +12,11 @@ import {
   type SQL,
 } from "drizzle-orm";
 import type { ParsedInput } from "@kanvil/contracts";
-import { epics, epicComments, projects, tickets, workspaceMembers } from "./schema.ts";
+import { epics, epicComments, projects, ticketEpics, tickets, workspaceMembers } from "./schema.ts";
 import { assertVersion, can, fail, one, workspace, type Context, type Handlers } from "./domain.ts";
 import { accessibleProjectRows } from "./project-access.ts";
 import { listEpicCommentWindow } from "./discussion.ts";
-import { labelOrder, openTicket, collectionPage } from "./ticket-operations.ts";
+import { labelOrder, openTicket, collectionPage, inEpic } from "./ticket-operations.ts";
 import { user } from "./auth-schema.ts";
 import { publishWorkspace } from "./workspace-operations.ts";
 
@@ -41,15 +40,14 @@ async function epicRollups(ctx: Context, where: SQL | undefined, list?: ParsedIn
   const { description, acceptanceCriteria, ...summary } = getTableColumns(epics);
   const rollup = ctx.db
     .select({
-      epicId: tickets.epicId,
+      epicId: ticketEpics.epicId,
       open: sql<number>`count(*) FILTER (WHERE ${openTicket})`.as("open"),
       closed: sql<number>`count(*) FILTER (WHERE NOT (${openTicket}))`.as("closed"),
     })
-    .from(tickets)
-    .where(
-      and(isNotNull(tickets.epicId), eq(tickets.archived, false), await inReadableProjects(ctx)),
-    )
-    .groupBy(tickets.epicId)
+    .from(ticketEpics)
+    .innerJoin(tickets, eq(tickets.id, ticketEpics.ticketId))
+    .where(and(eq(tickets.archived, false), await inReadableProjects(ctx)))
+    .groupBy(ticketEpics.epicId)
     .as("rollup");
   return ctx.db
     .select({
@@ -173,9 +171,12 @@ export const epicHandlers: Pick<
     if (input.allowOtherWorkspaces === false && current.allowOtherWorkspaces) {
       const [outside] = await ctx.db
         .select({ count: count() })
-        .from(tickets)
+        .from(ticketEpics)
+        .innerJoin(tickets, eq(tickets.id, ticketEpics.ticketId))
         .innerJoin(projects, eq(projects.id, tickets.projectId))
-        .where(and(eq(tickets.epicId, current.id), ne(projects.workspaceId, current.workspaceId)));
+        .where(
+          and(eq(ticketEpics.epicId, current.id), ne(projects.workspaceId, current.workspaceId)),
+        );
       if (outside?.count)
         fail(
           409,
@@ -209,10 +210,7 @@ export const epicHandlers: Pick<
   },
   async list_epic_tickets(ctx, input) {
     const epic = one(await ctx.db.select().from(epics).where(ownEpic(ctx, input.epicId)));
-    const members = and(
-        eq(tickets.epicId, epic.id),
-        archivedFilter(input.archived, tickets.archived),
-      ),
+    const members = and(inEpic(ctx, epic.id), archivedFilter(input.archived, tickets.archived)),
       readable = await inReadableProjects(ctx);
     const restrictedCount =
       ctx.collection?.after?.restrictedCount ??

@@ -179,6 +179,7 @@ export default {
     difficulty: "Zorluk",
     kind: "Tür",
     assigneeId: "Atanan",
+    epicIds: "Epik",
     startAt: "Başlangıç",
     dueAt: "Bitiş",
     createdAt: "Oluşturma",

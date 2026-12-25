@@ -48,6 +48,7 @@ import {
   relations,
   resources,
   subscriptions,
+  ticketEpics,
   tickets,
   timeEntries,
   workspaceLabels,
@@ -165,8 +166,9 @@ async function exportBundle(ctx: Context) {
       content: "epics",
       count: one(
         await ctx.db
-          .select({ count: countDistinct(tickets.epicId) })
-          .from(tickets)
+          .select({ count: countDistinct(ticketEpics.epicId) })
+          .from(ticketEpics)
+          .innerJoin(tickets, eq(tickets.id, ticketEpics.ticketId))
           .where(eq(tickets.projectId, current.id)),
       ).count,
       reason: "Epics belong to the workspace; imported tickets start outside any Epic.",

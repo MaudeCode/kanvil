@@ -33,6 +33,7 @@ const optB = "30000000-0000-4000-8000-000000000002";
 const optC = "30000000-0000-4000-8000-000000000003";
 const optRemoved = "30000000-0000-4000-8000-000000000099";
 const epicId = "40000000-0000-4000-8000-000000000001";
+const otherEpicId = "40000000-0000-4000-8000-000000000002";
 const uploadA = "50000000-0000-4000-8000-000000000001";
 const uploadB = "50000000-0000-4000-8000-000000000002";
 
@@ -157,6 +158,7 @@ function makeTicket(overrides: Partial<Ticket> = {}): Ticket {
     scopes: ["contracts"],
     assigneeId: "user-1",
     parentId: null,
+    epicIds: [],
     epicId: null,
     automationReady: false,
     holdReason: null,
@@ -194,6 +196,18 @@ it("retains original ticket base values in saved drafts across serialization", (
   const restored = ticketDraftSchema.parse(JSON.parse(JSON.stringify(created)));
   expect(restored.base).toEqual(created.fields);
   expect(restored.version).toBe(1);
+});
+
+it("keeps the Epic of a draft saved when a ticket could hold only one", () => {
+  const draft = createTicketDraft(makeTicket());
+  const { epicIds: _epicIds, ...saved } = draft.fields;
+  const restored = ticketDraftSchema.parse({
+    ...draft,
+    fields: { ...saved, epicId },
+    base: { ...saved, epicId: null },
+  });
+  expect(restored.fields.epicIds).toEqual([epicId]);
+  expect(restored.base?.epicIds).toEqual([]);
 });
 
 describe("three-way draft merge matrix", () => {
@@ -267,6 +281,7 @@ describe("three-way draft merge matrix", () => {
         labels: ["web", "mobile"],
         // Reordered identical scopes should not conflict
         scopes: ["contracts"],
+        epicIds: [epicId],
         // Removed optB, added optC
         customFields: { ...draft.fields.customFields, [fieldMultiId]: [optA, optC] },
       },
@@ -277,6 +292,9 @@ describe("three-way draft merge matrix", () => {
       labels: ["web", "ux", "api"],
       // Server added "server" scope
       scopes: ["contracts", "server"],
+      // Someone else added the ticket to another Epic
+      epicIds: [otherEpicId],
+      epicId: otherEpicId,
       // Server removed optA from multiselect
       customFields: { ...v1.customFields, [fieldMultiId]: [optB] },
     });
@@ -285,6 +303,7 @@ describe("three-way draft merge matrix", () => {
     expect(result.conflicts).toEqual([]);
     expect(result.merged.labels).toEqual(["web", "api", "mobile"]);
     expect(result.merged.scopes).toEqual(["contracts", "server"]);
+    expect(result.merged.epicIds).toEqual([otherEpicId, epicId]);
     expect(result.merged.customFields[fieldMultiId]).toEqual([optC]);
 
     // Required multiselect emptied by concurrent removals escalates to a conflict
@@ -484,8 +503,8 @@ describe("three-way draft merge matrix", () => {
   });
 
   it("preserves legacy drafts without a base, upgrades matching versions, and requires review on diverged diffs", () => {
-    const v1 = makeTicket({ epicId });
-    // Legacy draft saved before base, epicId, stateId, dates, and customFields existed
+    const v1 = makeTicket({ epicIds: [epicId], epicId });
+    // Legacy draft saved before base, epicIds, stateId, dates, and customFields existed
     const legacy = ticketDraftSchema.parse({
       version: 1,
       fields: {
@@ -516,7 +535,7 @@ describe("three-way draft merge matrix", () => {
     expect(sameVersion.merged.stateId).toBe(stateTodo);
 
     // Diverged version without base: identical fields auto-merge, differing fields require review
-    const v2 = makeTicket({ version: 2, epicId, priority: "high" });
+    const v2 = makeTicket({ version: 2, epicIds: [epicId], epicId, priority: "high" });
     const diverged = mergeTicketDraft(legacy, v2, { customFields: customFieldDefs });
     expect(diverged.diverged).toBe(true);
     expect(diverged.missingBase).toBe(true);
@@ -530,7 +549,7 @@ describe("three-way draft merge matrix", () => {
       expect.arrayContaining([
         "title",
         "priority",
-        "epicId",
+        "epicIds",
         "schedule",
         `customField:${fieldTextId}`,
       ]),

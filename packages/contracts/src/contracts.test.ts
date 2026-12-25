@@ -201,6 +201,40 @@ describe("agent write contracts", () => {
       operations.create_ticket.input.safeParse({ projectId: "p", title: " \n\r\n " }).success,
     ).toBe(false);
   });
+  it("takes a ticket's Epics as a set or through the single-Epic alias, never both", () => {
+    const ref = { ticketId: "t", expectedVersion: 1 };
+    const ids = Array.from(
+      { length: 51 },
+      (_, index) => `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    );
+    const [first, second] = ids;
+    const writes = [
+      (fields: object) =>
+        operations.create_ticket.input.safeParse({ projectId: "p", title: "A", ...fields }),
+      (fields: object) =>
+        operations.create_tickets.input.safeParse({
+          projectId: "p",
+          tickets: [{ ref: "a", title: "A", ...fields }],
+        }),
+      (fields: object) =>
+        operations.update_ticket.input.safeParse({ projectId: "p", ...ref, changes: fields }),
+      (fields: object) =>
+        operations.bulk_update_tickets.input.safeParse({
+          projectId: "p",
+          tickets: [ref],
+          changes: fields,
+        }),
+    ];
+    for (const write of writes) {
+      expect(JSON.stringify(write({ epicIds: [first, second, first] }).data)).toContain(
+        `"epicIds":${JSON.stringify([first, second])}`,
+      );
+      expect(write({ epicId: null }).success).toBe(true);
+      expect(write({ epicId: first, epicIds: [first] }).success).toBe(false);
+      expect(write({ epicIds: ids.slice(1) }).success).toBe(true);
+      expect(write({ epicIds: ids }).success).toBe(false);
+    }
+  });
   it("rejects duplicate tickets in an atomic bulk edit and unbounded searches", () => {
     expect(
       operations.bulk_update_tickets.input.safeParse({

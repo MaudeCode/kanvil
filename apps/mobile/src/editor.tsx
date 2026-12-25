@@ -121,8 +121,8 @@ function formatConflictValue(
     }
     case "parentId":
       return typeof value === "string" && value ? value : t("ticket.picker.noParent");
-    case "epicId":
-      return typeof value === "string" && value ? value : t("ticket.property.noEpic");
+    case "epicIds":
+      return isStringList(value) && value.length ? value.join(", ") : t("ticket.property.noEpic");
     case "labels":
     case "scopes": {
       const tags = isStringList(value) ? value : [];

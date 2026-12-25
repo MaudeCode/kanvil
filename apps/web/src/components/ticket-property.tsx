@@ -12,6 +12,7 @@ import {
   Type,
   ChartNoAxesColumnIncreasing,
   Check,
+  Minus,
   CircleDot,
   CircleUserRound,
   Flag,
@@ -95,10 +96,12 @@ export type PropertyValues = {
   kind: Ticket["kind"];
   difficulty: Ticket["difficulty"];
   assignee: string | null;
-  epic: string | null;
+  epic: string[];
 };
 export type PropertyName = keyof PropertyValues;
-// The order every property toolbar and menu lists them in. An Epic is set per ticket only.
+// Properties that hold one value; a ticket's Epics are a set with an editor of their own.
+export type ChoiceName = Exclude<PropertyName, "epic">;
+// The order every property toolbar and menu lists them in.
 export const propertyOrder = ticketPropertyOrder;
 export const propertyLabels = labelTable<PropertyName>([...propertyOrder, "epic"], (property) =>
   t(`ticket.property.${property}`),
@@ -117,18 +120,18 @@ const readers: { [P in PropertyName]: (ticket: TicketListRow) => PropertyValues[
   kind: (ticket) => ticket.kind,
   difficulty: (ticket) => ticket.difficulty,
   assignee: (ticket) => ticket.assigneeId,
-  epic: (ticket) => ticket.epicId,
+  epic: (ticket) => ticket.epicIds,
 };
 export function propertyOf<P extends PropertyName>(ticket: TicketListRow, property: P) {
   return readers[property](ticket);
 }
 // A ticket edit as update_ticket takes it: a state is written by ID, never cleared.
 // An edit as clients send it. Custom field changes name only some fields; null clears one.
-export type TicketChange = Omit<Partial<Ticket>, "stateId" | "customFields"> & {
+export type TicketChange = Omit<Partial<Ticket>, "stateId" | "epicId" | "customFields"> & {
   stateId?: string;
   customFields?: Record<string, StoredValue | null>;
 };
-// The ticket change that sets a property; only the assignee is stored under another name.
+// The ticket change that sets a property.
 const writers: {
   [P in PropertyName]: (value: PropertyValues[P]) => Omit<TicketChange, "customFields">;
 } = {
@@ -140,7 +143,7 @@ const writers: {
   kind: (kind) => ({ kind }),
   difficulty: (difficulty) => ({ difficulty }),
   assignee: (assigneeId) => ({ assigneeId }),
-  epic: (epicId) => ({ epicId }),
+  epic: (epicIds) => ({ epicIds }),
 };
 export function propertyChange<P extends PropertyName>(property: P, value: PropertyValues[P]) {
   return writers[property](value);
@@ -209,28 +212,49 @@ function workspaceEpics(workspaceId: string, enabled: boolean) {
     },
   });
 }
+// Every Epic of a ticket. `stacked` gives each an equal share of the height, beside its link.
 function EpicValue({
   projectId,
   value,
-  iconOnly,
+  iconOnly = false,
+  stacked = false,
 }: {
   projectId: string;
-  value: string | null;
-  iconOnly: boolean;
+  value: readonly string[];
+  iconOnly?: boolean;
+  stacked?: boolean;
 }) {
-  const { epics } = useEpics(projectId, !!value),
-    title = epicLabel(epics.find((epic) => epic.id === value));
+  const { epics } = useEpics(projectId, value.length > 0);
+  const item = (id: string | null) => {
+    const title = epicLabel(epics.find((epic) => epic.id === id));
+    return (
+      <span
+        key={id}
+        className={cn(
+          "inline-flex max-w-full min-w-0 items-center gap-1.5",
+          stacked && "min-h-7 flex-1",
+          !id && "text-muted-foreground",
+        )}
+        title={title}
+      >
+        <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        {!iconOnly && (
+          <span dir="auto" className="truncate">
+            {id ? (title ?? t("ticket.property.epic")) : t("ticket.property.noEpic")}
+          </span>
+        )}
+      </span>
+    );
+  };
+  if (!value.length) return item(null);
   return (
     <span
-      className={cn("inline-flex min-w-0 items-center gap-1.5", !value && "text-muted-foreground")}
-      title={title}
-    >
-      <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-      {!iconOnly && (
-        <span dir="auto" className="truncate">
-          {value ? (title ?? t("ticket.property.epic")) : t("ticket.property.noEpic")}
-        </span>
+      className={cn(
+        "flex min-w-0",
+        stacked ? "flex-col items-start self-stretch" : "flex-wrap items-center gap-x-2.5 gap-y-1",
       )}
+    >
+      {value.map(item)}
     </span>
   );
 }
@@ -322,10 +346,9 @@ export function PropertyValue({
 type Option<V> = { value: V; label: string; keywords?: string[] };
 type Member = { userId: string; name: string; email: string };
 const optionsFor: {
-  [P in PropertyName]: (
+  [P in ChoiceName]: (
     members: Member[],
     workflow: Output<"list_workflow_states">,
-    epics: EpicOption[],
   ) => Option<PropertyValues[P]>[];
 } = {
   // A server without workflows offers the categories themselves.
@@ -355,14 +378,8 @@ const optionsFor: {
       keywords: [member.email],
     })),
   ],
-  epic: (_, __, epics) => [
-    { value: null, label: t("ticket.property.noEpic") },
-    ...epics
-      .filter((epic) => !epic.archived)
-      .map((epic) => ({ value: epic.id, label: epicLabel(epic) ?? epic.title })),
-  ],
 };
-export function usePropertyOptions<P extends PropertyName>(
+export function usePropertyOptions<P extends ChoiceName>(
   property: P,
   projectId: string,
   enabled: boolean,
@@ -378,12 +395,10 @@ export function usePropertyOptions<P extends PropertyName>(
   });
   const workflow =
     useWorkflow(projectId, enabled && property === "status" && !workspaceId).data ?? [];
-  const { epics } = useEpics(projectId, enabled && property === "epic");
   return optionsFor[property](
     (workspaceId ? workspaceMembers.data?.filter((member) => !member.disabled) : members.data) ??
       [],
     workflow,
-    epics,
   );
 }
 
@@ -404,48 +419,61 @@ const triggerClass = {
   row: "max-w-full min-w-0 justify-start font-normal h-7 w-full px-2",
   cell: "max-w-full min-w-0 justify-start font-normal -mx-1.5 h-6 px-1.5",
 };
-export function PropertyRow({ label, children }: { label: string; children: ReactNode }) {
+// `top` keeps the label beside the first line of a value that takes several.
+export function PropertyRow({
+  label,
+  top = false,
+  children,
+}: {
+  label: string;
+  top?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <div className="grid grid-cols-[80px_minmax(0,1fr)] items-center gap-2">
-      <span className="text-xs text-muted-foreground">{label}</span>
+    <div
+      className={cn(
+        "grid grid-cols-[80px_minmax(0,1fr)] gap-2",
+        top ? "items-start" : "items-center",
+      )}
+    >
+      <span className={cn("text-xs text-muted-foreground", top && "leading-7 max-md:leading-11")}>
+        {label}
+      </span>
       {children}
     </div>
   );
 }
-// Linear-style property picker: a trigger showing the current value and a searchable command list.
-export function TicketProperty<P extends PropertyName>({
-  property,
-  value,
-  onChange,
-  projectId = "",
-  workspaceId,
-  disabled = false,
-  variant = "pill",
-  iconOnly = false,
-  align = "start",
-  ariaLabel,
-  mixed = false,
-  className,
-  children,
-}: {
-  property: P;
-  value: PropertyValues[P];
-  onChange: (value: PropertyValues[P]) => void;
+type PropertyControl = {
   projectId?: string;
-  workspaceId?: string;
   disabled?: boolean;
   variant?: "pill" | "row" | "cell";
-  iconOnly?: boolean;
   align?: "start" | "end";
   // Names the trigger when several pickers for the same property share a page.
   ariaLabel?: string;
-  // The value differs across a selection: nothing is marked current and every choice applies.
-  mixed?: boolean;
   className?: string;
+  // Replaces the value on the trigger.
   children?: ReactNode;
+};
+// The trigger and popover every property picker opens from.
+function PropertyPopover({
+  label,
+  shown,
+  open,
+  onOpenChange,
+  top = false,
+  disabled = false,
+  variant = "pill",
+  align = "start",
+  ariaLabel = label,
+  className,
+  children,
+}: Omit<PropertyControl, "projectId"> & {
+  label: string;
+  shown: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  top?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const label = propertyLabels[property];
   const trigger = (
     <PopoverTrigger
       disabled={disabled}
@@ -454,80 +482,218 @@ export function TicketProperty<P extends PropertyName>({
           variant="ghost"
           size={variant === "cell" ? "xs" : "sm"}
           role="combobox"
-          aria-label={ariaLabel ?? label}
+          aria-label={ariaLabel}
           aria-expanded={open}
           className={cn(triggerClass[variant], className)}
         />
       }
     >
-      {children ?? (
-        <PropertyValue
-          {...pair(property, value)}
-          projectId={projectId}
-          workspaceId={workspaceId}
-          iconOnly={iconOnly}
-        />
-      )}
+      {shown}
     </PopoverTrigger>
   );
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      {variant === "row" ? <PropertyRow label={label}>{trigger}</PropertyRow> : trigger}
+    <Popover open={open} onOpenChange={onOpenChange}>
+      {variant === "row" ? (
+        <PropertyRow label={label} top={top}>
+          {trigger}
+        </PropertyRow>
+      ) : (
+        trigger
+      )}
       <PopoverContent align={align} className="w-60 p-0">
-        {open && (
-          <PropertyChoices
-            property={property}
-            value={value}
-            projectId={projectId}
-            workspaceId={workspaceId}
-            mixed={mixed}
-            onPick={(next) => {
-              setOpen(false);
-              if (mixed || next !== value) onChange(next);
-            }}
-          />
-        )}
+        {open && children}
       </PopoverContent>
     </Popover>
   );
 }
-// A ticket's Epic, for those who can read its workspace's Epics or another workspace's that allow it.
+// Linear-style property picker: a trigger showing the current value and a searchable command list.
+export function TicketProperty<P extends ChoiceName>({
+  property,
+  value,
+  onChange,
+  projectId = "",
+  workspaceId,
+  iconOnly = false,
+  mixed = false,
+  children,
+  ...control
+}: PropertyControl & {
+  property: P;
+  value: PropertyValues[P];
+  onChange: (value: PropertyValues[P]) => void;
+  workspaceId?: string;
+  iconOnly?: boolean;
+  // The value differs across a selection: nothing is marked current and every choice applies.
+  mixed?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <PropertyPopover
+      {...control}
+      label={propertyLabels[property]}
+      open={open}
+      onOpenChange={setOpen}
+      shown={
+        children ?? (
+          <PropertyValue
+            {...pair(property, value)}
+            projectId={projectId}
+            workspaceId={workspaceId}
+            iconOnly={iconOnly}
+          />
+        )
+      }
+    >
+      <PropertyChoices
+        property={property}
+        value={value}
+        projectId={projectId}
+        workspaceId={workspaceId}
+        mixed={mixed}
+        onPick={(next) => {
+          setOpen(false);
+          if (mixed || next !== value) onChange(next);
+        }}
+      />
+    </PropertyPopover>
+  );
+}
+// The Epics to join and leave. An edit names only what changed, so it keeps Epics that were added
+// meanwhile and those that only some tickets of a selection hold.
+export type EpicEdit = { add: string[]; remove: string[] };
+export const editEpics = (epicIds: readonly string[], { add, remove }: EpicEdit) => [
+  ...epicIds.filter((id) => !remove.includes(id)),
+  ...add.filter((id) => !epicIds.includes(id)),
+];
+// A ticket's Epics, for those who can read its workspace's Epics or another workspace's that allow
+// it. Choices toggle and apply together when the popover closes.
 export function EpicProperty({
-  projectId,
-  ...props
-}: Omit<Parameters<typeof TicketProperty<"epic">>[0], "property">) {
+  projectId = "",
+  value,
+  some = [],
+  onChange,
+  children,
+  ...control
+}: PropertyControl & {
+  value: readonly string[];
+  // Epics that only part of a selection belongs to.
+  some?: readonly string[];
+  onChange: (edit: EpicEdit) => void;
+}) {
   // Enabled even without a value: Epics of other workspaces decide whether a direct project member
   // outside this workspace sees the property at all.
-  const { readable, epics } = useEpics(projectId ?? ""),
-    projectWorkspaceId = useProject(projectId ?? "").data?.workspaceId;
-  // An Epic of another workspace opens there.
-  const workspaceId =
-    epics.find((epic) => epic.id === props.value)?.workspaceId ?? projectWorkspaceId;
+  const { readable, epics } = useEpics(projectId),
+    [open, setOpen] = useState(false),
+    [draft, setDraft] = useState<ReadonlyMap<string, boolean>>(new Map());
   if (!readable) return null;
+  const { variant = "pill" } = control,
+    attached = [...value, ...some],
+    label = propertyLabels.epic,
+    noEpic = t("ticket.property.noEpic"),
+    checked = (id: string): boolean | "mixed" =>
+      draft.get(id) ?? (value.includes(id) || (some.includes(id) ? "mixed" : false));
+  function toggle(next: boolean) {
+    setOpen(next);
+    if (next) return setDraft(new Map());
+    const edit = {
+      add: [...draft].flatMap(([id, on]) => (on && !value.includes(id) ? [id] : [])),
+      remove: [...draft].flatMap(([id, on]) => (!on && attached.includes(id) ? [id] : [])),
+    };
+    if (edit.add.length || edit.remove.length) onChange(edit);
+  }
+  // An archived Epic takes no new tickets, but one that holds this ticket can still be left. So can
+  // an Epic the reader cannot open, which has no title here.
+  const choices = [
+    ...epics.filter((epic) => !epic.archived || attached.includes(epic.id)),
+    ...attached
+      .filter((id) => !epics.some((epic) => epic.id === id))
+      .map((id) => ({ id, title: label, archived: false })),
+  ];
   return (
-    <div className="flex min-w-0 items-center gap-1">
-      <div className="min-w-0 flex-1">
-        <TicketProperty property="epic" projectId={projectId ?? ""} {...props} />
-      </div>
-      {props.variant === "row" && props.value && workspaceId && (
-        <IconButton
-          label={t("detail.epic.open")}
-          size="icon-sm"
-          render={
-            <Link
-              to="/workspaces/$workspaceId/epics/$epicId"
-              params={{ workspaceId, epicId: props.value }}
-            />
+    <div className="flex min-w-0 gap-1">
+      <div className="grid min-w-0 flex-1">
+        <PropertyPopover
+          {...control}
+          label={label}
+          open={open}
+          onOpenChange={toggle}
+          top={value.length > 1}
+          className={cn(
+            variant === "row" && "h-auto min-h-7 self-stretch py-0",
+            variant === "cell" && "h-auto min-h-6",
+            variant === "pill" && "h-auto min-h-7 max-w-96 py-1",
+            control.className,
+          )}
+          shown={
+            children ?? (
+              <EpicValue projectId={projectId} value={value} stacked={variant === "row"} />
+            )
           }
         >
-          <ExternalLink />
-        </IconButton>
+          <ChoiceList
+            placeholder={t("ticket.property.set", { label })}
+            searchLabel={t("ticket.property.search", { label })}
+            choices={[
+              {
+                value: "",
+                label: noEpic,
+                node: <EpicValue projectId={projectId} value={[]} />,
+                checked: !attached.length && ![...draft.values()].includes(true),
+              },
+              ...choices.map((epic) => ({
+                value: epic.id,
+                label: epicLabel(epic) ?? epic.title,
+                node: (
+                  <>
+                    <EpicValue projectId={projectId} value={[epic.id]} />
+                    {epic.archived && (
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {t("detail.page.archived")}
+                      </span>
+                    )}
+                  </>
+                ),
+                checked: checked(epic.id),
+              })),
+            ]}
+            onPick={(id) => {
+              if (id) return setDraft(new Map(draft).set(id, checked(id) !== true));
+              setOpen(false);
+              if (attached.length) onChange({ add: [], remove: attached });
+            }}
+          />
+        </PropertyPopover>
+      </div>
+      {variant === "row" && value.length > 0 && (
+        <div className="flex flex-col">
+          {value.map((id) => {
+            const epic = epics.find((item) => item.id === id);
+            return epic ? (
+              <IconButton
+                key={id}
+                label={t("detail.epic.open", { title: epicLabel(epic) })}
+                size="icon-sm"
+                render={
+                  // An Epic of another workspace opens there.
+                  <Link
+                    to="/workspaces/$workspaceId/epics/$epicId"
+                    params={{ workspaceId: epic.workspaceId, epicId: id }}
+                  />
+                }
+              >
+                <ExternalLink />
+              </IconButton>
+            ) : (
+              <span key={id} className="size-7 max-md:size-11" />
+            );
+          })}
+        </div>
       )}
     </div>
   );
 }
 // Extends the picker content so closed controls do not subscribe to option queries.
-function PropertyChoices<P extends PropertyName>({
+function PropertyChoices<P extends ChoiceName>({
   property,
   value,
   projectId,
@@ -574,7 +740,8 @@ function ChoiceList<V>({
   searchLabel,
   onPick,
 }: {
-  choices: (Option<V> & { node: ReactNode; checked: boolean })[];
+  // `mixed` marks a choice that only part of a selection holds.
+  choices: (Option<V> & { node: ReactNode; checked: boolean | "mixed" })[];
   placeholder: string;
   searchLabel: string;
   onPick: (value: V) => void;
@@ -594,22 +761,26 @@ function ChoiceList<V>({
         }}
       />
       <CommandList>
-        {choices.map((choice, index) => (
-          <CommandItem
-            key={String(choice.value)}
-            value={choice.label}
-            keywords={choice.keywords ?? []}
-            onSelect={() => onPick(choice.value)}
-          >
-            {choice.node}
-            {numbered && (
-              <kbd className="ml-auto text-[10px] text-muted-foreground" aria-hidden="true">
-                {index + 1}
-              </kbd>
-            )}
-            {choice.checked && <Check className={numbered ? "" : "ml-auto"} />}
-          </CommandItem>
-        ))}
+        {choices.map((choice, index) => {
+          const CheckIcon = choice.checked === "mixed" ? Minus : Check;
+          return (
+            <CommandItem
+              key={String(choice.value)}
+              value={choice.label}
+              keywords={choice.keywords ?? []}
+              aria-checked={choice.checked}
+              onSelect={() => onPick(choice.value)}
+            >
+              {choice.node}
+              {numbered && (
+                <kbd className="ml-auto text-[10px] text-muted-foreground" aria-hidden="true">
+                  {index + 1}
+                </kbd>
+              )}
+              {choice.checked && <CheckIcon className={numbered ? "" : "ml-auto"} />}
+            </CommandItem>
+          );
+        })}
         <CommandEmpty>{t("ticket.property.noMatches")}</CommandEmpty>
       </CommandList>
     </Command>
@@ -621,6 +792,8 @@ export function applyPatch<T extends TicketListRow>(
   row: T,
   { customFields, ...rest }: TicketChange,
 ): T {
+  // The server derives the first Epic; the cached row shows the same until it answers.
+  if (rest.epicIds) row = { ...row, epicId: rest.epicIds[0] ?? null };
   if (!customFields) return { ...row, ...rest };
   const values = { ...row.customFields };
   for (const [id, value] of Object.entries(customFields))
@@ -645,7 +818,7 @@ export function useTicketChange(ticket?: Pick<Ticket, "id" | "projectId" | "vers
         ...rest,
         ...(status === undefined ? {} : writers.status(status)),
         ...(assignee === undefined ? {} : { assigneeId: assignee }),
-        ...(epic === undefined ? {} : { epicId: epic }),
+        ...(epic === undefined ? {} : writers.epic(epic)),
       };
       // Long text belongs only to the detail cache, even during optimistic checklist edits.
       const { description: _description, acceptanceCriteria: _criteria, ...rowPatch } = patch;
@@ -778,10 +951,9 @@ export function TagsProperty({
       }}
     >
       {variant === "row" ? (
-        <div className="grid grid-cols-[80px_minmax(0,1fr)] items-start gap-2">
-          <span className="pt-1.5 text-xs text-muted-foreground">{label}</span>
+        <PropertyRow label={label} top>
           {trigger}
-        </div>
+        </PropertyRow>
       ) : (
         trigger
       )}

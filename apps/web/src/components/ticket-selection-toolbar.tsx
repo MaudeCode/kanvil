@@ -23,7 +23,7 @@ import {
   planRecoveryBulkBatches,
   runBulkTicketUpdate,
   type BulkBatch,
-  type BulkChanges,
+  type BulkEdit,
   type BulkProgress,
   type BulkRecovery,
 } from "../lib/bulk-edit.ts";
@@ -39,6 +39,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   CustomFieldProperty,
+  EpicProperty,
+  editEpics,
   TagsProperty,
   TicketProperty,
   useCustomFields,
@@ -124,13 +126,13 @@ export function TicketSelectionToolbar({
     }
   }
   function executeBatches({
-    changes,
+    edit,
     label,
     batches,
     priorCompletedIds = [],
     totalCount,
   }: {
-    changes: BulkChanges;
+    edit: BulkEdit;
     label: string;
     batches: BulkBatch[];
     priorCompletedIds?: readonly string[];
@@ -143,7 +145,7 @@ export function TicketSelectionToolbar({
           api,
           cache,
           projectId,
-          changes,
+          edit,
           label,
           batches,
           priorCompletedIds,
@@ -164,13 +166,14 @@ export function TicketSelectionToolbar({
       }
     });
   }
-  function apply(changes: TicketChange, label: string) {
+  function apply(changes: TicketChange | BulkEdit, label: string) {
     if (busy || incomplete || !selected.length) return;
+    const edit = typeof changes === "function" ? changes : () => changes;
     setRecovery(null);
     executeBatches({
-      changes,
+      edit,
       label,
-      batches: planInitialBulkBatches(selected),
+      batches: planInitialBulkBatches(selected, edit),
       totalCount: selected.length,
     });
   }
@@ -185,7 +188,7 @@ export function TicketSelectionToolbar({
       activeRecovery.completedIds.length +
       batches.reduce((sum, batch) => sum + batch.tickets.length, 0);
     executeBatches({
-      changes: activeRecovery.changes,
+      edit: activeRecovery.edit,
       label: activeRecovery.label,
       batches,
       priorCompletedIds: activeRecovery.completedIds,
@@ -202,6 +205,9 @@ export function TicketSelectionToolbar({
       selected.length > 0 &&
       selected.every((ticket) => ticket.status === "backlog" && !ticket.archived),
     archived = selected.length > 0 && selected.every((ticket) => ticket.archived);
+  const EpicIcon = propertyIcons.epic,
+    joined = [...new Set(selected.flatMap((ticket) => ticket.epicIds))],
+    commonEpics = joined.filter((id) => selected.every((ticket) => ticket.epicIds.includes(id)));
   const labels = selected.length
       ? shared(selected, (ticket) => ticket.labels.toSorted())
       : { value: [] as string[], mixed: false },
@@ -211,7 +217,7 @@ export function TicketSelectionToolbar({
   return (
     <div className="pointer-events-none fixed right-4 bottom-4 z-40 w-[100cqw] max-w-none md:right-10">
       <div
-        className="pointer-events-auto mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-lg animate-in fade-in-0 slide-in-from-bottom-4 duration-200"
+        className="pointer-events-auto mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-1 max-sm:gap-x-0 rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-lg animate-in fade-in-0 slide-in-from-bottom-4 duration-200"
         role="region"
         aria-label={t("ticket.selection.region")}
       >
@@ -283,6 +289,22 @@ export function TicketSelectionToolbar({
                 </TicketProperty>
               );
             })}
+            <EpicProperty
+              projectId={projectId}
+              value={commonEpics}
+              some={joined.filter((id) => !commonEpics.includes(id))}
+              disabled={controlsDisabled}
+              align="end"
+              onChange={(edit) =>
+                apply(
+                  (ticket) => ({ epicIds: editEpics(ticket.epicIds, edit) }),
+                  propertyLabels.epic,
+                )
+              }
+            >
+              <EpicIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className={wideText}>{propertyLabels.epic}</span>
+            </EpicProperty>
             <TagsProperty
               replace
               value={labels.value}

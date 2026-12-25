@@ -776,6 +776,29 @@ export const defaultOrder: Record<z.output<typeof ticketFilter>["sort"], "asc" |
 export const dueFilterLabels = labelTable(ticketFilter.shape.due.unwrap().options, (due) =>
   t(`common.due.${due}`),
 );
+// Every Epic the ticket belongs to: each of the project's workspace, or of another workspace when
+// that Epic allows other workspaces.
+export const epicLimit = 50;
+const epicIds = z
+  .array(z.uuid().toLowerCase())
+  .max(epicLimit)
+  .overwrite((ids) => [...new Set(ids)]);
+// Writes from clients that predate multiple Epics name the whole membership as one Epic or none.
+const epicWrite = {
+  epicId: z.uuid().toLowerCase().nullable().optional(),
+  epicIds: epicIds.optional(),
+};
+function rejectBothEpicFields(
+  value: { epicId?: string | null | undefined; epicIds?: string[] | undefined },
+  context: z.RefinementCtx,
+) {
+  if (value.epicId !== undefined && value.epicIds !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["epicIds"],
+      message: "Write epicIds or epicId, not both",
+    });
+}
 export const ticketFields = z
   .object({
     title: text.max(500).overwrite((value) => value.replace(/\s+/gu, " ")),
@@ -793,9 +816,7 @@ export const ticketFields = z
     scopes: tags,
     assigneeId: z.string().nullable(),
     parentId: z.uuid().nullable(),
-    // The one Epic the ticket belongs to: one of the project's workspace, or of another workspace
-    // when that Epic allows other workspaces.
-    epicId: z.uuid().nullable(),
+    epicIds,
     automationReady: z.boolean(),
     holdReason: z.string().trim().max(2000).nullable(),
     // Clients store a start as the beginning of the chosen day and a due date as its end, both in
@@ -808,6 +829,8 @@ export const ticketFields = z
   .strict();
 export const ticketChanges = ticketFields
   .partial()
+  .extend(epicWrite)
+  .superRefine(rejectBothEpicFields)
   .refine((value) => Object.keys(value).length > 0, "Provide at least one change");
 export const workspaceSchema = z.object({
   id: z.uuid(),
@@ -923,8 +946,8 @@ export const projectImpactSchema = z.object({
       mergedLabels: z.array(z.string()),
       subscriptions: count,
       invitations: count,
-      // Tickets that leave their Epic, which stays behind in the source workspace. Members of an
-      // Epic that allows other workspaces keep it.
+      // Tickets that leave at least one Epic, which stays behind in the source workspace. Members of
+      // an Epic that allows other workspaces keep it.
       epicTickets: count.default(0),
     })
     .nullable(),
@@ -985,6 +1008,8 @@ export type AccountImpact = z.output<typeof accountImpactSchema>;
 export const ticketSchema = z.object({
   ...ticketFields.shape,
   // Servers that predate start dates, workflows, custom fields, or Epics omit these fields.
+  epicIds: z.array(z.uuid()).default([]),
+  // The first of `epicIds`, for clients that predate multiple Epics.
   epicId: z.uuid().nullable().default(null),
   startAt: dueDate.nullable().default(null),
   stateId: z.uuid().nullable().default(null),
@@ -1031,6 +1056,7 @@ export const ticketSummarySchema = ticketSchema.pick({
   scopes: true,
   archived: true,
   automationReady: true,
+  epicIds: true,
   epicId: true,
   updatedAt: true,
   version: true,
@@ -2422,7 +2448,7 @@ const createTicketFields = {
   scopes: tags.default([]),
   assigneeId: z.string().nullable().default(null),
   parentId: z.uuid().nullable().default(null),
-  epicId: z.uuid().nullable().default(null),
+  ...epicWrite,
   automationReady: z.boolean().default(false),
   holdReason: z.string().trim().max(2000).nullable().default(null),
   archived: z.boolean().default(false),
@@ -2431,7 +2457,11 @@ const createTicketFields = {
   // Tickets that block the new one, by ID or key in any project the caller can read.
   blockedBy: z.array(id).max(blockerLimit).default([]),
 };
-const batchTicketItem = z.object({ ref: batchTicketRef, ...createTicketFields }).strict();
+const epicWriteNote = `\`epicIds\` lists every Epic the ticket belongs to (up to ${epicLimit}) and replaces the current set, so include the ones to keep; each is an Epic of the project's workspace, or of another workspace you belong to when that Epic allows other workspaces. \`epicId\` is the older single-Epic form: it replaces the whole set with that Epic, or with none for null, and cannot be combined with \`epicIds\`.`;
+const batchTicketItem = z
+  .object({ ref: batchTicketRef, ...createTicketFields })
+  .strict()
+  .superRefine(rejectBothEpicFields);
 const batchTickets = z
   .array(batchTicketItem)
   .min(1)
@@ -2771,7 +2801,7 @@ export const operations = {
     "POST",
     "/workspaces/{workspaceId}/epics",
     "write",
-    "Create an Epic that groups tickets from any project in the workspace, or with `allowOtherWorkspaces: true` also from projects in other workspaces. Add a ticket by setting `epicId` through create_ticket, update_ticket, or bulk_update_tickets. Membership has no effect on readiness, eligibility, or claims. Reuse requestId when retrying this write.",
+    "Create an Epic that groups tickets from any project in the workspace, or with `allowOtherWorkspaces: true` also from projects in other workspaces. A ticket can belong to several Epics: add it by including the Epic in `epicIds` through create_ticket, update_ticket, or bulk_update_tickets. Membership has no effect on readiness, eligibility, or claims. Reuse requestId when retrying this write.",
   ),
   update_epic: op(
     z
@@ -2804,7 +2834,7 @@ export const operations = {
     "PATCH",
     "/workspaces/{workspaceId}/epics/{epicId}",
     "write",
-    "Change an Epic's title, description, acceptance criteria, status, priority or workspace-member assignee, let it take tickets from other workspaces with `allowOtherWorkspaces`, archive it, or restore it with `archived: false`. Turning `allowOtherWorkspaces` off fails with `409 epic_spans_workspaces` while tickets from other workspaces remain members; remove them first. An archived Epic keeps its members and refuses new ones. There is no deletion. Reuse requestId when retrying this write.",
+    "Change an Epic's title, description, acceptance criteria, status, priority or workspace-member assignee, let it take tickets from other workspaces with `allowOtherWorkspaces`, archive it, or restore it with `archived: false`. Turning `allowOtherWorkspaces` off fails with `409 epic_spans_workspaces` while tickets from other workspaces remain members; remove them from this Epic first. Their other Epics do not matter. An archived Epic keeps its members and refuses new ones. There is no deletion. Reuse requestId when retrying this write.",
   ),
   list_epic_tickets: op(
     z.object({
@@ -2818,7 +2848,7 @@ export const operations = {
     "GET",
     "/workspaces/{workspaceId}/epics/{epicId}/tickets",
     "read",
-    'List an Epic\'s tickets across projects, oldest first, including projects in other workspaces when the Epic allows them. Only tickets of projects you can read appear; `restrictedCount` counts the rest without naming them. Use `view: "list"` for editable rows without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
+    'List an Epic\'s tickets across projects, oldest first, including tickets that also belong to other Epics, and projects in other workspaces when the Epic allows them. Only tickets of projects you can read appear; `restrictedCount` counts the rest without naming them. Use `view: "list"` for editable rows without description or acceptance criteria, or `view: "summary"` for smaller triage rows.',
   ),
   list_epic_comments: op(
     z.object({ workspaceId: z.uuid(), epicId: z.uuid(), ...commentWindow }),
@@ -3590,12 +3620,13 @@ export const operations = {
         ...mutation,
         ...createTicketFields,
       })
-      .strict(),
+      .strict()
+      .superRefine(rejectBothEpicFields),
     ticketSchema,
     "POST",
     "/projects/{projectId}/tickets",
     "write",
-    `Create a ticket. \`customFields\` maps field IDs from list_custom_fields to values; omitted fields take their default, and a required field must end with a value. \`uploads\` lists your staged inline uploads in this project; they become its attachments in the same write, or nothing is created. \`blockedBy\` lists up to ${blockerLimit} tickets, by ID or key in any project you can read, that block the new one; the ticket and those \`blocks\` edges commit together, so it is never eligible without them, and an unreadable ticket or a cycle creates nothing. Reuse requestId when retrying this write. \`epicId\` names an Epic of the project's workspace, or of another workspace you belong to when that Epic allows other workspaces.`,
+    `Create a ticket. \`customFields\` maps field IDs from list_custom_fields to values; omitted fields take their default, and a required field must end with a value. \`uploads\` lists your staged inline uploads in this project; they become its attachments in the same write, or nothing is created. \`blockedBy\` lists up to ${blockerLimit} tickets, by ID or key in any project you can read, that block the new one; the ticket and those \`blocks\` edges commit together, so it is never eligible without them, and an unreadable ticket or a cycle creates nothing. Reuse requestId when retrying this write. ${epicWriteNote}`,
     { mcp: "core" },
   ),
   create_tickets: op(
@@ -3617,7 +3648,7 @@ export const operations = {
     "POST",
     "/projects/{projectId}/tickets/{ticketId}/duplicate",
     "write",
-    "Copy a ticket into a new To do ticket in the same project, linked to the original by a clones relationship. Copies requirements, properties, labels, scopes, parent, and an Epic the caller can still add to; resets agent readiness and never copies claims, comments, evidence, attachments, or children. Reuse requestId when retrying this write.",
+    "Copy a ticket into a new To do ticket in the same project, linked to the original by a clones relationship. Copies requirements, properties, labels, scopes, parent, and every Epic the caller can still add to; resets agent readiness and never copies claims, comments, evidence, attachments, or children. Reuse requestId when retrying this write.",
   ),
   update_ticket: op(
     ticketInput
@@ -3632,7 +3663,7 @@ export const operations = {
     "PATCH",
     "/projects/{projectId}/tickets/{ticketId}",
     "write",
-    "Update a ticket with optimistic concurrency. Worker completion requires its active claim. `changes.customFields` sets only the named fields; null clears one. `epicId` names an Epic of the project's workspace, or of another workspace you belong to when that Epic allows other workspaces.",
+    `Update a ticket with optimistic concurrency. Worker completion requires its active claim. \`changes.customFields\` sets only the named fields; null clears one. ${epicWriteNote}`,
     { mcp: "core" },
   ),
   update_ticket_labels: op(
@@ -3720,7 +3751,7 @@ export const operations = {
     "POST",
     "/projects/{projectId}/tickets/bulk",
     "write",
-    "Apply an atomic bulk edit using each ticket's current version. A worker passes each claimed ticket's active `claimId`.",
+    `Apply an atomic bulk edit using each ticket's current version. A worker passes each claimed ticket's active \`claimId\`. Every ticket gets the same values. ${epicWriteNote}`,
   ),
   delete_ticket: op(
     ticketInput.extend({ ...mutation, expectedVersion: version }).strict(),

@@ -47,6 +47,7 @@ import { Attachments, Evidence, Activity, Links } from "./ticket-resources.tsx";
 import {
   CustomFieldProperties,
   EpicProperty,
+  editEpics,
   PropertyValue,
   TagsProperty,
   TicketProperty,
@@ -406,9 +407,9 @@ export function TicketDetail({
             <EpicProperty
               variant="row"
               projectId={projectId}
-              value={ticket.epicId}
+              value={ticket.epicIds}
               disabled={!editable}
-              onChange={(epic) => void change({ epic })}
+              onChange={(edit) => void change({ epic: editEpics(ticket.epicIds, edit) })}
             />
             <ScheduleDates
               variant="row"

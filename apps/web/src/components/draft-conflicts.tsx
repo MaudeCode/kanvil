@@ -110,8 +110,8 @@ function ConflictValue({
       return value === null || typeof value === "string" ? (
         <PropertyValue projectId={projectId} property="assignee" value={value} />
       ) : null;
-    case "epicId":
-      return value === null || typeof value === "string" ? (
+    case "epicIds":
+      return isStringList(value) ? (
         <PropertyValue projectId={projectId} property="epic" value={value} />
       ) : null;
     case "parentId":

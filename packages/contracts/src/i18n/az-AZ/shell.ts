@@ -183,6 +183,7 @@ export default {
     difficulty: "Çətinlik",
     kind: "Növ",
     assigneeId: "İcraçı",
+    epicIds: "Epik",
     startAt: "Başlama",
     dueAt: "Son tarix",
     createdAt: "Yaradılıb",

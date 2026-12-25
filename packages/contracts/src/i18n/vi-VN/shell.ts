@@ -184,6 +184,7 @@ export default {
     difficulty: "Độ khó",
     kind: "Loại",
     assigneeId: "Người được giao",
+    epicIds: "Epic",
     startAt: "Bắt đầu",
     dueAt: "Hạn chót",
     createdAt: "Ngày tạo",

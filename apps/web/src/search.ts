@@ -159,6 +159,7 @@ export const ticketColumnLabels = labelTable(
     "difficulty",
     "kind",
     "assigneeId",
+    "epicIds",
     "startAt",
     "dueAt",
     "createdAt",

@@ -4,7 +4,7 @@ import type { Workspace } from "@kanvil/contracts";
 import { z } from "zod";
 import { createApplication } from "./app.ts";
 import { requireRow, type Actor } from "./domain.ts";
-import { createFixture } from "./test-fixture.ts";
+import { createFixture, migrateBefore } from "./test-fixture.ts";
 
 const resultOf = (response: Awaited<ReturnType<Client["callTool"]>>) => {
   expect(response.isError, JSON.stringify(response.content)).toBeFalsy();
@@ -399,7 +399,7 @@ describe("Epics", () => {
       [inside.id, moved.id].toSorted(),
     );
     expect(filtered.items.map((row) => row.epicId)).toEqual([epic.id, epic.id]);
-    // Setting it replaces the one Epic a ticket holds, and null leaves it in none.
+    // Setting epicId replaces every Epic a ticket holds, and null leaves it in none.
     const other = await newEpic(workspace, "Other");
     const replaced = await execute(
       "update_ticket",
@@ -431,8 +431,69 @@ describe("Epics", () => {
     // The change is an ordinary ticket update in the ticket's own project feed.
     expect((await events(project.id, "ticket.updated")).at(-1)).toMatchObject({
       ticket_id: inside.id,
-      data: { changedFields: ["epicId"], epicId: null, version: cleared.version },
+      data: {
+        changedFields: ["epicIds", "epicId"],
+        epicIds: [],
+        epicId: null,
+        version: cleared.version,
+      },
     });
+  });
+
+  it("keeps a ticket in every Epic it joins, first joined first", async () => {
+    const workspace = await newWorkspace(),
+      project = await newProject(workspace),
+      [first, second, third] = [
+        await newEpic(workspace, "First"),
+        await newEpic(workspace, "Second"),
+        await newEpic(workspace, "Third"),
+      ];
+    const created = newTicket(project.id, null, { epicIds: [second.id, first.id] });
+    await expect(created).resolves.toMatchObject({
+      epicIds: [second.id, first.id],
+      epicId: second.id,
+    });
+    let ticket = await created;
+    // Every Epic lists the ticket and counts it, and the filter finds it under each.
+    for (const epic of [first, second]) {
+      const scope = { workspaceId: workspace.id, epicId: epic.id };
+      expect((await execute("list_epic_tickets", scope, owner)).items).toMatchObject([
+        { id: ticket.id, epicIds: [second.id, first.id] },
+      ]);
+      expect(await execute("get_epic", scope, owner)).toMatchObject({ openTickets: 1 });
+      expect(
+        await execute("list_tickets", { projectId: project.id, epicId: epic.id }, owner),
+      ).toMatchObject({ total: 1 });
+    }
+    const save = async (epicIds: string[]) => {
+      ticket = await execute(
+        "update_ticket",
+        {
+          projectId: project.id,
+          ticketId: ticket.id,
+          expectedVersion: ticket.version,
+          changes: { epicIds },
+        },
+        owner,
+      );
+      return (await events(project.id, "ticket.updated")).at(-1)?.data;
+    };
+    // Joining keeps the earlier memberships in place, whatever order the write names them in.
+    const joined = [second.id, first.id, third.id];
+    expect(await save([third.id, first.id, second.id])).toMatchObject({
+      changedFields: ["epicIds"],
+      epicIds: joined,
+      epicId: second.id,
+    });
+    expect(ticket).toMatchObject({ epicIds: joined, epicId: second.id });
+    expect(await save([first.id, third.id])).toMatchObject({
+      changedFields: ["epicIds", "epicId"],
+      epicIds: [first.id, third.id],
+      epicId: first.id,
+    });
+    expect(
+      await execute("get_epic", { workspaceId: workspace.id, epicId: second.id }, owner),
+    ).toMatchObject({ openTickets: 0 });
   });
 
   it("refuses an Epic the caller cannot read or another workspace owns as not found", async () => {
@@ -680,13 +741,38 @@ describe("Epics", () => {
       owner,
     );
     expect(saved.epicId).toBe(epic.id);
-    // A copy would be a new member, so it starts outside the Epic rather than failing.
+    // Joining another Epic keeps the archived one.
+    const live = await newEpic(workspace, "Live");
+    const both = await execute(
+      "update_ticket",
+      {
+        projectId: project.id,
+        ticketId: member.id,
+        expectedVersion: saved.version,
+        changes: { epicIds: [epic.id, live.id] },
+      },
+      owner,
+    );
+    expect(both.epicIds).toEqual([epic.id, live.id]);
+    // A copy would be a new member, so it leaves the archived Epic behind rather than failing.
     const copy = await execute(
       "duplicate_ticket",
       { projectId: project.id, ticketId: saved.id },
       owner,
     );
-    expect(copy.epicId).toBeNull();
+    expect(copy.epicIds).toEqual([live.id]);
+    // The archived Epic can still be left on its own.
+    const left = await execute(
+      "update_ticket",
+      {
+        projectId: project.id,
+        ticketId: member.id,
+        expectedVersion: both.version,
+        changes: { epicIds: [live.id] },
+      },
+      owner,
+    );
+    expect(left.epicIds).toEqual([live.id]);
     const listed = async (archivedFilter?: "include" | "only") =>
       (
         await execute(
@@ -695,9 +781,9 @@ describe("Epics", () => {
           owner,
         )
       ).items.map((row) => row.id);
-    expect(await listed()).toEqual([]);
+    expect(await listed()).toEqual([live.id]);
     expect(await listed("only")).toEqual([epic.id]);
-    expect(await listed("include")).toEqual([epic.id]);
+    expect((await listed("include")).toSorted()).toEqual([epic.id, live.id].toSorted());
   });
 
   it("shows only tickets of readable projects, counting the rest without naming them", async () => {
@@ -796,7 +882,10 @@ describe("Epics", () => {
         { workspaceId: workspace.id, title: "Open", allowOtherWorkspaces: true },
         owner,
       );
-    const staying = await newTicket(project.id, epic.id),
+    const second = await newEpic(workspace, "Second");
+    const staying = await newTicket(project.id, null, {
+        epicIds: [epic.id, open.id, second.id],
+      }),
       outside = await newTicket(project.id),
       keeping = await newTicket(project.id, open.id);
     const copy = await execute(
@@ -804,7 +893,7 @@ describe("Epics", () => {
       { projectId: project.id, ticketId: staying.id },
       owner,
     );
-    expect(copy.epicId).toBe(epic.id);
+    expect(copy.epicIds).toEqual([epic.id, open.id, second.id]);
     const moving = await newTicket(project.id, epic.id);
     const moved = await execute(
       "relocate_ticket",
@@ -823,6 +912,7 @@ describe("Epics", () => {
       { projectId: project.id, workspaceId: destination.id },
       owner,
     );
+    // The ticket and its copy each leave two Epics and count once.
     expect(preview.transfer?.epicTickets).toBe(2);
     await execute(
       "transfer_project",
@@ -834,7 +924,7 @@ describe("Epics", () => {
       { projectId: project.id, ticketId: staying.id },
       owner,
     );
-    expect(after.ticket).toMatchObject({ epicId: null, version: staying.version + 1 });
+    expect(after.ticket).toMatchObject({ epicIds: [open.id], version: staying.version + 1 });
     // A ticket that held no Epic, or one that allows other workspaces, is not touched.
     for (const untouched of [outside, keeping])
       expect(
@@ -844,10 +934,12 @@ describe("Epics", () => {
     expect(
       (
         await execute("list_epic_tickets", { workspaceId: workspace.id, epicId: open.id }, owner)
-      ).items.map((row) => row.id),
-    ).toEqual([keeping.id]);
+      ).items
+        .map((row) => row.id)
+        .toSorted(),
+    ).toEqual([staying.id, copy.id, keeping.id].toSorted());
     expect((await events(project.id, "ticket.updated")).at(-1)).toMatchObject({
-      data: { changedFields: ["epicId"], epicId: null },
+      data: { changedFields: ["epicIds", "epicId"], epicIds: [open.id], epicId: open.id },
     });
     // What stayed in the workspace keeps its Epic.
     expect(
@@ -896,7 +988,12 @@ describe("Epics", () => {
     ).toMatchObject({ epicId: null, version: visitor.version + 1 });
     expect((await events(away.id, "ticket.updated")).at(-1)).toMatchObject({
       ticket_id: visitor.id,
-      data: { changedFields: ["epicId"], epicId: null, version: visitor.version + 1 },
+      data: {
+        changedFields: ["epicIds", "epicId"],
+        epicIds: [],
+        epicId: null,
+        version: visitor.version + 1,
+      },
     });
   });
 
@@ -1012,4 +1109,54 @@ describe("Epics", () => {
       .parse(await (await call("GET", `/projects/${project.id}/tickets?epicId=${uuid()}`)).json());
     expect(filtered.total).toBe(0);
   });
+});
+
+it("keeps each ticket's Epic when upgrading to several per ticket", async () => {
+  const projectId = uuid(),
+    epicId = uuid();
+  let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
+  try {
+    fixture = await createFixture({
+      beforeMigrate: async (database) => {
+        await migrateBefore(database, "0058_ticket_epics");
+        const workspaceId = uuid();
+        await database.pool.query(
+          `INSERT INTO "user" (id, name, email, role) VALUES ('upgrader', 'Upgrader', 'upgrader@epics.test', 'user')`,
+        );
+        await database.pool.query(
+          `INSERT INTO workspaces (id, slug, name) VALUES ($1, 'upgrade', 'Upgrade')`,
+          [workspaceId],
+        );
+        await database.pool.query(
+          `INSERT INTO projects (id, workspace_id, key, name) VALUES ($1, $2, 'UPG', 'Upgraded')`,
+          [projectId, workspaceId],
+        );
+        await database.pool.query(
+          `INSERT INTO epics (id, workspace_id, title, created_by) VALUES ($1, $2, 'Launch', 'upgrader')`,
+          [epicId, workspaceId],
+        );
+        const stateId = uuid();
+        await database.pool.query(
+          `INSERT INTO workflow_states (id, project_id, slug, name, category, position)
+            VALUES ($1, $2, 'todo', 'To do', 'todo', 0)`,
+          [stateId, projectId],
+        );
+        await database.pool.query(
+          `INSERT INTO tickets (project_id, key, number, title, status, state_id, epic_id, created_by) VALUES
+            ($1, 'UPG-1', 1, 'Member', 'todo', $2, $3, 'upgrader'),
+            ($1, 'UPG-2', 2, 'Outside', 'todo', $2, NULL, 'upgrader')`,
+          [projectId, stateId, epicId],
+        );
+      },
+    });
+    const { rows } = await fixture.database.pool.query(
+      `SELECT key, epic_id FROM tickets LEFT JOIN ticket_epics ON ticket_id = id ORDER BY number`,
+    );
+    expect(rows).toEqual([
+      { key: "UPG-1", epic_id: epicId },
+      { key: "UPG-2", epic_id: null },
+    ]);
+  } finally {
+    await fixture?.close();
+  }
 });

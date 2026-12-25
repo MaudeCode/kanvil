@@ -83,7 +83,9 @@ import {
   relations,
   subscriptions,
   ticketAliases,
+  ticketColumns,
   tickets,
+  type TicketRow,
 } from "./schema.ts";
 import { alias } from "drizzle-orm/pg-core";
 import type { Connection, Database, Transaction } from "./database.ts";
@@ -463,7 +465,7 @@ export async function getTickets(ctx: Context, identifiers: readonly string[]) {
     if (uuidIdentifier.test(identifier)) uuids.add(identifier.toLowerCase());
     else keys.add(identifier.toUpperCase());
   const direct = await ctx.db
-    .select()
+    .select(ticketColumns)
     .from(tickets)
     .where(
       and(
@@ -479,7 +481,7 @@ export async function getTickets(ctx: Context, identifiers: readonly string[]) {
   const unresolvedKeys = [...keys].filter((key) => !byKey.has(key));
   const aliasByKey = new Map<string, string>();
   const prefixSet = new Set<string>();
-  const byNumber = new Map<number, typeof tickets.$inferSelect>();
+  const byNumber = new Map<number, TicketRow>();
   if (unresolvedKeys.length) {
     const aliasRows = await ctx.db
       .select({ key: ticketAliases.key, ticketId: ticketAliases.ticketId })
@@ -512,7 +514,7 @@ export async function getTickets(ctx: Context, identifiers: readonly string[]) {
     ];
     if (extraIds.length || extraNumbers.length) {
       const extra = await ctx.db
-        .select()
+        .select(ticketColumns)
         .from(tickets)
         .where(
           and(
@@ -531,7 +533,7 @@ export async function getTickets(ctx: Context, identifiers: readonly string[]) {
     }
   }
   return identifiers.map((identifier) => {
-    let ticket: typeof tickets.$inferSelect | undefined;
+    let ticket: TicketRow | undefined;
     if (uuidIdentifier.test(identifier)) {
       ticket = byId.get(identifier.toLowerCase());
     } else {
@@ -977,11 +979,13 @@ function projectLocal(name: Operation, input: ParsedInput<Operation>) {
       !input.blockedBy.length &&
       !input.parentId &&
       !input.epicId &&
+      !input.epicIds?.length &&
       !input.uploads.length) ||
     (name === "update_ticket" &&
       "changes" in input &&
       !("parentId" in input.changes) &&
-      !("epicId" in input.changes)) ||
+      !("epicId" in input.changes) &&
+      !("epicIds" in input.changes)) ||
     name === "move_ticket" ||
     name === "update_ticket_labels" ||
     name === "add_comment" ||
@@ -1499,7 +1503,7 @@ export function createDomain(
         const ctx = await context(tx, identity, "read", identifier);
         const clock = one(await tx.select().from(eventClock).where(eq(eventClock.id, 1)));
         const rows = await tx
-          .select()
+          .select(ticketColumns)
           .from(tickets)
           .where(eq(tickets.projectId, project(ctx).id))
           .orderBy(asc(tickets.number));

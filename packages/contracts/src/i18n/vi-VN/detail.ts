@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Mở epic",
+    open: "Mở epic {{title}}",
     create: "Epic mới",
     edit: "Sửa epic",
     archive: "Lưu trữ epic",

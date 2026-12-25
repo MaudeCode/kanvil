@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Ouvrir l’épopée",
+    open: "Ouvrir l’épopée {{title}}",
     create: "Nouvelle épopée",
     edit: "Modifier l’épopée",
     archive: "Archiver l’épopée",

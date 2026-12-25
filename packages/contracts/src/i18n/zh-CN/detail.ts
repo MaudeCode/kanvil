@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "打开史诗",
+    open: "打开史诗 {{title}}",
     create: "新建史诗",
     edit: "编辑史诗",
     archive: "归档史诗",

@@ -16,7 +16,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { desc, sql, type SQLWrapper } from "drizzle-orm";
+import { desc, getTableColumns, sql, type SQLWrapper } from "drizzle-orm";
 import { priorities } from "@kanvil/contracts";
 import { session, user } from "./auth-schema.ts";
 
@@ -194,7 +194,7 @@ export const workspaceLabels = pgTable(
   (table) => [unique("workspace_label_name").on(table.workspaceId, table.name)],
 );
 // A workspace's group of tickets from any of its projects, or from any workspace when
-// allow_other_workspaces is set; a ticket names its one Epic in epic_id.
+// allow_other_workspaces is set; `ticketEpics` holds the membership.
 export const epics = pgTable(
   "epics",
   {
@@ -306,8 +306,6 @@ export const tickets = pgTable(
     scopes: text("scopes").array().notNull().default([]),
     assigneeId: text("assignee_id").references(() => user.id, { onDelete: "set null" }),
     parentId: uuid("parent_id"),
-    // At most one Epic, of the project's workspace; the handlers keep them in one workspace.
-    epicId: uuid("epic_id").references(() => epics.id, { onDelete: "set null" }),
     automationReady: boolean("automation_ready").notNull().default(false),
     claimRequired: boolean("claim_required").notNull().default(false),
     holdReason: text("hold_reason"),
@@ -335,9 +333,6 @@ export const tickets = pgTable(
     unique("ticket_project_number").on(table.projectId, table.number),
     index("ticket_project_status").on(table.projectId, table.status),
     index("ticket_parent").on(table.parentId),
-    index("ticket_epic")
-      .on(table.epicId)
-      .where(sql`${table.epicId} IS NOT NULL`),
     index("ticket_project_position").on(table.projectId, table.position),
     index("ticket_state").on(table.stateId),
     index("ticket_state_manual")
@@ -356,6 +351,34 @@ export const tickets = pgTable(
     }).onUpdate("cascade"),
   ],
 );
+// A ticket's Epics, in the order it joined them. Handlers keep each Epic to the project's workspace
+// unless it allows other workspaces.
+export const ticketEpics = pgTable(
+  "ticket_epics",
+  {
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    epicId: uuid("epic_id")
+      .notNull()
+      .references(() => epics.id, { onDelete: "cascade" }),
+    createdAt: time("created_at"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ticketId, table.epicId] }),
+    index("ticket_epic_epic").on(table.epicId, table.ticketId),
+    index("ticket_epic_ticket_order").on(table.ticketId, table.createdAt, table.epicId),
+  ],
+);
+// `tickets.id` is literal because Drizzle prints a bare `id` in single-table queries.
+const joinedEpics = sql`SELECT epic_id FROM ticket_epics WHERE ticket_epics.ticket_id = tickets.id ORDER BY ticket_epics.created_at, ticket_epics.epic_id`;
+// The columns every read or write that returns a ticket selects: the stored ones and its Epics.
+export const ticketColumns = {
+  ...getTableColumns(tickets),
+  epicIds: sql<string[]>`ARRAY(${joinedEpics})::text[]`,
+  epicId: sql<string | null>`(${joinedEpics} LIMIT 1)`,
+};
+export type TicketRow = typeof tickets.$inferSelect & { epicIds: string[]; epicId: string | null };
 // Keys a ticket held in projects it moved out of. Keys under its own project's earlier prefixes
 // resolve through `project_prefixes` and the ticket number instead.
 export const ticketAliases = pgTable(

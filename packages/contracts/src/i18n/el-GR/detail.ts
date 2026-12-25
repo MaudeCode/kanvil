@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Άνοιγμα έπους",
+    open: "Άνοιγμα έπους {{title}}",
     create: "Νέο έπος",
     edit: "Επεξεργασία έπους",
     archive: "Αρχειοθέτηση έπους",

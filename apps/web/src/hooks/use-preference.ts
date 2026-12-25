@@ -16,6 +16,7 @@ const defaultColumns: Record<string, boolean> = {
   kind: false,
   scopes: false,
   assigneeId: false,
+  epicIds: false,
   startAt: false,
   createdAt: false,
   updatedAt: false,

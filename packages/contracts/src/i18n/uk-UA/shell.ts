@@ -200,6 +200,7 @@ export default {
     difficulty: "Складність",
     kind: "Тип",
     assigneeId: "Виконавець",
+    epicIds: "Епік",
     startAt: "Початок",
     dueAt: "Термін",
     createdAt: "Створено",

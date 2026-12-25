@@ -6,6 +6,7 @@ import {
   dueDate,
   operations,
   states,
+  epicLimit,
   ticketFields,
   type CustomField,
   type CustomFieldValue,
@@ -38,9 +39,11 @@ export function sharedTicketValue<T, Row extends TicketListRow = Ticket>(
   return { value: first!, mixed: rest.some((value) => JSON.stringify(value) !== key) };
 }
 
-export const ticketDefaults = operations.create_ticket.input
-  .omit({ projectId: true, requestId: true, uploads: true, blockedBy: true })
+export const ticketDefaults = z
+  .object(operations.create_ticket.input.shape)
+  .omit({ projectId: true, requestId: true, uploads: true, blockedBy: true, epicId: true })
   .extend({
+    epicIds: ticketFields.shape.epicIds.default([]),
     title: z.string().default(""),
     status: z.enum(states).default("todo"),
     stateId: z.uuid().nullable().default(null),
@@ -50,8 +53,8 @@ export const ticketDefaults = operations.create_ticket.input
 export const ticketDraftFieldsSchema = ticketFields.extend({
   title: z.string().max(500),
   parentId: z.string().nullable(),
-  // Drafts saved before Epics omit it.
-  epicId: ticketFields.shape.epicId.default(null),
+  // Drafts saved before Epics omit it; `savedFieldsSchema` reads those with a single Epic.
+  epicIds: ticketFields.shape.epicIds.default([]),
   // Null until a state is chosen, and in drafts saved before workflows: `status` then decides.
   stateId: z.uuid().nullable().default(null),
   startAt: dueDate.nullable().default(null),
@@ -61,11 +64,18 @@ export const ticketDraftFieldsSchema = ticketFields.extend({
 });
 export type TicketDraftFields = z.output<typeof ticketDraftFieldsSchema>;
 
+// Drafts saved before a ticket could have several Epics hold one `epicId`.
+const savedFieldsSchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || !("epicId" in value)) return value;
+  const { epicId, ...fields } = value;
+  return { epicIds: epicId ? [epicId] : [], ...fields };
+}, ticketDraftFieldsSchema);
+
 export const ticketDraftSchema = z.object({
-  fields: ticketDraftFieldsSchema,
+  fields: savedFieldsSchema,
   // Original server values when the draft was opened or last reconciled against `version`.
   // Legacy drafts saved before three-way merge omit `base`.
-  base: ticketDraftFieldsSchema.optional(),
+  base: savedFieldsSchema.optional(),
   version: z.number().int().positive().optional(),
   // The project a new ticket will be created in, when the author chose one other than where the
   // composer opened. The draft itself stays stored under the opening project.
@@ -127,7 +137,7 @@ export type DraftFieldKey =
   | "scopes"
   | "assigneeId"
   | "parentId"
-  | "epicId"
+  | "epicIds"
   | "automationReady"
   | "holdReason"
   | "schedule"
@@ -177,6 +187,11 @@ export type DraftValidationResult =
   | { ok: false; issues: DraftValidationIssue[] };
 
 const maxTags = 30;
+const setLimits = [
+  ["labels", maxTags],
+  ["scopes", maxTags],
+  ["epicIds", epicLimit],
+] as const;
 
 const normalizeOptionalText = (value: string | null) => {
   const trimmed = value?.trim();
@@ -279,7 +294,6 @@ const scalarKeys = [
   "difficulty",
   "assigneeId",
   "parentId",
-  "epicId",
   "automationReady",
   "holdReason",
   "archived",
@@ -335,7 +349,7 @@ export function draftConflictKeysForChange(
   if ("scopes" in changes) keys.push("scopes");
   if ("assigneeId" in changes) keys.push("assigneeId");
   if ("parentId" in changes) keys.push("parentId");
-  if ("epicId" in changes) keys.push("epicId");
+  if ("epicIds" in changes) keys.push("epicIds");
   if ("automationReady" in changes) keys.push("automationReady");
   if ("holdReason" in changes) keys.push("holdReason");
   if ("startAt" in changes || "dueAt" in changes) keys.push("schedule");
@@ -513,9 +527,9 @@ export function mergeTicketDraft(
     }
   }
 
-  // Tag sets: disjoint additions and removals merge automatically unless they exceed maxTags.
-  for (const key of ["labels", "scopes"] as const) {
-    const result = mergeSet(base?.[key], local[key], server[key], maxTags);
+  // Sets: disjoint additions and removals merge automatically unless they exceed the field's limit.
+  for (const [key, limit] of setLimits) {
+    const result = mergeSet(base?.[key], local[key], server[key], limit);
     if (result.kind === "same") merged[key] = result.value;
     else if (result.kind === "server") {
       merged[key] = result.value;
@@ -828,7 +842,7 @@ export function validateTicketDraft(
                         ? t("ticket.date.due")
                         : key === "parentId"
                           ? t("detail.field.parentTicket")
-                          : key === "epicId"
+                          : key === "epicIds"
                             ? t("ticket.property.epic")
                             : t("common.error.input");
       issues.push({
@@ -892,6 +906,7 @@ export function ticketDraftChanges(
   if (!sameInstant(values.dueAt, server.dueAt)) changes.dueAt = values.dueAt;
   if (!sameSet(values.labels, server.labels)) changes.labels = values.labels;
   if (!sameSet(values.scopes, server.scopes)) changes.scopes = values.scopes;
+  if (!sameSet(values.epicIds, server.epicIds)) changes.epicIds = values.epicIds;
 
   const known = customFields ? new Map(customFields.map((field) => [field.id, field])) : undefined;
   const fieldIds = new Set<string>([
@@ -943,7 +958,7 @@ export function draftFieldLabel(
       return t("common.filterField.assigneeId");
     case "parentId":
       return t("detail.field.parentTicket");
-    case "epicId":
+    case "epicIds":
       return t("ticket.property.epic");
     case "automationReady":
       return t("detail.editor.readyForAgents");

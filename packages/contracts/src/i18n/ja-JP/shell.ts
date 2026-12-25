@@ -177,6 +177,7 @@ export default {
     difficulty: "難易度",
     kind: "種類",
     assigneeId: "担当者",
+    epicIds: "エピック",
     startAt: "開始",
     dueAt: "期限",
     createdAt: "作成",

@@ -185,6 +185,7 @@ export default {
     difficulty: "Moeilijkheid",
     kind: "Soort",
     assigneeId: "Toegewezene",
+    epicIds: "Epic",
     startAt: "Start",
     dueAt: "Vervalt",
     createdAt: "Aangemaakt",

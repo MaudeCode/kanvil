@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "एपिक खोलें",
+    open: "एपिक {{title}} खोलें",
     create: "नया एपिक",
     edit: "एपिक संपादित करें",
     archive: "एपिक संग्रहित करें",

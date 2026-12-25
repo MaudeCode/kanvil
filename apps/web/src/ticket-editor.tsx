@@ -49,6 +49,7 @@ import { ProjectLabelProvider } from "./components/project-label-provider.tsx";
 import {
   CustomFieldProperties,
   EpicProperty,
+  editEpics,
   ProjectProperty,
   TagsProperty,
   TicketProperty,
@@ -288,13 +289,13 @@ export function TicketEditor({
       ...latest.current,
       projectId: next === projectId ? undefined : next,
       // A state and custom fields belong to one project; the status category carries over and the
-      // new project's field defaults apply. An Epic carries over within its workspace.
+      // new project's field defaults apply. Epics carry over within their workspace.
       fields: {
         ...latest.current.fields,
         parentId: null,
         stateId: null,
         customFields: {},
-        epicId: workspaceOf(next) === workspaceOf(target) ? latest.current.fields.epicId : null,
+        epicIds: workspaceOf(next) === workspaceOf(target) ? latest.current.fields.epicIds : [],
       },
     });
     setSwitching(true);
@@ -492,8 +493,8 @@ export function TicketEditor({
       />
       <EpicProperty
         projectId={target}
-        value={fields.epicId}
-        onChange={(epic) => set("epicId", epic)}
+        value={fields.epicIds}
+        onChange={(edit) => set("epicIds", editEpics(fields.epicIds, edit))}
       />
       <TagsProperty value={fields.labels} onChange={(value) => set("labels", value)} />
       <ScheduleDates variant="pill" value={fields} onChange={setFields} />
@@ -741,8 +742,8 @@ export function TicketEditor({
               <EpicProperty
                 variant="row"
                 projectId={target}
-                value={fields.epicId}
-                onChange={(epic) => set("epicId", epic)}
+                value={fields.epicIds}
+                onChange={(edit) => set("epicIds", editEpics(fields.epicIds, edit))}
               />
               <ScheduleDates variant="row" value={fields} onChange={setFields} />
               <CustomFieldProperties

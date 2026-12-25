@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Buka epic",
+    open: "Buka epic {{title}}",
     create: "Epic baru",
     edit: "Edit epic",
     archive: "Arsipkan epic",

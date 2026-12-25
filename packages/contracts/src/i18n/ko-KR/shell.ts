@@ -172,6 +172,7 @@ export default {
     difficulty: "난이도",
     kind: "유형",
     assigneeId: "담당자",
+    epicIds: "에픽",
     startAt: "시작",
     dueAt: "마감",
     createdAt: "생성",

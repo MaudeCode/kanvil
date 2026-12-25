@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Отвори епик",
+    open: "Отвори епик {{title}}",
     create: "Нов епик",
     edit: "Уреди епик",
     archive: "Архивирај епик",

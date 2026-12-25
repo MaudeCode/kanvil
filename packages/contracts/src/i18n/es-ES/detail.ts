@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Abrir épica",
+    open: "Abrir épica {{title}}",
     create: "Nueva épica",
     edit: "Editar épica",
     archive: "Archivar épica",

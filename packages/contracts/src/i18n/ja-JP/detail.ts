@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "エピックを開く",
+    open: "エピック「{{title}}」を開く",
     create: "新しいエピック",
     edit: "エピックを編集",
     archive: "エピックをアーカイブ",

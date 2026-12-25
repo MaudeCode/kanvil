@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { join } from "node:path";
-import { createFixture } from "./test-fixture.ts";
+import { createFixture, migrateBefore } from "./test-fixture.ts";
 import { createDomain, type Actor, type Domain } from "./domain.ts";
 import type { Output, Project } from "@kanvil/contracts";
 
@@ -633,27 +632,12 @@ describe("project workflows on PostgreSQL", () => {
 });
 
 it("moves existing tickets onto the default states when upgrading", async () => {
-  const { mkdtemp, mkdir, readFile, writeFile, copyFile, rm } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { fileURLToPath } = await import("node:url");
-  const { migrate } = await import("drizzle-orm/node-postgres/migrator");
-  const { drizzle } = await import("drizzle-orm/node-postgres");
-  const folder = await mkdtemp(join(tmpdir(), "kanvil-workflow-upgrade-"));
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
   try {
-    const source = fileURLToPath(new URL("../drizzle/", import.meta.url));
-    const journal = JSON.parse(await readFile(join(source, "meta/_journal.json"), "utf8"));
-    journal.entries = journal.entries.filter(
-      (entry: { tag: string }) => entry.tag < "0024_workflow_states",
-    );
-    await mkdir(join(folder, "meta"));
-    await writeFile(join(folder, "meta/_journal.json"), JSON.stringify(journal));
-    for (const entry of journal.entries)
-      await copyFile(join(source, `${entry.tag}.sql`), join(folder, `${entry.tag}.sql`));
     const projectId = "00000000-0000-4000-8000-000000000021";
     fixture = await createFixture({
       beforeMigrate: async (database) => {
-        await migrate(drizzle(database.pool), { migrationsFolder: folder });
+        await migrateBefore(database, "0024_workflow_states");
         await database.pool.query(
           `INSERT INTO "user" (id, name, email, role) VALUES ('upgrader', 'Upgrader', 'upgrader@workflow.test', 'user')`,
         );
@@ -696,6 +680,5 @@ it("moves existing tickets onto the default states when upgrading", async () => 
     ]);
   } finally {
     await fixture?.close();
-    await rm(folder, { recursive: true, force: true });
   }
 });

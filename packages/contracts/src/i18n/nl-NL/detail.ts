@@ -1,6 +1,6 @@
 export default {
   epic: {
-    open: "Epic openen",
+    open: "Epic {{title}} openen",
     create: "Nieuwe epic",
     edit: "Epic bewerken",
     archive: "Epic archiveren",

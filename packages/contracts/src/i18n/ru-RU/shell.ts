@@ -201,6 +201,7 @@ export default {
     difficulty: "Сложность",
     kind: "Тип",
     assigneeId: "Исполнитель",
+    epicIds: "Эпик",
     startAt: "Начало",
     dueAt: "Срок",
     createdAt: "Создан",

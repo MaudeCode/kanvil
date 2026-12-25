@@ -1,4 +1,16 @@
-import { and, asc, count, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  countDistinct,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import {
   hasAdminRole,
@@ -11,7 +23,7 @@ import { dropProjectFromInvitations } from "./invitation-operations.ts";
 import { projectRoleSQL } from "./project-access.ts";
 import { assertRepositoriesFree } from "./project-operations.ts";
 import { endPosition, projectPositions } from "./ordering.ts";
-import { labelUsage } from "./ticket-operations.ts";
+import { changedEpicFields, labelUsage } from "./ticket-operations.ts";
 import { requireOwner, requireWorkspace } from "./workspace-operations.ts";
 import {
   attachments,
@@ -31,6 +43,8 @@ import {
   publicBoards,
   stagedUploads,
   subscriptions,
+  ticketColumns,
+  ticketEpics,
   tickets,
   workspaceLabels,
   workspaceMembers,
@@ -163,29 +177,60 @@ async function recordAudience(ctx: Context, event: { id: bigint }, userIds: stri
       .insert(eventAudiences)
       .values(userIds.map((userId) => ({ eventId: event.id, userId })));
 }
-// The project's tickets in an Epic that keeps members to its own workspace.
-const inEpic = (ctx: Context, projectId: string) =>
+// The memberships a project's move ends: its tickets in Epics of other workspaces than the
+// destination that keep members to their own.
+const endedByMove = (ctx: Context, projectId: string, destination: string) =>
   and(
-    eq(tickets.projectId, projectId),
     inArray(
-      tickets.epicId,
-      ctx.db.select({ id: epics.id }).from(epics).where(eq(epics.allowOtherWorkspaces, false)),
+      ticketEpics.ticketId,
+      ctx.db.select({ id: tickets.id }).from(tickets).where(eq(tickets.projectId, projectId)),
+    ),
+    inArray(
+      ticketEpics.epicId,
+      ctx.db
+        .select({ id: epics.id })
+        .from(epics)
+        .where(and(eq(epics.allowOtherWorkspaces, false), ne(epics.workspaceId, destination))),
     ),
   );
-// Each ticket that leaves its Epic hears it in its own project's feed, without notifying followers.
-async function leaveEpics(ctx: Context, where: SQL | undefined) {
+// Ends the memberships `ended` selects. Each ticket hears it once in its own project's feed,
+// without notifying followers.
+async function leaveEpics(ctx: Context, ended: SQL | undefined) {
+  const before = await ctx.db
+    .select({ id: tickets.id, epicId: ticketColumns.epicId })
+    .from(tickets)
+    .where(
+      inArray(
+        tickets.id,
+        ctx.db.select({ id: ticketEpics.ticketId }).from(ticketEpics).where(ended),
+      ),
+    );
+  if (!before.length) return;
+  await ctx.db.delete(ticketEpics).where(ended);
+  const firstEpics = new Map(before.map((ticket) => [ticket.id, ticket.epicId]));
   const detached = await ctx.db
     .update(tickets)
-    .set({ epicId: null, version: sql`${tickets.version} + 1`, updatedAt: new Date() })
-    .where(where)
-    .returning({ id: tickets.id, projectId: tickets.projectId, version: tickets.version });
+    .set({ version: sql`${tickets.version} + 1`, updatedAt: new Date() })
+    .where(sql`${tickets.id} = ANY(${sql.param([...firstEpics.keys()])}::uuid[])`)
+    .returning({
+      id: tickets.id,
+      projectId: tickets.projectId,
+      version: tickets.version,
+      epicIds: ticketColumns.epicIds,
+      epicId: ticketColumns.epicId,
+    });
   await publishMany(
     ctx,
     detached.map((ticket) => ({
       type: "ticket.updated",
       ticketId: ticket.id,
       projectId: ticket.projectId,
-      data: { version: ticket.version, changedFields: ["epicId"], epicId: null },
+      data: {
+        version: ticket.version,
+        changedFields: changedEpicFields(firstEpics.get(ticket.id), ticket),
+        epicIds: ticket.epicIds,
+        epicId: ticket.epicId,
+      },
     })),
     false,
   );
@@ -248,7 +293,12 @@ async function transferImpact(ctx: Context, workspaceId: string) {
     mergedLabels: [...inherited, ...own].filter((name) => destination.includes(name)).toSorted(),
     subscriptions: follows?.count ?? 0,
     invitations: invited?.count ?? 0,
-    epicTickets: await ctx.db.$count(tickets, inEpic(ctx, current.id)),
+    epicTickets: one(
+      await ctx.db
+        .select({ count: countDistinct(ticketEpics.ticketId) })
+        .from(ticketEpics)
+        .where(endedByMove(ctx, current.id, workspaceId)),
+    ).count,
   };
 }
 async function projectImpact(ctx: Context, workspaceId?: string): Promise<ProjectImpact> {
@@ -470,7 +520,7 @@ export const lifecycleHandlers: Pick<
     await dropProjectFromInvitations(ctx, current);
     const moved = { ...ctx, project: toProject(row) };
     // Epics stay in the source workspace, so their tickets here leave the ones that keep to it.
-    await leaveEpics(moved, inEpic(ctx, current.id));
+    await leaveEpics(moved, endedByMove(ctx, current.id, input.workspaceId));
     const event = await publish(moved, "project.transferred", null, {
       version: row.version,
       fromWorkspaceId: current.workspaceId,
@@ -515,7 +565,7 @@ export const lifecycleHandlers: Pick<
     await leaveEpics(
       ctx,
       inArray(
-        tickets.epicId,
+        ticketEpics.epicId,
         ctx.db.select({ id: epics.id }).from(epics).where(eq(epics.workspaceId, current.id)),
       ),
     );

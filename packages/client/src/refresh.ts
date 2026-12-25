@@ -87,7 +87,7 @@ function needsPage(
     (input.activity || fields.has("assigneeId") || fields.has("status"))
   )
     return true;
-  if (name === "list_epic_tickets") return fields.has("archived") || fields.has("epicId");
+  if (name === "list_epic_tickets") return fields.has("archived") || fields.has("epicIds");
   if (fields.has("archived") && input.archived !== "include") return true;
   if (name === "list_tickets") {
     if (
@@ -101,7 +101,7 @@ function needsPage(
       return false;
     if (input.stateId && (fields.has("stateId") || fields.has("status"))) return true;
     if (input.parentId && fields.has("parentId")) return true;
-    if (input.epicId && fields.has("epicId")) return true;
+    if (input.epicId && fields.has("epicIds")) return true;
     if (
       (input.eligibility || input.eligibilityNot) &&
       [...fields].some((field) => eligibilityFilterFields.has(field))
@@ -291,6 +291,8 @@ export function affectedBy(event: Change) {
     event.data.changedFields.every((field) => typeof field === "string")
       ? new Set<string>(event.data.changedFields)
       : undefined;
+  // The single-Epic alias, in a write or an event from before tickets had several, changes the set.
+  if (fields?.has("epicId")) fields.add("epicIds");
   return (query: Query) => {
     const [namespace, , name, value] = query.queryKey;
     if (namespace !== "kanvil") return false;
@@ -409,7 +411,7 @@ export function affectedBy(event: Change) {
         return changed("labels", "archived");
       case "list_epics":
       case "get_epic":
-        return changed("status", "epicId", "archived");
+        return changed("status", "epicIds", "archived");
       case "list_comments":
       case "list_attachments":
       case "list_evidence":

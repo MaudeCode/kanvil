@@ -1,5 +1,12 @@
 import pg from "pg";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { z } from "zod";
 import {
   createServer as createHttpServer,
   type IncomingHttpHeaders,
@@ -66,6 +73,25 @@ export async function createFixture({
     };
   } catch (error) {
     return cleanup.fail(error);
+  }
+}
+
+// Bring an empty database to the release before `tag`, so a test can seed what an upgrade meets.
+export async function migrateBefore(database: Database, tag: string) {
+  const source = fileURLToPath(new URL("../drizzle/", import.meta.url)),
+    folder = await mkdtemp(join(tmpdir(), "kanvil-upgrade-"));
+  try {
+    const journal = z
+      .looseObject({ entries: z.array(z.looseObject({ tag: z.string() })) })
+      .parse(JSON.parse(await readFile(join(source, "meta/_journal.json"), "utf8")));
+    const entries = journal.entries.filter((entry) => entry.tag < tag);
+    await mkdir(join(folder, "meta"));
+    await writeFile(join(folder, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
+    for (const entry of entries)
+      await copyFile(join(source, `${entry.tag}.sql`), join(folder, `${entry.tag}.sql`));
+    await migrate(drizzle(database.pool), { migrationsFolder: folder });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
   }
 }
 
