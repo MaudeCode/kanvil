@@ -418,11 +418,12 @@ The authenticated Streamable HTTP endpoint is `/mcp`. Tool inputs use the shared
 
 The runners call the same implementation as a direct tool, so results, error envelopes, scopes, and permissions match. An unknown name returns `404 not_found` from all three tools. A key the operation's schema does not name, in a core tool's arguments or a runner's `input`, returns `400 invalid_request`, naming the key and listing the valid ones, without running the operation or counting against the OAuth write budget.
 
-Results from operations, through their own tools and the runners, are smaller than the same HTTP responses:
+Results from operations, through their own tools and the runners, differ from the same HTTP responses:
 
 - **Summary rows by default.** MCP operations that offer summaries default to `view: "summary"`. `list_my_work` keeps its full default and also accepts `view: "list"`. Pass `view: "full"` for whole tickets or Epics. Over HTTP, `list_epics` and `list_eligible_tickets` default to `summary`. Other ticket lists and searches default to `full`.
 - **No echoed bodies.** When an operation takes `description` or `acceptanceCriteria` as input, at the top level or inside `changes` (`create_ticket`, `update_ticket`, `bulk_update_tickets`), tickets in its result leave that field out, even when this call did not change it. Read it with `get_ticket`. Other operations return tickets with their bodies, and a project keeps its `description`.
 - **No empty keys.** Object keys whose value is `null`, `[]`, or `{}` are removed at any depth, so a missing key means null or empty. `false`, `0`, and `""` stay, and the top-level `result` property is always present. Results therefore do not validate against the HTTP output schemas. An `export_project` bundle read this way does not import; export over HTTP to get a file for `preview_import`.
+- **Ticket links.** Every ticket, at any depth and in every view, carries `url`, the address of its page in the web app: `<KANVIL_URL>/projects/<projectId>/tickets/<ticketId>`. Use it to link a ticket. The short `{ref, id, key, version}` rows from `create_tickets` and objects that are not tickets do not gain one, and HTTP responses have no such field.
 
 `find_operation` is not an operation result: its input schemas keep their empty values, such as `default: null`.
 

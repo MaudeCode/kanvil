@@ -101,6 +101,8 @@ describe("MCP tool list", () => {
         },
       })
     ).token;
+  const webUrl = (ticketId: unknown) =>
+    `${fixture.config.KANVIL_URL}/projects/${project.id}/tickets/${String(ticketId)}`;
   beforeAll(async () => {
     fixture = await createFixture();
     application = await createApplication(fixture.database, {
@@ -192,8 +194,10 @@ describe("MCP tool list", () => {
         version: created.version + 1,
         description: created.description,
         acceptanceCriteria: created.acceptanceCriteria,
+        url: webUrl(created.id),
       },
     });
+    expect(claimed).not.toHaveProperty("url");
   });
 
   it("tells agents how to work a ticket and names only listed tools", async () => {
@@ -402,7 +406,7 @@ describe("MCP tool list", () => {
 
   it("answers lists with summary rows unless asked for full ones, and leaves HTTP's default alone", async () => {
     const title = `Summary ${crypto.randomUUID()}`;
-    await application.domain.execute(
+    const { id } = await application.domain.execute(
       "create_ticket",
       {
         projectId: project.id,
@@ -413,6 +417,7 @@ describe("MCP tool list", () => {
       },
       owner,
     );
+    const url = webUrl(id);
     const listInput = { projectId: project.id, q: title };
     const read = (view: object) => ({
       list: run(agent, "read_operation", "list_tickets", { ...listInput, ...view }),
@@ -423,7 +428,7 @@ describe("MCP tool list", () => {
       full = read({ view: "full" });
 
     const [summaryRow] = rowsOf(resultOf(await summaries.list));
-    expect(summaryRow).toMatchObject({ title });
+    expect(summaryRow).toMatchObject({ title, url });
     expect(summaryRow).not.toHaveProperty("description");
     expect(summaryRow).not.toHaveProperty("assigneeId");
     const [listRow] = rowsOf(
@@ -434,29 +439,29 @@ describe("MCP tool list", () => {
         }),
       ),
     );
-    expect(listRow).toMatchObject({ title, assigneeId: owner.id });
+    expect(listRow).toMatchObject({ title, assigneeId: owner.id, url });
     expect(listRow).not.toHaveProperty("description");
     // My work has always returned the full body to agents unless they opt in.
     const work = await agent.callTool({ name: "list_my_work", arguments: { q: title } });
     expect(rowsOf(resultOf(work))).toMatchObject([
-      { title, description: "Body", acceptanceCriteria: "Criteria" },
+      { title, description: "Body", acceptanceCriteria: "Criteria", url },
     ]);
     expect(rowsOf(resultOf(await full.list))).toMatchObject([
-      { title, description: "Body", acceptanceCriteria: "Criteria" },
+      { title, description: "Body", acceptanceCriteria: "Criteria", url },
     ]);
     for (const summary of [await summaries.search, await summaries.runnerSearch]) {
       const [row] = rowsOf(resultOf(summary));
-      expect(row?.ticket).toMatchObject({ title });
+      expect(row?.ticket).toMatchObject({ title, url });
       expect(row?.ticket).not.toHaveProperty("description");
     }
     for (const whole of [await full.search, await full.runnerSearch])
       expect(rowsOf(resultOf(whole))).toMatchObject([
-        { ticket: { title, description: "Body", acceptanceCriteria: "Criteria" } },
+        { ticket: { title, description: "Body", acceptanceCriteria: "Criteria", url } },
       ]);
     // search_workspace's summary row is the only one of its views with `number`.
     expect(
       rowsOf(resultOf(await run(agent, "read_operation", "search_workspace", { q: title }))),
-    ).toMatchObject([{ ticket: { title, number: expect.any(Number) } }]);
+    ).toMatchObject([{ ticket: { title, number: expect.any(Number), url } }]);
 
     // What a client reads about the default matches what the server does.
     const { tools } = await agent.listTools();
@@ -474,7 +479,8 @@ describe("MCP tool list", () => {
         headers: { Authorization: `Bearer ${await keyFor(["read"])}` },
       }),
     );
-    expect(rowsOf(await response.json())).toMatchObject([
+    const httpRows = rowsOf(await response.json());
+    expect(httpRows).toMatchObject([
       {
         title,
         description: "Body",
@@ -483,6 +489,7 @@ describe("MCP tool list", () => {
         dueAt: null,
       },
     ]);
+    expect(httpRows[0]).not.toHaveProperty("url");
   });
 
   it("leaves out the ticket bodies of a tool that takes them, and only those", async () => {
@@ -513,6 +520,7 @@ describe("MCP tool list", () => {
       scopes: ["server"],
       automationReady: false,
       holdReason: "Held",
+      url: webUrl(created.id),
     });
     expect(created).not.toHaveProperty("description");
     expect(created).not.toHaveProperty("acceptanceCriteria");
@@ -524,7 +532,7 @@ describe("MCP tool list", () => {
         arguments: { ...subject, expectedVersion: 1, changes: { priority: "high" } },
       }),
     );
-    expect(updated).toMatchObject({ priority: "high", version: 2 });
+    expect(updated).toMatchObject({ priority: "high", version: 2, url: webUrl(created.id) });
     expect(updated).not.toHaveProperty("description");
     // Nested in an array, through a runner.
     const [bulk] = z.array(z.unknown()).parse(
@@ -536,11 +544,11 @@ describe("MCP tool list", () => {
         }),
       ),
     );
-    expect(bulk).toMatchObject({ priority: "low", version: 3 });
+    expect(bulk).toMatchObject({ priority: "low", version: 3, url: webUrl(created.id) });
     expect(bulk).not.toHaveProperty("acceptanceCriteria");
 
     // Nothing the caller sent: the body stays, on tickets from reads and from other writes.
-    const expected = { ticket: body };
+    const expected = { ticket: { ...body, url: webUrl(created.id) } };
     expect(
       resultOf(await agent.callTool({ name: "get_ticket", arguments: subject })),
     ).toMatchObject(expected);
@@ -551,16 +559,26 @@ describe("MCP tool list", () => {
       body,
     );
     // A project's description is not a ticket body, though update_project takes it.
+    const updatedProject = resultOf(
+      await run(agent, "run_operation", "update_project", {
+        projectId: project.id,
+        expectedVersion: project.version,
+        name: project.name,
+        description: "Project text",
+      }),
+    );
+    expect(updatedProject).toMatchObject({ description: "Project text" });
+    // Only tickets gain a web link; a resource keeps the address it has.
+    expect(updatedProject).not.toHaveProperty("url");
+    const evidence = { kind: "test", title: "Run", url: "https://example.test/run" };
     expect(
       resultOf(
-        await run(agent, "run_operation", "update_project", {
-          projectId: project.id,
-          expectedVersion: project.version,
-          name: project.name,
-          description: "Project text",
-        }),
+        await agent.callTool({ name: "add_evidence", arguments: { ...subject, ...evidence } }),
       ),
-    ).toMatchObject({ description: "Project text" });
+    ).toMatchObject(evidence);
+    const activity = rowsOf(resultOf(await run(agent, "read_operation", "list_activity", subject)));
+    expect(activity.length).toBeGreaterThan(0);
+    for (const event of activity) expect(event).not.toHaveProperty("url");
   });
 
   it("drops null and empty keys from operation results, and keeps false, 0, and empty strings", async () => {

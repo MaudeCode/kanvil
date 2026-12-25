@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { priorityLabels, stateLabels, type ParsedInput } from "@kanvil/contracts";
 import { user } from "./auth-schema.ts";
 import { calendarFeeds, projects, tickets } from "./schema.ts";
-import { fail, one, project, publish, type Context, type Handlers } from "./domain.ts";
+import { fail, one, project, publish, ticketUrl, type Context, type Handlers } from "./domain.ts";
 import { readsProject } from "./project-access.ts";
 import { openTicket, predicateWhere, scheduleStart } from "./ticket-operations.ts";
 
@@ -169,7 +169,7 @@ export async function readCalendarFeed(db: Context["db"], token: string, baseUrl
       "TRANSP:TRANSPARENT",
       `SUMMARY:${escapeText(`${ticket.key} · ${ticket.title}`)}`,
       `DESCRIPTION:${escapeText(`${label(stateLabels, ticket.status)} · ${label(priorityLabels, ticket.priority)}`)}`,
-      `URL:${new URL(`/projects/${owner.id}/tickets/${ticket.id}`, baseUrl).href}`,
+      `URL:${ticketUrl(baseUrl, owner.id, ticket.id)}`,
       "END:VEVENT",
     );
   }
