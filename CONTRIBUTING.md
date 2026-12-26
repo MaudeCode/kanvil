@@ -6,11 +6,14 @@ Install the Node version from `.node-version` and the pnpm version from the `pac
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm db:up
 pnpm check
 ```
 
-The workspace includes `apps/*` and `packages/*`. `compose.dev.yml` runs an isolated development PostgreSQL instance on loopback port 55462. Tests create and remove their own databases; set `TEST_DATABASE_URL` to use another dedicated test PostgreSQL server. Stop the development service with `pnpm db:down`.
+The workspace includes `apps/*` and `packages/*`. Run `pnpm dev`, `pnpm test`, `pnpm check`, or `pnpm test:e2e` directly. They reuse PostgreSQL on `127.0.0.1:55462` or start it with `compose.dev.yml`. Set `DATABASE_URL` for development (the shell overrides `.env`) or `TEST_DATABASE_URL` for a dedicated test server to use another endpoint without managing Docker. Tests create and remove their own databases.
+
+Overlapping commands share a lease file under `~/.cache/kanvil-development` across worktrees. The last command removes the development container it started, including on failure, Ctrl+C or SIGTERM. The `postgres-data` volume persists. The next command discards leases for dead processes. To keep PostgreSQL running between commands, use `pnpm db:up`. Stop it with `pnpm db:down` once the other commands have exited.
+
+On macOS the scripts launch Docker Desktop when needed. After automatic database teardown or `pnpm db:down`, they quit local Docker Desktop only if no leases or containers remain. Even stopped containers count. `pnpm test:oidc`, `pnpm test:services` and `pnpm test:docker` also share the lease while running their fixtures and release an idle Desktop they started.
 
 For local web and backend development, run `pnpm configure` once to create a private `.env` with generated secrets, then `pnpm dev`. Open the web app at `http://localhost:5173`; the API listens on port 5180. Run `pnpm build` to build the web app; the backend also serves that build at its own origin, including login and MCP consent routes. Configuration never overwrites an existing `.env`. The server applies committed database schema migrations at startup. HTTP/MCP and realtime integration details are in [docs/api.md](docs/api.md).
 
@@ -18,7 +21,7 @@ For local web and backend development, run `pnpm configure` once to create a pri
 
 `pnpm check` is the local and CI entry point for formatting, linting, TypeScript checks, and tests. Vite+ provides Oxfmt, Oxlint, and Vitest; configuration lives in `vite.config.ts` and the TypeScript configs.
 
-Use `pnpm fmt` to format files, `pnpm lint` for linting, `pnpm typecheck` for type checks, and `pnpm test` for a test run. Target an individual suite with `pnpm exec vp test run path/to/file.test.ts`.
+Use `pnpm fmt` to format files, `pnpm lint` for linting, `pnpm typecheck` for type checks, and `pnpm test` for a test run. Target an individual suite with `pnpm test path/to/file.test.ts`. Running `pnpm exec vp test run` directly skips database management.
 
 Tests cover the shared contracts, PostgreSQL authentication and domain behavior, HTTP, MCP, realtime replay, and attachment bytes. An empty suite fails. Each workspace package has a TypeScript config extending the shared base.
 

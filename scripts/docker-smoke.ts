@@ -60,6 +60,7 @@ const credentials = z.object({ id: z.string(), key: z.string() });
 const attachmentSchema = z.object({ id: z.uuid() });
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 try {
+  if (process.argv.includes("--build")) await run("docker", ["build", "-t", "kanvil:local", "."]);
   const label = (name: string) =>
     execFileSync(
       "docker",
