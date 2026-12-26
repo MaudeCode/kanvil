@@ -9,10 +9,7 @@ try {
   run(
     "pnpm",
     [
-      "exec",
-      "vp",
       "test",
-      "run",
       "apps/server/src/broker.integration.test.ts",
       "apps/server/src/search.integration.test.ts",
       "apps/server/src/instance.test.ts",
