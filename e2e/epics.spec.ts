@@ -362,3 +362,75 @@ test("the selection toolbar adds and removes an Epic without touching each ticke
   await expect(toolbar).toHaveCount(0);
   expect(await memberships()).toEqual({ "Holds one": [theirs], "Holds none": [] });
 });
+
+test("an Epic's workspace labels are chosen in the editor and on its page, and the list filters by label and project", async ({
+  page,
+}) => {
+  await signIn(page);
+  const project = projectSchema.pick({ id: true, workspaceId: true }).parse(
+    await (
+      await page.request.post("/api/v1/projects", {
+        data: { key: "EPICLABEL", name: "Epic labelling" },
+      })
+    ).json(),
+  );
+  const base = `/api/v1/workspaces/${project.workspaceId}`;
+  for (const [name, color] of [
+    ["Epic web", "blue"],
+    ["Epic relay", "red"],
+  ])
+    expect((await page.request.post(`${base}/labels`, { data: { name, color } })).ok()).toBe(true);
+  // Holds a ticket of the project but no label.
+  const plain = z
+    .object({ id: z.uuid() })
+    .parse(
+      await (await page.request.post(`${base}/epics`, { data: { title: "Unlabelled" } })).json(),
+    );
+  await page.request.post(`/api/v1/projects/${project.id}/tickets`, {
+    data: { title: "Member", epicIds: [plain.id] },
+  });
+  const option = (name: string) => page.getByRole("option", { name, exact: true }),
+    row = (title: string) => page.getByRole("listitem").filter({ hasText: title });
+
+  await page.goto(`/workspaces/${project.workspaceId}/epics`);
+  await page.getByRole("button", { name: "New epic", exact: true }).click();
+  const editor = page.getByRole("dialog");
+  await editor.getByLabel("Title", { exact: true }).fill("Labelled outcome");
+  await editor.getByRole("button", { name: "Choose labels", exact: true }).click();
+  await option("Epic web").click();
+  await editor.getByRole("button", { name: "New epic", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Labelled outcome", exact: true })).toBeVisible();
+
+  const labels = page.getByRole("button", { name: /^Edit labels/ });
+  await expect(labels).toHaveAccessibleName("Edit labels: Epic web");
+  await labels.click();
+  await page.getByRole("button", { name: "Choose labels", exact: true }).click();
+  await option("Epic relay").click();
+  await expect(labels).toContainText("Epic relay");
+  await page.reload();
+  await expect(labels).toHaveAccessibleName(/Epic web.*Epic relay/);
+  await labels.click();
+  await page.getByRole("button", { name: "Remove labels Epic web", exact: true }).click();
+  await expect(labels).toHaveAccessibleName("Edit labels: Epic relay");
+
+  await page.goto(`/workspaces/${project.workspaceId}/epics`);
+  await expect(
+    row("Labelled outcome").locator('[data-label-color="red"]', { hasText: "Epic relay" }),
+  ).toBeVisible();
+  await expect(row("Unlabelled")).toContainText("Epic labelling");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await choose(page, "Label", "Epic relay");
+  await expect(row("Unlabelled")).toHaveCount(0);
+  await expect(page).toHaveURL(/label=/);
+  // The address carries the filter through a reload, and its chip removes it.
+  await page.reload();
+  await expect(row("Labelled outcome")).toBeVisible();
+  await expect(row("Unlabelled")).toHaveCount(0);
+  await page.getByRole("button", { name: /^Label:\s*Epic relay$/ }).click();
+  await expect(row("Unlabelled")).toBeVisible();
+  await expect(page).not.toHaveURL(/label=/);
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await choose(page, "Project", "Epic labelling");
+  await expect(row("Labelled outcome")).toHaveCount(0);
+  await expect(row("Unlabelled")).toBeVisible();
+});

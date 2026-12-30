@@ -137,7 +137,7 @@ export function Epics({
         <FilterChips label={t("ticket.filter.filters")} onClear={clear}>
           {chosenLabels.length > 0 && (
             <Button variant="secondary" size="sm" onClick={() => setLabels([])}>
-              {t("ticket.filter.chipAny", { field: filterFieldLabels.label })}
+              {t("ticket.filter.chipAny", { field: filterFieldLabels.label })}{" "}
               {chosenLabels.map((label) => (
                 <TicketTag key={label} tag={label} />
               ))}

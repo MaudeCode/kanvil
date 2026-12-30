@@ -296,8 +296,8 @@ export const families: readonly Family[] = [
   ),
   spec(
     "epics.spec.ts",
-    3,
-    "Epic assignment to one ticket and a selection, workspace detail navigation, conflict-safe editing, discussion persistence, ticket-list separation and member-preview keyboard/focus behavior in the real DOM.",
+    4,
+    "Epic assignment to one ticket and a selection, label editing, the list's URL filters, workspace detail navigation, conflict-safe editing, discussion persistence, ticket-list separation and member-preview keyboard/focus behavior in the real DOM.",
   ),
   spec(
     "import-export.spec.ts",
