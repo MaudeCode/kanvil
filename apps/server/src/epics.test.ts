@@ -11,6 +11,14 @@ const resultOf = (response: Awaited<ReturnType<Client["callTool"]>>) => {
   return z.object({ result: z.unknown() }).parse(response.structuredContent).result;
 };
 const uuid = () => crypto.randomUUID();
+// A project as an Epic names it.
+const reference = ({ id, key, name }: { id: string; key: string; name: string }) => ({
+  id,
+  key,
+  name,
+});
+const announced = (rows: object[]) =>
+  rows.map((data) => String(Reflect.get(data, "epicId"))).toSorted();
 const projectKey = () => `E${uuid().slice(0, 8).toUpperCase()}`;
 
 describe("Epics", () => {
@@ -306,8 +314,6 @@ describe("Epics", () => {
     };
     await expectEpics(["New"], 1);
     const affected = [active, archived, doubled].map((epic) => epic.id).toSorted();
-    const announced = (rows: object[]) =>
-      rows.map((data) => String(Reflect.get(data, "epicId"))).toSorted();
     const first = await changes();
     expect(announced(first)).toEqual(affected);
     expect(first).toContainEqual(
@@ -508,7 +514,7 @@ describe("Epics", () => {
           {
             id: epic.id,
             labels: ["Web"],
-            projects: [first, second].map(({ id, key, name }) => ({ id, key, name })),
+            projects: [first, second].map(reference),
           },
         ],
       });
@@ -995,24 +1001,27 @@ describe("Epics", () => {
     // Rollups follow the same access; archived tickets stay out of them, as in list_projects.
     const counts = async (actor: Actor) =>
       (await execute("list_epics", { workspaceId: workspace.id }, actor)).items[0];
-    const named = (...rows: (typeof shared)[]) =>
-      rows.map(({ id, key, name }) => ({ id, key, name }));
     // Nor does a project whose only member ticket is archived count as one of the Epic's.
     const retired = await newProject(workspace);
     await newTicket(retired.id, epic.id, { archived: true });
     expect(await counts(colleague)).toMatchObject({
       openTickets: 1,
       closedTickets: 1,
-      projects: named(shared),
+      projects: [shared].map(reference),
     });
     expect(await counts(owner)).toMatchObject({
       openTickets: 2,
       closedTickets: 1,
-      projects: named(shared, hidden),
+      projects: [shared, hidden].map(reference),
     });
     expect(
       await execute("get_epic", { workspaceId: workspace.id, epicId: epic.id }, colleague),
-    ).toMatchObject({ id: epic.id, openTickets: 1, closedTickets: 1, projects: named(shared) });
+    ).toMatchObject({
+      id: epic.id,
+      openTickets: 1,
+      closedTickets: 1,
+      projects: [shared].map(reference),
+    });
   });
 
   it("publishes writes atomically to every project and honors requestId and expectedVersion", async () => {
