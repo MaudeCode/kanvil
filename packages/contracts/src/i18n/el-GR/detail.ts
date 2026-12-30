@@ -6,6 +6,7 @@ export default {
     archive: "Αρχειοθέτηση έπους",
     restore: "Επαναφορά έπους",
     empty: "Δεν υπάρχουν έπη",
+    noMatches: "Κανένα έπος δεν ταιριάζει",
     noTickets: "Δεν υπάρχουν δελτία",
     progress: "Κλειστά {{closed, number}} / {{total, number}}",
     restricted: "Δελτία με περιορισμένη πρόσβαση: {{total}}",

@@ -6,6 +6,7 @@ export default {
     archive: "Lưu trữ epic",
     restore: "Khôi phục epic",
     empty: "Không có epic",
+    noMatches: "Không có epic phù hợp",
     noTickets: "Không có phiếu",
     progress: "Đã đóng {{closed, number}} / {{total, number}}",
     restricted: "Phiếu bị hạn chế: {{total}}",

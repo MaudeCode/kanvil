@@ -6,6 +6,7 @@ export default {
     archive: "Архивировать эпик",
     restore: "Восстановить эпик",
     empty: "Нет эпиков",
+    noMatches: "Нет подходящих эпиков",
     noTickets: "Нет тикетов",
     progress: "Закрыто: {{closed, number}} / {{total, number}}",
     restricted: "Тикеты с ограниченным доступом: {{total}}",

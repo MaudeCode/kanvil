@@ -6,6 +6,7 @@ export default {
     archive: "Epic archivieren",
     restore: "Epic wiederherstellen",
     empty: "Keine Epics",
+    noMatches: "Keine passenden Epics",
     noTickets: "Keine Tickets",
     progress: "{{closed, number}} / {{total, number}} abgeschlossen",
     restricted: "Eingeschränkte Tickets: {{total}}",

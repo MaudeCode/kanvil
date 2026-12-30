@@ -6,6 +6,7 @@ export default {
     archive: "Архівувати епік",
     restore: "Відновити епік",
     empty: "Немає епіків",
+    noMatches: "Немає відповідних епіків",
     noTickets: "Немає тікетів",
     progress: "Закрито: {{closed, number}} / {{total, number}}",
     restricted: "Тікети з обмеженим доступом: {{total}}",

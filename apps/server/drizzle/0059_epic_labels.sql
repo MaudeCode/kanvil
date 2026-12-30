@@ -1,0 +1,1 @@
+ALTER TABLE "epics" ADD COLUMN "labels" text[] DEFAULT '{}' NOT NULL;

@@ -6,6 +6,7 @@ export default {
     archive: "Архивирај епик",
     restore: "Врати епик",
     empty: "Нема епици",
+    noMatches: "Нема соодветни епици",
     noTickets: "Нема тикети",
     progress: "Затворени {{closed, number}} / {{total, number}}",
     restricted: "Тикети со ограничен пристап: {{total}}",

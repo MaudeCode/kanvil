@@ -103,7 +103,13 @@ describe("Epics", () => {
     );
     const detail = await execute("get_epic", { workspaceId: workspace.id, epicId: epic.id }, owner);
     const { description: _description, acceptanceCriteria: _criteria, ...summary } = detail;
-    expect(detail).toMatchObject({ ...epic, ...fields, openTickets: 0, closedTickets: 0 });
+    expect(detail).toMatchObject({
+      ...epic,
+      ...fields,
+      openTickets: 0,
+      closedTickets: 0,
+      projects: [],
+    });
     const list = async (options: { view?: "summary" | "full" } = {}) =>
       (await execute("list_epics", { workspaceId: workspace.id, ...options }, owner)).items.find(
         (row) => row.id === epic.id,
@@ -179,6 +185,145 @@ describe("Epics", () => {
         (row) => row.ticket.id,
       ),
     ).toEqual([ticket.id]);
+  });
+
+  it("labels an Epic only with workspace labels and keeps them until an update names others", async () => {
+    const workspace = await newWorkspace(),
+      project = await newProject(workspace),
+      scope = { workspaceId: workspace.id };
+    for (const name of ["Web", "Relay"])
+      await execute("create_workspace_label", { ...scope, name, color: "blue" }, owner);
+    await execute(
+      "create_project_label",
+      { projectId: project.id, name: "Local", color: "red" },
+      owner,
+    );
+    const definitions = () => execute("list_project_labels", { projectId: project.id }, owner);
+    const before = await definitions();
+    expect((await newEpic(workspace)).labels).toEqual([]);
+    const epic = await execute(
+      "create_epic",
+      { ...scope, title: "Labelled", labels: ["Web", "Relay", "Web"] },
+      owner,
+    );
+    expect(epic.labels).toEqual(["Web", "Relay"]);
+    const update = (expectedVersion: number, changes: object) =>
+      execute("update_epic", { ...scope, epicId: epic.id, expectedVersion, ...changes }, owner);
+    for (const name of ["Local", "Unknown"]) {
+      const refusal = {
+        status: 400,
+        code: "invalid_request",
+        message: expect.stringContaining(name),
+      };
+      await expect(update(epic.version, { labels: ["Web", name] })).rejects.toMatchObject(refusal);
+      await expect(
+        execute("create_epic", { ...scope, title: "Refused", labels: [name] }, owner),
+      ).rejects.toMatchObject(refusal);
+    }
+    expect(await definitions()).toEqual(before);
+    const renamed = await update(epic.version, { title: "Renamed" });
+    expect(renamed).toMatchObject({ labels: ["Web", "Relay"], version: epic.version + 1 });
+    await expect(update(epic.version, { labels: [] })).rejects.toMatchObject({
+      code: "version_conflict",
+    });
+    for (const view of ["summary", "full"] as const)
+      expect(
+        (await execute("list_epics", { ...scope, view }, owner)).items.map((row) => row.labels),
+      ).toEqual([[], ["Web", "Relay"]]);
+    await update(renamed.version, { labels: [] });
+    expect((await execute("get_epic", { ...scope, epicId: epic.id }, owner)).labels).toEqual([]);
+  });
+
+  it("carries a workspace label's rename and deletion to that workspace's Epics", async () => {
+    const workspace = await newWorkspace(),
+      project = await newProject(workspace),
+      other = await newWorkspace(),
+      scope = { workspaceId: workspace.id };
+    const label = await execute(
+      "create_workspace_label",
+      { ...scope, name: "Old", color: "blue" },
+      owner,
+    );
+    await execute("create_workspace_label", { ...scope, name: "Kept", color: "red" }, owner);
+    await execute(
+      "create_workspace_label",
+      { workspaceId: other.id, name: "Old", color: "blue" },
+      owner,
+    );
+    const create = (workspaceId: string, title: string, labels: string[]) =>
+      execute("create_epic", { workspaceId, title, labels }, owner);
+    const active = await create(workspace.id, "Active", ["Old", "Kept"]),
+      archived = await create(workspace.id, "Archived", ["Old"]),
+      untouched = await create(workspace.id, "Untouched", ["Kept"]),
+      elsewhere = await create(other.id, "Elsewhere", ["Old"]),
+      doubled = await create(workspace.id, "Doubled", ["Kept"]);
+    await execute(
+      "update_epic",
+      { ...scope, epicId: archived.id, expectedVersion: archived.version, archived: true },
+      owner,
+    );
+    // No operation can store a name the workspace does not define; a rename still leaves one copy.
+    await fixture.database.pool.query(`UPDATE epics SET labels = '{Old,New,Kept}' WHERE id = $1`, [
+      doubled.id,
+    ]);
+    const read = async (workspaceId: string, epicId: string) => {
+      const { labels, version } = await execute("get_epic", { workspaceId, epicId }, owner);
+      return { labels, version };
+    };
+    const changes = async () =>
+      (await events(project.id, "epic.updated")).flatMap(({ data }) =>
+        "changedFields" in data && JSON.stringify(data.changedFields) === '["labels"]'
+          ? [data]
+          : [],
+      );
+    const renamed = await execute(
+      "update_workspace_label",
+      { ...scope, labelId: label.id, expectedVersion: label.version, name: "New", color: "blue" },
+      owner,
+    );
+    const expectEpics = async (name: string[], bump: number) => {
+      expect(await read(workspace.id, active.id)).toEqual({
+        labels: [...name, "Kept"],
+        version: active.version + bump,
+      });
+      // Archiving took one version of its own.
+      expect(await read(workspace.id, archived.id)).toEqual({
+        labels: name,
+        version: archived.version + 1 + bump,
+      });
+      expect(await read(workspace.id, doubled.id)).toEqual({
+        labels: [...name, "Kept"],
+        version: doubled.version + bump,
+      });
+      expect(await read(workspace.id, untouched.id)).toEqual({
+        labels: ["Kept"],
+        version: untouched.version,
+      });
+      expect(await read(other.id, elsewhere.id)).toEqual({
+        labels: ["Old"],
+        version: elsewhere.version,
+      });
+    };
+    await expectEpics(["New"], 1);
+    const affected = [active, archived, doubled].map((epic) => epic.id).toSorted();
+    const announced = (rows: object[]) =>
+      rows.map((data) => String(Reflect.get(data, "epicId"))).toSorted();
+    const first = await changes();
+    expect(announced(first)).toEqual(affected);
+    expect(first).toContainEqual(
+      expect.objectContaining({
+        workspaceId: workspace.id,
+        epicId: active.id,
+        version: active.version + 1,
+      }),
+    );
+    await execute(
+      "delete_workspace_label",
+      { ...scope, labelId: label.id, expectedVersion: renamed.version },
+      owner,
+    );
+    await expectEpics([], 2);
+    expect(announced((await changes()).slice(first.length))).toEqual(affected);
   });
 
   it("keeps Epic discussion workspace-authorized, attributed, versioned, idempotent and durable", async () => {
@@ -316,14 +461,27 @@ describe("Epics", () => {
     try {
       const run = async (tool: string, name: string, input: Record<string, unknown>) =>
         resultOf(await agent.callTool({ name: tool, arguments: { name, input } }));
-      const epic = z.object({ id: z.uuid(), workspaceId: z.uuid(), title: z.string() }).parse(
-        await run("run_operation", "create_epic", {
-          workspaceId: workspace.id,
-          title: "Launch",
-          description: "Everything launch needs.",
-        }),
+      await execute(
+        "create_workspace_label",
+        { workspaceId: workspace.id, name: "Web", color: "blue" },
+        owner,
       );
-      expect(epic).toMatchObject({ workspaceId: workspace.id, title: "Launch" });
+      const epic = z
+        .object({
+          id: z.uuid(),
+          workspaceId: z.uuid(),
+          title: z.string(),
+          labels: z.string().array(),
+        })
+        .parse(
+          await run("run_operation", "create_epic", {
+            workspaceId: workspace.id,
+            title: "Launch",
+            description: "Everything launch needs.",
+            labels: ["Web"],
+          }),
+        );
+      expect(epic).toMatchObject({ workspaceId: workspace.id, title: "Launch", labels: ["Web"] });
       const created = z.object({ id: z.uuid() }).parse(
         resultOf(
           await agent.callTool({
@@ -343,6 +501,17 @@ describe("Epics", () => {
           },
         }),
       );
+      expect(
+        await run("read_operation", "list_epics", { workspaceId: workspace.id }),
+      ).toMatchObject({
+        items: [
+          {
+            id: epic.id,
+            labels: ["Web"],
+            projects: [first, second].map(({ id, key, name }) => ({ id, key, name })),
+          },
+        ],
+      });
       const page = z
         .object({
           items: z.array(z.object({ id: z.uuid(), projectId: z.uuid(), epicId: z.uuid() }).loose()),
@@ -826,11 +995,24 @@ describe("Epics", () => {
     // Rollups follow the same access; archived tickets stay out of them, as in list_projects.
     const counts = async (actor: Actor) =>
       (await execute("list_epics", { workspaceId: workspace.id }, actor)).items[0];
-    expect(await counts(colleague)).toMatchObject({ openTickets: 1, closedTickets: 1 });
-    expect(await counts(owner)).toMatchObject({ openTickets: 2, closedTickets: 1 });
+    const named = (...rows: (typeof shared)[]) =>
+      rows.map(({ id, key, name }) => ({ id, key, name }));
+    // Nor does a project whose only member ticket is archived count as one of the Epic's.
+    const retired = await newProject(workspace);
+    await newTicket(retired.id, epic.id, { archived: true });
+    expect(await counts(colleague)).toMatchObject({
+      openTickets: 1,
+      closedTickets: 1,
+      projects: named(shared),
+    });
+    expect(await counts(owner)).toMatchObject({
+      openTickets: 2,
+      closedTickets: 1,
+      projects: named(shared, hidden),
+    });
     expect(
       await execute("get_epic", { workspaceId: workspace.id, epicId: epic.id }, colleague),
-    ).toMatchObject({ id: epic.id, openTickets: 1, closedTickets: 1 });
+    ).toMatchObject({ id: epic.id, openTickets: 1, closedTickets: 1, projects: named(shared) });
   });
 
   it("publishes writes atomically to every project and honors requestId and expectedVersion", async () => {
@@ -1080,7 +1262,12 @@ describe("Epics", () => {
         }),
       );
     const base = `/workspaces/${workspace.id}/epics`;
-    const created = await call("POST", base, { title: "Over HTTP" });
+    await execute(
+      "create_workspace_label",
+      { workspaceId: workspace.id, name: "Web", color: "blue" },
+      owner,
+    );
+    const created = await call("POST", base, { title: "Over HTTP", labels: ["Web"] });
     expect(created.status).toBe(200);
     const epic = z.object({ id: z.uuid(), version: z.number() }).parse(await created.json());
     const ticket = z.object({ id: z.uuid() }).parse(
@@ -1097,9 +1284,13 @@ describe("Epics", () => {
     });
     expect(stale.status).toBe(409);
     const list = z
-      .object({ items: z.array(z.object({ id: z.uuid(), openTickets: z.number() })) })
+      .object({
+        items: z.array(
+          z.object({ id: z.uuid(), openTickets: z.number(), labels: z.string().array() }),
+        ),
+      })
       .parse(await (await call("GET", base)).json());
-    expect(list.items).toEqual([expect.objectContaining({ id: epic.id, openTickets: 1 })]);
+    expect(list.items).toEqual([{ id: epic.id, openTickets: 1, labels: ["Web"] }]);
     const members = z
       .object({ items: z.array(z.object({ id: z.uuid() })), restrictedCount: z.number() })
       .parse(await (await call("GET", `${base}/${epic.id}/tickets`)).json());
@@ -1111,7 +1302,7 @@ describe("Epics", () => {
   });
 });
 
-it("keeps each ticket's Epic when upgrading to several per ticket", async () => {
+it("keeps each ticket's Epic and starts an Epic without labels when upgrading", async () => {
   const projectId = uuid(),
     epicId = uuid();
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
@@ -1155,6 +1346,9 @@ it("keeps each ticket's Epic when upgrading to several per ticket", async () => 
     expect(rows).toEqual([
       { key: "UPG-1", epic_id: epicId },
       { key: "UPG-2", epic_id: null },
+    ]);
+    expect((await fixture.database.pool.query(`SELECT labels FROM epics`)).rows).toEqual([
+      { labels: [] },
     ]);
   } finally {
     await fixture?.close();

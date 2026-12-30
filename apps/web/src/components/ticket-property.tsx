@@ -869,6 +869,7 @@ export function TagsProperty({
   replace = false,
   mixed = false,
   disabled = false,
+  choicesOnly = false,
   className,
   textClassName,
 }: {
@@ -880,6 +881,8 @@ export function TagsProperty({
   // The selection's tags differ: the trigger says so and the draft starts empty.
   mixed?: boolean;
   disabled?: boolean;
+  // Only labels of the provided catalog, as an Epic takes.
+  choicesOnly?: boolean;
   className?: string;
   // Styles the trigger's text, e.g. to leave only the icon on narrow toolbars.
   textClassName?: string;
@@ -985,7 +988,17 @@ export function TagsProperty({
             </div>
           </>
         ) : (
-          <TagInput label={label} kind={kind} value={value} onChange={onChange} />
+          // A save in progress holds the next edit back, which would carry the old version.
+          <fieldset disabled={disabled} className="contents">
+            <TagInput
+              label={label}
+              kind={kind}
+              value={value}
+              onChange={onChange}
+              choicesOnly={choicesOnly}
+              emptyText={t("ticket.tags.none", { label })}
+            />
+          </fieldset>
         )}
       </PopoverContent>
     </Popover>

@@ -1079,6 +1079,8 @@ export const epicSchema = z.object({
   status: z.enum(states).default("todo"),
   priority: z.enum(priorities).default("none"),
   assigneeId: id.nullable().default(null),
+  // Names of the workspace's own labels. Servers that predate Epic labels omit them.
+  labels: tags.default([]),
   // Servers that predate the setting omit it.
   allowOtherWorkspaces: z.boolean().default(false),
   archived: z.boolean(),
@@ -1089,7 +1091,12 @@ export const epicSchema = z.object({
 });
 export type Epic = z.output<typeof epicSchema>;
 // An Epic with its unarchived tickets in the projects the caller can read.
-const epicRollupSchema = epicSchema.extend({ openTickets: count, closedTickets: count });
+const epicRollupSchema = epicSchema.extend({
+  openTickets: count,
+  closedTickets: count,
+  // The projects of those tickets. Servers that predate the field omit it.
+  projects: z.array(projectSchema.pick({ id: true, key: true, name: true })).default([]),
+});
 const epicRow = z.union([
   epicRollupSchema,
   epicRollupSchema.omit({ description: true, acceptanceCriteria: true }),
@@ -2773,7 +2780,7 @@ export const operations = {
     "GET",
     "/workspaces/{workspaceId}/epics",
     "read",
-    'List the workspace\'s Epics by title with open and closed counts of unarchived tickets in projects you can read. The default `summary` view omits `description` and `acceptanceCriteria`. Pass `view: "full"` to include them. Archived Epics are left out unless `archived` is `include` or `only`.',
+    "List the workspace's Epics by title with their `labels`, open and closed counts of unarchived tickets in projects you can read, and those tickets' `projects`. The default `summary` view omits `description` and `acceptanceCriteria`. Pass `view: \"full\"` to include them. Archived Epics are left out unless `archived` is `include` or `only`.",
   ),
   get_epic: op(
     z.object({ workspaceId: z.uuid(), epicId: z.uuid() }),
@@ -2781,7 +2788,7 @@ export const operations = {
     "GET",
     "/workspaces/{workspaceId}/epics/{epicId}",
     "read",
-    "Read one Epic with the same ticket counts as list_epics.",
+    "Read one Epic with the same ticket counts and projects as list_epics.",
   ),
   create_epic: op(
     z
@@ -2794,6 +2801,7 @@ export const operations = {
         status: epicSchema.shape.status,
         priority: epicSchema.shape.priority,
         assigneeId: epicSchema.shape.assigneeId,
+        labels: epicSchema.shape.labels,
         allowOtherWorkspaces: epicSchema.shape.allowOtherWorkspaces,
       })
       .strict(),
@@ -2801,7 +2809,7 @@ export const operations = {
     "POST",
     "/workspaces/{workspaceId}/epics",
     "write",
-    "Create an Epic that groups tickets from any project in the workspace, or with `allowOtherWorkspaces: true` also from projects in other workspaces. A ticket can belong to several Epics: add it by including the Epic in `epicIds` through create_ticket, update_ticket, or bulk_update_tickets. Membership has no effect on readiness, eligibility, or claims. Reuse requestId when retrying this write.",
+    "Create an Epic that groups tickets from any project in the workspace, or with `allowOtherWorkspaces: true` also from projects in other workspaces. `labels` takes names from list_workspace_labels only; any other name fails with `400 invalid_request`, so define it with create_workspace_label first. A ticket can belong to several Epics: add it by including the Epic in `epicIds` through create_ticket, update_ticket, or bulk_update_tickets. Membership has no effect on readiness, eligibility, or claims. Reuse requestId when retrying this write.",
   ),
   update_epic: op(
     z
@@ -2816,6 +2824,7 @@ export const operations = {
         status: z.enum(states).optional(),
         priority: z.enum(priorities).optional(),
         assigneeId: id.nullable().optional(),
+        labels: tags.optional(),
         allowOtherWorkspaces: z.boolean().optional(),
         archived: z.boolean().optional(),
       })
@@ -2834,7 +2843,7 @@ export const operations = {
     "PATCH",
     "/workspaces/{workspaceId}/epics/{epicId}",
     "write",
-    "Change an Epic's title, description, acceptance criteria, status, priority or workspace-member assignee, let it take tickets from other workspaces with `allowOtherWorkspaces`, archive it, or restore it with `archived: false`. Turning `allowOtherWorkspaces` off fails with `409 epic_spans_workspaces` while tickets from other workspaces remain members; remove them from this Epic first. Their other Epics do not matter. An archived Epic keeps its members and refuses new ones. There is no deletion. Reuse requestId when retrying this write.",
+    "Change an Epic's title, description, acceptance criteria, status, priority or workspace-member assignee, replace its `labels` with the names given (only names from list_workspace_labels; `[]` clears them), let it take tickets from other workspaces with `allowOtherWorkspaces`, archive it, or restore it with `archived: false`. Turning `allowOtherWorkspaces` off fails with `409 epic_spans_workspaces` while tickets from other workspaces remain members; remove them from this Epic first. Their other Epics do not matter. An archived Epic keeps its members and refuses new ones. There is no deletion. Reuse requestId when retrying this write.",
   ),
   list_epic_tickets: op(
     z.object({

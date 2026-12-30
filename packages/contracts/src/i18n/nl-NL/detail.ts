@@ -6,6 +6,7 @@ export default {
     archive: "Epic archiveren",
     restore: "Epic herstellen",
     empty: "Geen epics",
+    noMatches: "Geen overeenkomende epics",
     noTickets: "Geen tickets",
     progress: "{{closed, number}} / {{total, number}} gesloten",
     restricted: "Afgeschermde tickets: {{total}}",

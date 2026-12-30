@@ -12,7 +12,15 @@ import {
   type SQL,
 } from "drizzle-orm";
 import type { ParsedInput } from "@kanvil/contracts";
-import { epics, epicComments, projects, ticketEpics, tickets, workspaceMembers } from "./schema.ts";
+import {
+  epics,
+  epicComments,
+  projects,
+  ticketEpics,
+  tickets,
+  workspaceLabels,
+  workspaceMembers,
+} from "./schema.ts";
 import { assertVersion, can, fail, one, workspace, type Context, type Handlers } from "./domain.ts";
 import { accessibleProjectRows } from "./project-access.ts";
 import { listEpicCommentWindow } from "./discussion.ts";
@@ -22,8 +30,9 @@ import { publishWorkspace } from "./workspace-operations.ts";
 
 // Tickets of the projects the caller can read in any workspace. An Epic that does not allow other
 // workspaces has members only in its own, since membership and project transfers never break that.
-async function inReadableProjects(ctx: Context) {
-  const readable = await accessibleProjectRows(ctx.db, ctx.actor);
+const inReadableProjects = async (ctx: Context) =>
+  inProjects(await accessibleProjectRows(ctx.db, ctx.actor));
+function inProjects(readable: readonly { id: string }[]) {
   return readable.length
     ? inArray(
         tickets.projectId,
@@ -35,26 +44,30 @@ const archivedFilter = (
   archived: "include" | "exclude" | "only",
   column: typeof epics.archived | typeof tickets.archived,
 ) => (archived === "include" ? undefined : eq(column, archived === "only"));
-// Epics with rollups of their unarchived tickets in the projects the caller can read.
+// Epics with rollups of their unarchived tickets in the projects the caller can read, which are
+// the only projects named.
 async function epicRollups(ctx: Context, where: SQL | undefined, list?: ParsedInput<"list_epics">) {
   const { description, acceptanceCriteria, ...summary } = getTableColumns(epics);
+  const readable = await accessibleProjectRows(ctx.db, ctx.actor);
   const rollup = ctx.db
     .select({
       epicId: ticketEpics.epicId,
+      projectIds: sql<string[] | null>`array_agg(DISTINCT ${tickets.projectId})`.as("project_ids"),
       open: sql<number>`count(*) FILTER (WHERE ${openTicket})`.as("open"),
       closed: sql<number>`count(*) FILTER (WHERE NOT (${openTicket}))`.as("closed"),
     })
     .from(ticketEpics)
     .innerJoin(tickets, eq(tickets.id, ticketEpics.ticketId))
-    .where(and(eq(tickets.archived, false), await inReadableProjects(ctx)))
+    .where(and(eq(tickets.archived, false), inProjects(readable)))
     .groupBy(ticketEpics.epicId)
     .as("rollup");
-  return ctx.db
+  const rows = await ctx.db
     .select({
       ...summary,
       ...(list?.view === "summary" ? {} : { description, acceptanceCriteria }),
       openTickets: sql<number>`coalesce(${rollup.open}, 0)`.mapWith(Number),
       closedTickets: sql<number>`coalesce(${rollup.closed}, 0)`.mapWith(Number),
+      projectIds: rollup.projectIds,
     })
     .from(epics)
     .leftJoin(rollup, eq(epics.id, rollup.epicId))
@@ -62,6 +75,12 @@ async function epicRollups(ctx: Context, where: SQL | undefined, list?: ParsedIn
     .orderBy(...labelOrder(epics.title), asc(epics.id))
     .limit(list?.limit ?? 1)
     .offset(list?.offset ?? 0);
+  return rows.map(({ projectIds, ...row }) => ({
+    ...row,
+    projects: readable.flatMap(({ id, key, name }) =>
+      projectIds?.includes(id) ? [{ id, key, name }] : [],
+    ),
+  }));
 }
 const ownEpic = (ctx: Context, epicId: string) =>
   and(eq(epics.id, epicId), eq(epics.workspaceId, workspace(ctx).id));
@@ -83,6 +102,26 @@ async function validateAssignee(ctx: Context, assigneeId: string | null | undefi
       )
   )[0];
   if (!member) fail(400, "invalid_assignee", "Assign an active workspace member");
+}
+// An Epic has no project to register a new name in, so it takes only labels its workspace defines.
+async function validateLabels(ctx: Context, labels: readonly string[] | undefined) {
+  if (!labels?.length) return;
+  const defined = await ctx.db
+    .select({ name: workspaceLabels.name })
+    .from(workspaceLabels)
+    .where(
+      and(
+        eq(workspaceLabels.workspaceId, workspace(ctx).id),
+        inArray(workspaceLabels.name, [...labels]),
+      ),
+    );
+  const unknown = labels.find((label) => !defined.some((row) => row.name === label));
+  if (unknown !== undefined)
+    fail(
+      400,
+      "invalid_request",
+      `"${unknown}" is not a label of this workspace. Define it with create_workspace_label first.`,
+    );
 }
 async function editableComment(
   ctx: Context,
@@ -141,6 +180,7 @@ export const epicHandlers: Pick<
   },
   async create_epic(ctx, input) {
     await validateAssignee(ctx, input.assigneeId);
+    await validateLabels(ctx, input.labels);
     const epic = one(
       await ctx.db
         .insert(epics)
@@ -152,6 +192,7 @@ export const epicHandlers: Pick<
           status: input.status,
           priority: input.priority,
           assigneeId: input.assigneeId,
+          labels: input.labels,
           allowOtherWorkspaces: input.allowOtherWorkspaces,
           createdBy: ctx.actor.id,
         })
@@ -168,6 +209,7 @@ export const epicHandlers: Pick<
     const current = one(await ctx.db.select().from(epics).where(ownEpic(ctx, input.epicId)));
     assertVersion(current, input.expectedVersion, "Epic");
     await validateAssignee(ctx, input.assigneeId);
+    await validateLabels(ctx, input.labels);
     if (input.allowOtherWorkspaces === false && current.allowOtherWorkspaces) {
       const [outside] = await ctx.db
         .select({ count: count() })

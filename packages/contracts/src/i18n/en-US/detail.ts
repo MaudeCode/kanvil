@@ -8,6 +8,7 @@ export default {
     archive: "Archive epic",
     restore: "Restore epic",
     empty: "No epics",
+    noMatches: "No matching epics",
     noTickets: "No tickets",
     progress: "{{closed, number}} / {{total, number}} closed",
     restricted: "Restricted tickets: {{total}}",

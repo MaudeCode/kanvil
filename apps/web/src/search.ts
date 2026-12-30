@@ -135,6 +135,15 @@ export const inboxSearchSchema = z.object({
   category: z.enum(notificationCategories).optional().catch(undefined),
 });
 export type InboxSearch = z.output<typeof inboxSearchSchema>;
+// The Epics list keeps Epics with any chosen label and a ticket in any chosen project.
+export const epicSearchSchema = previewSearchSchema.extend({
+  label: ticketFilter.shape.label.catch(undefined),
+  project: z
+    .union([z.uuid(), z.array(z.uuid()).min(1)])
+    .optional()
+    .catch(undefined),
+});
+export type EpicSearch = z.output<typeof epicSearchSchema>;
 export const ticketDensitySchema = z.enum(["compact", "comfortable"]);
 export type TicketDensity = z.output<typeof ticketDensitySchema>;
 export const ticketLabelDisplaySchema = z.enum(["compact", "all"]);

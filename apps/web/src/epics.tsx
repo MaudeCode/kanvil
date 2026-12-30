@@ -1,23 +1,36 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Archive, ArrowLeft, Layers, Pencil, Plus } from "lucide-react";
-import type { Epic, Input, TicketListRow } from "@kanvil/contracts";
-import { formatNumber, t } from "@kanvil/contracts/i18n";
+import { Archive, ArrowLeft, Layers, Pencil, Plus, X } from "lucide-react";
+import {
+  filterFieldLabels,
+  filterList,
+  type Epic,
+  type Input,
+  type TicketListRow,
+} from "@kanvil/contracts";
+import { formatList, formatNumber, t } from "@kanvil/contracts/i18n";
 import { api, useOperation, useWorkspaceAccess } from "./data.tsx";
 import { Discussion } from "./discussion.tsx";
 import { submitOnModEnter } from "./forms.ts";
 import { MarkdownField } from "./components/markdown-field.tsx";
 import { usePreviewCollection, useTicketPreview } from "./components/ticket-preview.tsx";
 import { TicketLink } from "./components/ticket-link.tsx";
+import { FilterChips, FilterPicker, FilterPopover } from "./components/filter-controls.tsx";
+import { ProjectLabelProvider } from "./components/project-label-provider.tsx";
+import { TagInput } from "./components/tag-input.tsx";
+import { TicketTag, TicketTags } from "./components/ticket-tags.tsx";
+import type { EpicSearch } from "./search.ts";
 import {
   PropertyValue,
+  TagsProperty,
   TicketProperty,
   parseStatus,
   statusValue,
   useWorkspaceEpics,
 } from "./components/ticket-property.tsx";
 import {
+  Button,
   EmptyState,
   ErrorNotice,
   FormActions,
@@ -35,35 +48,139 @@ import { Switch } from "@/components/ui/switch";
 
 // TicketDetail owns project workflows and claims. Epics use workspace authorization and reuse
 // its property, Markdown, discussion and ticket-reference components instead of fabricating a ticket.
-export function Epics() {
+// An Epic takes only its workspace's labels, so its pages read their colors and choices from there.
+const useWorkspaceLabels = (workspaceId: string) =>
+  useQuery({ ...api.query("list_workspace_labels", { workspaceId }), enabled: !!workspaceId });
+function WorkspaceLabels({ workspaceId, children }: { workspaceId: string; children: ReactNode }) {
+  const labels = useWorkspaceLabels(workspaceId);
+  return (
+    <ProjectLabelProvider projectId={undefined} labels={labels.data ?? []}>
+      {children}
+    </ProjectLabelProvider>
+  );
+}
+export function Epics({
+  search,
+  onSearch,
+}: {
+  search: EpicSearch;
+  onSearch: (search: EpicSearch) => void;
+}) {
   const { workspaceId = "" } = useParams({ strict: false });
   const epics = useWorkspaceEpics(workspaceId);
   const access = useWorkspaceAccess(workspaceId);
-  const [creating, setCreating] = useState(false);
+  const labels = useWorkspaceLabels(workspaceId);
+  const [creating, setCreating] = useState(false),
+    [filtersOpen, setFiltersOpen] = useState(false);
+  const chosenLabels = filterList(search.label),
+    chosenProjects = filterList(search.project),
+    active = [chosenLabels, chosenProjects].filter((values) => values.length).length;
+  const shown = (epics.data ?? []).filter(
+    (epic) =>
+      (!chosenLabels.length || epic.labels.some((label) => chosenLabels.includes(label))) &&
+      (!chosenProjects.length || epic.projects.some(({ id }) => chosenProjects.includes(id))),
+  );
+  const projects = [
+    ...new Map(
+      (epics.data ?? []).flatMap((epic) =>
+        epic.projects.map(({ id, name }) => [id, name] as const),
+      ),
+    ),
+  ].map(([value, text]) => ({ value, text }));
+  const setLabels = (values: string[]) =>
+      onSearch({ ...search, label: values.length ? values : undefined }),
+    setProjects = (values: string[]) =>
+      onSearch({ ...search, project: values.length ? values : undefined }),
+    clear = () => onSearch({ ...search, label: undefined, project: undefined });
   return (
-    <>
+    <WorkspaceLabels workspaceId={workspaceId}>
       <PageHeader title={t("settings.lifecycle.row.epics")}>
+        <FilterPopover
+          active={active}
+          open={filtersOpen}
+          onOpenChange={setFiltersOpen}
+          onReset={clear}
+        >
+          <div className="grid grid-cols-1">
+            <FilterPicker
+              label={filterFieldLabels.label}
+              anyText={t("ticket.filter.anyValue.label")}
+              searchText={t("ticket.filter.searchValues.label")}
+              included={chosenLabels}
+              choices={(labels.data ?? []).map(({ name }) => ({
+                value: name,
+                text: name,
+                node: <TicketTag tag={name} className="h-auto max-w-full" />,
+              }))}
+              onChange={(_operator, values) => setLabels(values)}
+              loading={labels.isPending}
+              error={labels.error}
+            />
+            <FilterPicker
+              label={t("ticket.project.label")}
+              anyText={t("shell.inbox.allProjects")}
+              searchText={t("ticket.project.search")}
+              included={chosenProjects}
+              choices={projects}
+              onChange={(_operator, values) => setProjects(values)}
+              loading={epics.isPending}
+            />
+          </div>
+        </FilterPopover>
         {access.canWrite && (
           <IconButton label={t("detail.epic.create")} onClick={() => setCreating(true)}>
             <Plus />
           </IconButton>
         )}
       </PageHeader>
+      {active > 0 && (
+        <FilterChips label={t("ticket.filter.filters")} onClear={clear}>
+          {chosenLabels.length > 0 && (
+            <Button variant="secondary" size="sm" onClick={() => setLabels([])}>
+              {t("ticket.filter.chipAny", { field: filterFieldLabels.label })}
+              {chosenLabels.map((label) => (
+                <TicketTag key={label} tag={label} />
+              ))}
+              <X className="size-3" />
+            </Button>
+          )}
+          {chosenProjects.length > 0 && (
+            <Button variant="secondary" size="sm" onClick={() => setProjects([])}>
+              {t("ticket.filter.projectChip", {
+                name: formatList(
+                  chosenProjects.map(
+                    (id) =>
+                      projects.find((project) => project.value === id)?.text ??
+                      t("ticket.filter.unknownProject"),
+                  ),
+                ),
+              })}
+              <X className="size-3" />
+            </Button>
+          )}
+        </FilterChips>
+      )}
       <ErrorNotice error={epics.error} />
       {epics.isPending ? (
         <Loading />
-      ) : epics.data?.length ? (
+      ) : shown.length ? (
         <ul className="m-0 list-none divide-y border-y p-0">
-          {epics.data.map((epic) => (
-            <li key={epic.id} className="flex flex-wrap items-center gap-3 py-3">
+          {shown.map((epic) => (
+            <li key={epic.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-3">
               <PropertyValue property="status" value={epic.status} projectId="" />
               <Link
                 to="/workspaces/$workspaceId/epics/$epicId"
                 params={{ workspaceId, epicId: epic.id }}
-                className="min-w-0 flex-1 break-words font-medium hover:text-primary"
+                className="min-w-0 flex-1 basis-56 break-words font-medium hover:text-primary"
               >
                 {epic.title}
               </Link>
+              {epic.projects.length > 0 && (
+                <span dir="auto" className="min-w-0 break-words text-xs text-muted-foreground">
+                  {formatList(epic.projects.map((project) => project.name))}
+                </span>
+              )}
+              <TicketTags tags={epic.labels} label={t("ticket.tags.labels")} variant="secondary" />
               {epic.archived && (
                 <span className="text-xs text-muted-foreground">{t("detail.page.archived")}</span>
               )}
@@ -77,10 +194,15 @@ export function Epics() {
           ))}
         </ul>
       ) : (
-        !epics.error && <EmptyState title={t("detail.epic.empty")} icon={Layers} />
+        !epics.error && (
+          <EmptyState
+            title={active ? t("detail.epic.noMatches") : t("detail.epic.empty")}
+            icon={Layers}
+          />
+        )
       )}
       {creating && <EpicEditor workspaceId={workspaceId} onClose={() => setCreating(false)} />}
-    </>
+    </WorkspaceLabels>
   );
 }
 
@@ -139,7 +261,7 @@ export function EpicDetail() {
   if (result.isPending) return <Loading />;
   if (!epic) return <ErrorNotice error={result.error} />;
   return (
-    <>
+    <WorkspaceLabels workspaceId={workspaceId}>
       <PageHeader title={epic.title}>
         <IconButton
           label={t("settings.lifecycle.row.epics")}
@@ -189,6 +311,16 @@ export function EpicDetail() {
           disabled={!access.canWrite || update.isPending}
           onChange={(assigneeId) => change({ assigneeId })}
         />
+        {access.canWrite ? (
+          <TagsProperty
+            choicesOnly
+            value={epic.labels}
+            disabled={update.isPending}
+            onChange={(labels) => change({ labels })}
+          />
+        ) : (
+          <TicketTags tags={epic.labels} label={t("ticket.tags.labels")} variant="secondary" />
+        )}
         <label className="flex items-center gap-2 px-2 text-xs text-muted-foreground">
           <Switch
             size="sm"
@@ -273,7 +405,7 @@ export function EpicDetail() {
       {editing && (
         <EpicEditor workspaceId={workspaceId} epic={epic} onClose={() => setEditing(false)} />
       )}
-    </>
+    </WorkspaceLabels>
   );
 }
 
@@ -289,7 +421,8 @@ function EpicEditor({
   const [editingVersion] = useState(epic?.version ?? 1),
     [title, setTitle] = useState(epic?.title ?? ""),
     [description, setDescription] = useState(epic?.description ?? ""),
-    [acceptanceCriteria, setAcceptanceCriteria] = useState(epic?.acceptanceCriteria ?? "");
+    [acceptanceCriteria, setAcceptanceCriteria] = useState(epic?.acceptanceCriteria ?? ""),
+    [labels, setLabels] = useState(epic?.labels ?? []);
   const create = useOperation("create_epic"),
     update = useOperation("update_epic"),
     navigate = useNavigate();
@@ -309,7 +442,7 @@ function EpicEditor({
         onKeyDown={submitOnModEnter}
         onSubmit={(event) => {
           event.preventDefault();
-          const fields = { workspaceId, title, description, acceptanceCriteria };
+          const fields = { workspaceId, title, description, acceptanceCriteria, labels };
           const save = epic
             ? update.mutateAsync({ ...fields, epicId: epic.id, expectedVersion: editingVersion })
             : create.mutateAsync(fields);
@@ -333,6 +466,13 @@ function EpicEditor({
             maxLength={200}
             required
             autoFocus
+          />
+          <TagInput
+            choicesOnly
+            label={t("ticket.tags.labels")}
+            emptyText={t("ticket.tags.none", { label: t("ticket.tags.labels") })}
+            value={labels}
+            onChange={setLabels}
           />
           <MarkdownField
             label={t("detail.field.description")}

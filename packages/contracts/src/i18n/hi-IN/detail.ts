@@ -6,6 +6,7 @@ export default {
     archive: "एपिक संग्रहित करें",
     restore: "एपिक बहाल करें",
     empty: "कोई एपिक नहीं",
+    noMatches: "कोई मेल खाता एपिक नहीं",
     noTickets: "कोई टिकट नहीं",
     progress: "बंद {{closed, number}} / {{total, number}}",
     restricted: "प्रतिबंधित टिकट: {{total}}",

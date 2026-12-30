@@ -6,6 +6,7 @@ export default {
     archive: "Archivia epic",
     restore: "Ripristina epic",
     empty: "Nessuna epic",
+    noMatches: "Nessuna epic corrispondente",
     noTickets: "Nessun ticket",
     progress: "{{closed, number}} / {{total, number}} chiusi",
     restricted: "Ticket con accesso limitato: {{total}}",

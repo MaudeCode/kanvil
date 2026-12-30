@@ -6,6 +6,7 @@ export default {
     archive: "Archivar épica",
     restore: "Restaurar épica",
     empty: "No hay épicas",
+    noMatches: "No hay épicas que coincidan",
     noTickets: "No hay tickets",
     progress: "{{closed, number}} / {{total, number}} cerrados",
     restricted: "Tickets restringidos: {{total}}",

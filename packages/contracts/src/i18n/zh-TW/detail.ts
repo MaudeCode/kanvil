@@ -6,6 +6,7 @@ export default {
     archive: "封存史詩",
     restore: "還原史詩",
     empty: "沒有史詩",
+    noMatches: "沒有相符的史詩",
     noTickets: "沒有工單",
     progress: "已關閉 {{closed, number}} / {{total, number}}",
     restricted: "受限工單：{{total}}",

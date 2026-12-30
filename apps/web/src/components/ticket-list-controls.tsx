@@ -1,7 +1,7 @@
 import type { createSearchDelay } from "@kanvil/client";
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronsUpDown, Columns3, SlidersHorizontal, X } from "lucide-react";
+import { Columns3, X } from "lucide-react";
 import {
   automationFilterLabels,
   eligibilityFilterLabels,
@@ -28,18 +28,9 @@ import {
   type FilterOperator,
   type Project,
 } from "@kanvil/contracts";
-import { labelTable, t, formatList } from "@kanvil/contracts/i18n";
+import { labelTable, t } from "@kanvil/contracts/i18n";
 import { api, ActorName, useIdentity } from "../data.tsx";
-import {
-  Button,
-  Check,
-  ErrorNotice,
-  Input,
-  Select,
-  SelectItem,
-  fieldClass,
-  IconButton,
-} from "../ui.tsx";
+import { Button, Check, Input, Select, SelectItem, fieldClass, IconButton } from "../ui.tsx";
 import {
   searchSchema,
   ticketColumnLabels,
@@ -55,19 +46,12 @@ import {
 import { preferences, usePreference } from "../hooks/use-preference.ts";
 import { useShortcut } from "../hooks/use-shortcut.ts";
 import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "@/components/ui/popover";
-import {
-  Command,
-  CommandInput,
-  CommandList,
-  CommandItem,
-  CommandEmpty,
-} from "@/components/ui/command";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { FilterChips, FilterPicker, FilterPopover, type FilterChoice } from "./filter-controls.tsx";
 import { TicketTag } from "./ticket-tags.tsx";
 import { FieldValue, PropertyValue, useCustomFields } from "./ticket-property.tsx";
-import { cn } from "@/lib/utils";
 
 // Extends the list's unified filter popover with personal display preferences.
 export function TicketListControls({
@@ -246,157 +230,125 @@ export function TicketListControls({
     <>
       <div className="ticket-list-controls mb-0 flex min-h-12 min-w-0 items-center gap-1 border-b py-1 @max-[850px]:[&>[data-slot]]:px-2">
         <div className="mr-auto min-w-0 flex-1">{view}</div>
-        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
-          <PopoverTrigger
-            render={
-              <IconButton
-                label={
-                  activeFilters
-                    ? t("ticket.filter.filtersActive", { active: activeFilters })
-                    : t("ticket.filter.filters")
+        <FilterPopover
+          active={activeFilters}
+          open={filtersOpen}
+          onOpenChange={setFiltersOpen}
+          initialFocus={searchInputRef}
+          onReset={clearFilters}
+        >
+          <div className="grid grid-cols-1">
+            <Input
+              ref={searchInputRef}
+              type="search"
+              label={t("ticket.filter.searchTickets")}
+              placeholder={t("ticket.filter.searchTicketsPlaceholder")}
+              value={queryDraft}
+              onChange={(event) => {
+                const next = event.target.value;
+                setQueryDraft(next);
+                applyQuery(next);
+              }}
+              onClear={() => {
+                setQueryDraft("");
+                applyQuery("");
+                searchInputRef.current?.focus();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  delay.flush();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  setFiltersOpen(false);
                 }
-                className={cn("relative", activeFilters > 0 && "text-primary")}
-              />
-            }
-          >
-            <SlidersHorizontal />
-            {activeFilters > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none text-primary-foreground tabular-nums"
-              >
-                {activeFilters}
-              </span>
-            )}
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            initialFocus={searchInputRef}
-            className="w-[min(20rem,calc(100vw-2rem))] p-4"
-          >
-            <PopoverTitle>{t("ticket.filter.filters")}</PopoverTitle>
-            <div className="grid grid-cols-1">
-              <Input
-                ref={searchInputRef}
-                type="search"
-                label={t("ticket.filter.searchTickets")}
-                placeholder={t("ticket.filter.searchTicketsPlaceholder")}
-                value={queryDraft}
-                onChange={(event) => {
-                  const next = event.target.value;
-                  setQueryDraft(next);
-                  applyQuery(next);
-                }}
-                onClear={() => {
-                  setQueryDraft("");
-                  applyQuery("");
-                  searchInputRef.current?.focus();
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    delay.flush();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    setFiltersOpen(false);
-                  }
-                }}
-              />
-              {projectId ? (
-                <>
-                  {(["status", "priority", "kind", "difficulty", "label"] as const).map((field) => (
-                    <FilterPicker
-                      key={field}
-                      field={field}
-                      search={search}
-                      choices={choices[field]}
-                      onChange={setPredicate}
-                      loading={field === "label" && labels.isPending}
-                      error={field === "label" ? labels.error : null}
-                    />
-                  ))}
-                  <Select
-                    label={t("ticket.filter.due")}
-                    value={search.due ?? ""}
-                    onValueChange={(value) =>
-                      filter({
-                        due: value ? ticketFilter.shape.due.unwrap().parse(value) : undefined,
-                      })
-                    }
-                  >
-                    <SelectItem value="">{t("ticket.filter.anyDue")}</SelectItem>
-                    {Object.entries(dueFilterLabels).map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                  <FilterPicker
-                    field="assigneeId"
+              }}
+            />
+            {projectId ? (
+              <>
+                {(["status", "priority", "kind", "difficulty", "label"] as const).map((field) => (
+                  <TicketFilterPicker
+                    key={field}
+                    field={field}
                     search={search}
-                    choices={choices.assigneeId}
+                    choices={choices[field]}
                     onChange={setPredicate}
+                    loading={field === "label" && labels.isPending}
+                    error={field === "label" ? labels.error : null}
                   />
-                  <FilterPicker
-                    field="automation"
-                    search={search}
-                    choices={choices.automation}
-                    onChange={setPredicate}
-                  />
-                  <FilterPicker
-                    field="eligibility"
-                    search={search}
-                    choices={choices.eligibility}
-                    onChange={setPredicate}
-                  />
-                  {!!choices.customField.length && (
-                    <FilterPicker
-                      field="customField"
-                      search={search}
-                      choices={choices.customField}
-                      onChange={setPredicate}
-                    />
-                  )}
-                  {archivedFilter && (
-                    <Select
-                      label={t("ticket.filter.archived")}
-                      value={search.archived}
-                      onValueChange={(value) =>
-                        filter({ archived: ticketFilter.shape.archived.parse(value) })
-                      }
-                    >
-                      <SelectItem value="exclude">{t("ticket.filter.hideArchived")}</SelectItem>
-                      <SelectItem value="include">{t("ticket.filter.includeArchived")}</SelectItem>
-                      <SelectItem value="only">{t("ticket.filter.archivedOnly")}</SelectItem>
-                    </Select>
-                  )}
-                </>
-              ) : (
+                ))}
                 <Select
-                  label={t("ticket.project.label")}
-                  value={workProjectId ?? ""}
-                  onValueChange={(value) => filter({ projectId: value || undefined })}
+                  label={t("ticket.filter.due")}
+                  value={search.due ?? ""}
+                  onValueChange={(value) =>
+                    filter({
+                      due: value ? ticketFilter.shape.due.unwrap().parse(value) : undefined,
+                    })
+                  }
                 >
-                  <SelectItem value="">{t("shell.inbox.allProjects")}</SelectItem>
-                  {(projects ?? []).map((item) => (
-                    <SelectItem key={item.id} value={item.id}>
-                      {item.name}
+                  <SelectItem value="">{t("ticket.filter.anyDue")}</SelectItem>
+                  {Object.entries(dueFilterLabels).map(([value, label]) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
                     </SelectItem>
                   ))}
                 </Select>
-              )}
-            </div>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                clearFilters();
-                setFiltersOpen(false);
-              }}
-            >
-              {t("ticket.filter.reset")}
-            </Button>
-          </PopoverContent>
-        </Popover>
+                <TicketFilterPicker
+                  field="assigneeId"
+                  search={search}
+                  choices={choices.assigneeId}
+                  onChange={setPredicate}
+                />
+                <TicketFilterPicker
+                  field="automation"
+                  search={search}
+                  choices={choices.automation}
+                  onChange={setPredicate}
+                />
+                <TicketFilterPicker
+                  field="eligibility"
+                  search={search}
+                  choices={choices.eligibility}
+                  onChange={setPredicate}
+                />
+                {!!choices.customField.length && (
+                  <TicketFilterPicker
+                    field="customField"
+                    search={search}
+                    choices={choices.customField}
+                    onChange={setPredicate}
+                  />
+                )}
+                {archivedFilter && (
+                  <Select
+                    label={t("ticket.filter.archived")}
+                    value={search.archived}
+                    onValueChange={(value) =>
+                      filter({ archived: ticketFilter.shape.archived.parse(value) })
+                    }
+                  >
+                    <SelectItem value="exclude">{t("ticket.filter.hideArchived")}</SelectItem>
+                    <SelectItem value="include">{t("ticket.filter.includeArchived")}</SelectItem>
+                    <SelectItem value="only">{t("ticket.filter.archivedOnly")}</SelectItem>
+                  </Select>
+                )}
+              </>
+            ) : (
+              <Select
+                label={t("ticket.project.label")}
+                value={workProjectId ?? ""}
+                onValueChange={(value) => filter({ projectId: value || undefined })}
+              >
+                <SelectItem value="">{t("shell.inbox.allProjects")}</SelectItem>
+                {(projects ?? []).map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.name}
+                  </SelectItem>
+                ))}
+              </Select>
+            )}
+          </div>
+        </FilterPopover>
         <Popover>
           <PopoverTrigger render={<IconButton label={t("ticket.display.title")} />}>
             <Columns3 />
@@ -438,10 +390,7 @@ export function TicketListControls({
         {actions}
       </div>
       {activeFilters > 0 && (
-        <div
-          className="active-filters mb-4 flex flex-wrap items-center gap-2 animate-in fade-in-0 slide-in-from-top-1 duration-150 [&_[data-slot=button]]:h-7 [&_[data-slot=button]]:text-xs"
-          aria-label={t("ticket.filter.active")}
-        >
+        <FilterChips label={t("ticket.filter.active")} onClear={clearFilters}>
           {search.q && (
             <Button
               variant="secondary"
@@ -495,22 +444,12 @@ export function TicketListControls({
               <X className="size-3" />
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={clearFilters}>
-            {t("ticket.filter.clear")}
-          </Button>
-        </div>
+        </FilterChips>
       )}
     </>
   );
 }
 
-type FilterChoice = {
-  value: string;
-  text: string;
-  node?: ReactNode;
-  keywords?: string[];
-  count?: number;
-};
 // The clearing choice and the search box name for each field.
 const fieldText = labelTable(filterFieldNames, (field) => ({
   any: t(`ticket.filter.anyValue.${field}`),
@@ -525,15 +464,12 @@ function customFieldTokens(field: CustomField) {
     customFieldFilterTokens.empty,
   ];
 }
-// A searchable multi-select for one filter field. "Is" keeps tickets with any chosen value;
-// "Is not" keeps tickets with none of them.
-function FilterPicker({
+// A ticket filter field's picker, reading its operator and values from the search.
+function TicketFilterPicker({
   field,
   search,
-  choices,
   onChange,
-  loading = false,
-  error = null,
+  ...picker
 }: {
   field: FilterField;
   search: TicketSearch;
@@ -542,116 +478,16 @@ function FilterPicker({
   loading?: boolean;
   error?: unknown;
 }) {
-  const [open, setOpen] = useState(false),
-    // The chosen operator before any value is picked; once values exist the URL decides.
-    [mode, setMode] = useState<FilterOperator>("any");
-  const label = filterFieldLabels[field];
-  const excluded = filterList(search[filterKey(field, "none")]),
-    included = filterList(search[field]);
-  const operator: FilterOperator = excluded.length ? "none" : included.length ? "any" : mode;
-  const selected: string[] = operator === "none" ? excluded : included;
-  const names = selected.map(
-    (value) => choices.find((choice) => choice.value === value)?.text ?? value,
-  );
   return (
-    <Field className={fieldClass}>
-      <FieldLabel>{label}</FieldLabel>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={
-            <Button
-              variant="outline"
-              role="combobox"
-              aria-label={label}
-              aria-expanded={open}
-              className="h-8 w-full justify-between font-normal"
-            />
-          }
-        >
-          <span className="truncate">
-            {names.length
-              ? operator === "none"
-                ? t("ticket.filter.notValues", { values: formatList(names) })
-                : formatList(names)
-              : fieldText[field].any}
-          </span>
-          <ChevronsUpDown className="shrink-0" />
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-[min(20rem,calc(100vw-3rem))] p-0">
-          <ToggleGroup
-            aria-label={t("ticket.filter.match", { label })}
-            value={[operator]}
-            onValueChange={(next) => {
-              const chosen = next[0];
-              if (chosen !== "any" && chosen !== "none") return;
-              setMode(chosen);
-              if (selected.length) onChange(field, chosen, selected);
-            }}
-            variant="outline"
-            size="sm"
-            spacing={0}
-            className="w-full p-2 pb-0 *:flex-1"
-          >
-            <ToggleGroupItem value="any">{t("ticket.filter.is")}</ToggleGroupItem>
-            <ToggleGroupItem value="none">{t("ticket.filter.isNot")}</ToggleGroupItem>
-          </ToggleGroup>
-          <Command>
-            <CommandInput
-              aria-label={fieldText[field].search}
-              placeholder={t("ticket.filter.searchPlaceholder", {
-                search: fieldText[field].search,
-              })}
-            />
-            <CommandList>
-              <CommandItem
-                value={fieldText[field].any}
-                data-checked={!selected.length}
-                aria-checked={!selected.length}
-                onSelect={() => {
-                  onChange(field, operator, []);
-                  setOpen(false);
-                }}
-              >
-                {fieldText[field].any}
-              </CommandItem>
-              {choices.map((choice) => {
-                const checked = selected.includes(choice.value);
-                return (
-                  <CommandItem
-                    key={choice.value}
-                    value={`${field}:${choice.value}`}
-                    keywords={[choice.text, ...(choice.keywords ?? [])]}
-                    data-checked={checked}
-                    aria-checked={checked}
-                    aria-label={choice.text}
-                    onSelect={() =>
-                      onChange(
-                        field,
-                        operator,
-                        checked
-                          ? selected.filter((value) => value !== choice.value)
-                          : [...selected, choice.value],
-                      )
-                    }
-                  >
-                    {choice.node ?? <span className="truncate">{choice.text}</span>}
-                    {choice.count !== undefined && (
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-                        {choice.count}
-                      </span>
-                    )}
-                  </CommandItem>
-                );
-              })}
-              <CommandEmpty>
-                {loading ? t("common.state.loading") : t("ticket.property.noMatches")}
-              </CommandEmpty>
-            </CommandList>
-          </Command>
-          <ErrorNotice error={error} />
-        </PopoverContent>
-      </Popover>
-    </Field>
+    <FilterPicker
+      {...picker}
+      label={filterFieldLabels[field]}
+      anyText={fieldText[field].any}
+      searchText={fieldText[field].search}
+      included={filterList(search[field])}
+      excluded={filterList(search[filterKey(field, "none")])}
+      onChange={(operator, values) => onChange(field, operator, values)}
+    />
   );
 }
 

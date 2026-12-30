@@ -42,6 +42,7 @@ import {
   workSearchSchema,
   resultsSearchSchema,
   inboxSearchSchema,
+  epicSearchSchema,
   previewSearchSchema,
 } from "./search.ts";
 import { SearchResults } from "./search-results.tsx";
@@ -843,8 +844,21 @@ const WorkspaceSettings = lazy(() =>
 const epicList = createRoute({
   getParentRoute: () => shell,
   path: "/workspaces/$workspaceId/epics",
-  component: Epics,
+  validateSearch: epicSearchSchema,
+  component: EpicsPage,
 });
+function EpicsPage() {
+  const search = epicList.useSearch(),
+    navigate = epicList.useNavigate();
+  return (
+    <Epics
+      search={search}
+      onSearch={(next) => {
+        void navigate({ search: next, replace: true });
+      }}
+    />
+  );
+}
 const epicDetail = createRoute({
   getParentRoute: () => shell,
   path: "/workspaces/$workspaceId/epics/$epicId",

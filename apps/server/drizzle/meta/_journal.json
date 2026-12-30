@@ -414,6 +414,13 @@
       "when": 1798169379374,
       "tag": "0058_ticket_epics",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798674583311,
+      "tag": "0059_epic_labels",
+      "breakpoints": true
     }
   ]
 }

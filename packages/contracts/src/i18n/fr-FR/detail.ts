@@ -6,6 +6,7 @@ export default {
     archive: "Archiver l’épopée",
     restore: "Restaurer l’épopée",
     empty: "Aucune épopée",
+    noMatches: "Aucune épopée correspondante",
     noTickets: "Aucun ticket",
     progress: "{{closed, number}} / {{total, number}} fermés",
     restricted: "Tickets restreints : {{total}}",
