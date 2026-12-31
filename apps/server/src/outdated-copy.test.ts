@@ -103,6 +103,18 @@ describe("a copy that a newer version's migration has outdated", () => {
       await rename("headline", "title");
       await forget();
     }
+    // The caller is identified before an operation starts, from tables a migration can also change.
+    await migrate();
+    await fixture.database.pool.query('ALTER TABLE "user" RENAME COLUMN role TO duty');
+    try {
+      expect(await failure(await send("POST", path, write))).toEqual(outdated);
+      const tool = call(1, "create_ticket", { ...write, requestId: crypto.randomUUID() });
+      expect(await failure(await send("POST", "/mcp", tool))).toEqual(outdated);
+    } finally {
+      await fixture.database.pool.query('ALTER TABLE "user" RENAME COLUMN duty TO role');
+      await forget();
+    }
+    expect(await written()).toEqual(before);
     expect((await send("POST", path, write)).status).toBe(200);
     expect(await written()).toMatchObject({ tickets: before.tickets + 1 });
   });

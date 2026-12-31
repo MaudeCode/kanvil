@@ -3,9 +3,9 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
 import { ApiError, operations, isOperation, scopes, type Operation } from "@kanvil/contracts";
 import { requestAgent } from "@kanvil/contracts/agents";
-import { errorEnvelope, outdatedCopy, ticketUrl, type Actor, type Domain } from "./domain.ts";
+import { errorEnvelope, ticketUrl, type Actor, type Domain } from "./domain.ts";
 import type { Database } from "./database.ts";
-import { outdatedByMigration } from "./migrate.ts";
+import { outdatedByMigration, outdatedCopy, refuseWhenOutdated } from "./outdated-copy.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { applicationVersion } from "./version.ts";
@@ -245,18 +245,21 @@ export function createMcp(
   const oauth = requireMcpAuth(
     auth,
     async (request, claims) => {
-      if (typeof claims.sub !== "string")
+      const { sub } = claims;
+      if (typeof sub !== "string")
         throw new ApiError(401, "unauthorized", "A user subject is required");
       const granted = typeof claims.scope === "string" ? claims.scope.split(" ") : [];
       const permissions = scopes.filter((scope) => granted.includes(`kanvil:${scope}`));
       const clientId = typeof claims.client_id === "string" ? claims.client_id : "oauth";
       return serve(
         request,
-        await domain.actor(claims.sub, {
-          ownerId: `${claims.sub}:${clientId}`,
-          agent: requestAgent(request.headers),
-          scopes: permissions,
-        }),
+        await refuseWhenOutdated(database, () =>
+          domain.actor(sub, {
+            ownerId: `${sub}:${clientId}`,
+            agent: requestAgent(request.headers),
+            scopes: permissions,
+          }),
+        ),
         true,
       );
     },
@@ -264,7 +267,7 @@ export function createMcp(
   );
   return async (request: Request) => {
     if (request.headers.get("authorization")?.match(/^Bearer\s+kv_/i))
-      return serve(request, await access.authenticate(request));
+      return serve(request, await refuseWhenOutdated(database, () => access.authenticate(request)));
     return oauth(request);
   };
 }

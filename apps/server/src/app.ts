@@ -53,9 +53,8 @@ import {
   type Actor,
   type EventBatch,
   one,
-  outdatedCopy,
 } from "./domain.ts";
-import { outdatedByMigration } from "./migrate.ts";
+import { outdatedByMigration, outdatedCopy, refuseWhenOutdated } from "./outdated-copy.ts";
 import { createEventStreamHub } from "./realtime.ts";
 import { createMcp } from "./mcp.ts";
 import { emailCodesAvailable, signInProviders } from "./auth.ts";
@@ -212,8 +211,6 @@ async function initializeApplication(
   });
   // An upload URL bounds its own body by the declared size, without buffering a chunked one here.
   app.use("*", (c, next) => (c.req.path.startsWith("/api/uploads/") ? next() : limitBody(c, next)));
-  // Requests that commit nothing when they fail, so another copy can safely repeat them.
-  const repeatable = new WeakSet<Request>();
   app.onError(async (error, c) => {
     if (error instanceof AuthAPIError && error.statusCode >= 400 && error.statusCode < 500)
       return Response.json(
@@ -244,7 +241,7 @@ async function initializeApplication(
     let envelope = errorEnvelope(error);
     if (
       envelope.status === 500 &&
-      (c.req.method === "GET" || c.req.method === "HEAD" || repeatable.has(c.req.raw)) &&
+      (c.req.method === "GET" || c.req.method === "HEAD") &&
       (await outdatedByMigration(database))
     )
       envelope = errorEnvelope(outdatedCopy());
@@ -475,7 +472,7 @@ async function initializeApplication(
   ] as const;
   app.use("/api/v1/*", async (c, next) => {
     access.checkOrigin(c.req.raw);
-    const actor = await access.authenticate(c.req.raw);
+    const actor = await refuseWhenOutdated(database, () => access.authenticate(c.req.raw));
     if (
       actor.scopes.includes("feedback") &&
       (c.req.method !== "GET" ||
@@ -838,8 +835,6 @@ async function initializeApplication(
       },
     });
     app.openapi(route, async (c) => {
-      // An operation runs in one transaction, which a failure rolls back.
-      repeatable.add(c.req.raw);
       if (name === "create_download_url" || spec.scope === "feedback")
         c.header("Cache-Control", "no-store");
       // A repeated query parameter carries a list, such as `status=todo&status=done`.
@@ -857,7 +852,10 @@ async function initializeApplication(
   };
   for (const name of Object.keys(operations).filter(isOperation))
     register(name, operations[name], "/api/v1", true, async (values, actor) =>
-      Response.json(await domain.execute(name, values, actor())),
+      // A write runs in one transaction, which a failure rolls back.
+      Response.json(
+        await refuseWhenOutdated(database, () => domain.execute(name, values, actor())),
+      ),
     );
   // Shared projects answer without a session. No public response is cached, errors included, so
   // revoking or enabling sharing takes effect on the next request.
