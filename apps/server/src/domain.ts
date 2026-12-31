@@ -214,6 +214,11 @@ export function errorEnvelope(error: unknown): {
     body: { error: { code: "internal_error", message: "The request could not be completed" } },
   };
 }
+// Tells the gateway to send the request to another copy. Only for a request that committed
+// nothing, since the gateway repeats writes too; see "Rolling updates" in docs/self-hosting.md.
+export function outdatedCopy(): ApiError {
+  return new ApiError(421, "outdated_copy", "Kanvil is updating; send the request again");
+}
 export function requireRow<T>(row: T | undefined): T {
   if (!row) fail(404, "not_found", "The requested record was not found");
   return row;

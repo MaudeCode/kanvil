@@ -242,3 +242,22 @@ it("reads public projections under /api/public and drops fields outside them", a
   ]);
   expect(page.items[0]).not.toHaveProperty("assigneeId");
 });
+
+it("keeps live updates going when a copy that is being replaced refuses the stream", async () => {
+  const client = createClient({
+    baseUrl: "http://localhost:5180",
+    fetch: async () =>
+      Response.json({ error: { code: "outdated_copy", message: "Updating" } }, { status: 421 }),
+  });
+  const stop = new AbortController(),
+    states: string[] = [];
+  await client.subscribe({
+    signal: stop.signal,
+    onEvent: () => {},
+    onState: (state) => {
+      states.push(state);
+      if (state === "offline") stop.abort();
+    },
+  });
+  expect(states).toEqual(["connecting", "offline", "closed"]);
+});

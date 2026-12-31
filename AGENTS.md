@@ -29,6 +29,7 @@ Kanvil is an MIT-licensed, self-hosted ticketing system for agents and people: w
 - Prefer the existing helpers: `one(rows)` for the first row that must exist, `fail(status, code, message, details)` for errors, `assertVersion` for optimistic concurrency, `toProject` for row to contract conversion, `publish` for one event and `publishMany` when a handler changes several tickets, `pageOf` for a page with its total, `getTicket` for key-or-id lookup.
 - Handlers receive a `Context` with `db`, `actor`, `project`, `workspace`, and `role`. Read scope and role from it; do not re-query membership.
 - Error codes are stable API. Reuse existing codes (`version_conflict`, `claim_conflict`, `not_found`, `forbidden`, `insufficient_scope`) before inventing one, and document a new one in [docs/api.md](docs/api.md).
+- A migration may drop, rename or tighten anything in one release: an old copy that it breaks hands its requests to the new one (`outdatedCopy`). When a migration moves data, drop the old column or table in the same file, so an old copy fails instead of writing where nothing reads.
 - Provider SDK calls belong in `adapters/`; durability and authorization stay in the application services.
 - Tests use isolated, test-owned databases through `test-fixture.ts`. Never point tests at live data, real PocketID accounts, production credentials, or signing material.
 

@@ -105,6 +105,12 @@ Set `KANVIL_CLAIM_MAX_LEASE_SECONDS` in `.env` to change the maximum initial or 
 
 Each application process opens at most `KANVIL_DATABASE_POOL_MAX` (default `10`, minimum `2`) PostgreSQL connections for API, MCP, and authentication work, `KANVIL_INTEGRATION_POOL_MAX` (default `4`) for integration receipts, instance settings, background sync, and account guards, and one realtime `LISTEN` connection: 15 by default. Connections open on demand and close after 30 seconds idle. A request that waits longer than `KANVIL_DATABASE_ACQUIRE_TIMEOUT_MS` (default `30000`) for a free connection fails instead of queueing forever. Keep the sum for every process below PostgreSQL's `max_connections` with room for backups and administration; `pg_stat_activity` lists the connections as `kanvil`, `kanvil-integration`, and `kanvil-realtime`. Restart the server after changing these settings.
 
+## Rolling updates
+
+Several copies of Kanvil can share one PostgreSQL database, so an update can start the new copy before it stops an old one. Keep uploaded files in PostgreSQL or S3, which every copy reaches, and give a stopping copy a few seconds before it receives `SIGTERM`, so that the proxy stops choosing it first.
+
+The new copy migrates the database while an old one still serves. Most migrations only add to the schema. When one breaks a request on the old copy, that copy commits nothing and answers `421 outdated_copy`. Configure the proxy to send a request that got a `421` again, writes included, until the new copy takes it: about 40 tries, up to a second apart. Retry no other status this way, because Kanvil uses `421` only for this. The proxy must buffer a request body to repeat it, and a larger one fails with the `421`. Without this rule, requests can fail for the seconds until the old copy stops.
+
 ## PocketID / OIDC
 
 Create a confidential OIDC client in PocketID, enable PKCE, and register:

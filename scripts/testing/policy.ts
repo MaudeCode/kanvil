@@ -177,6 +177,7 @@ export const families: readonly Family[] = [
       "apps/server/src/mentions.test.ts": 5,
       "apps/server/src/notification-categories.test.ts": 4,
       "apps/server/src/outbox.test.ts": 18,
+      "apps/server/src/outdated-copy.test.ts": 3,
       "apps/server/src/project-lifecycle.test.ts": 6,
       "apps/server/src/project-repositories.test.ts": 8,
       "apps/server/src/public-boards.test.ts": 18,

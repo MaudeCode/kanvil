@@ -3,7 +3,9 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
 import { ApiError, operations, isOperation, scopes, type Operation } from "@kanvil/contracts";
 import { requestAgent } from "@kanvil/contracts/agents";
-import { errorEnvelope, ticketUrl, type Actor, type Domain } from "./domain.ts";
+import { errorEnvelope, outdatedCopy, ticketUrl, type Actor, type Domain } from "./domain.ts";
+import type { Database } from "./database.ts";
+import { outdatedByMigration } from "./migrate.ts";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { applicationVersion } from "./version.ts";
@@ -105,7 +107,7 @@ function findOperation({
 }
 
 // The text block repeats the result for clients that read only `content` (MCP 2025-06-18).
-const reply = async (work: () => unknown): Promise<CallToolResult> => {
+const answer = async (work: () => unknown, onUnexpected: () => void): Promise<CallToolResult> => {
   try {
     const result = await work();
     return {
@@ -113,9 +115,11 @@ const reply = async (work: () => unknown): Promise<CallToolResult> => {
       structuredContent: { result },
     };
   } catch (error) {
+    const envelope = errorEnvelope(error);
+    if (envelope.status === 500) onUnexpected();
     return {
       isError: true,
-      content: [{ type: "text", text: JSON.stringify(errorEnvelope(error).body) }],
+      content: [{ type: "text", text: JSON.stringify(envelope.body) }],
     };
   }
 };
@@ -130,10 +134,19 @@ export function createMcp(
   domain: Domain,
   access: ReturnType<typeof createAccess>,
   config: Config,
+  database: Database,
   // Counts a write against the caller; OAuth clients are not covered by the credential limiter.
   limitWrite: (key: string) => void,
 ) {
-  const serve = (request: Request, identity: Actor, limited = false) => {
+  const serve = async (request: Request, identity: Actor, limited = false) => {
+    let calls = 0,
+      failed = false;
+    const reply = (work: () => unknown) => {
+      calls += 1;
+      return answer(work, () => {
+        failed = true;
+      });
+    };
     // Every operation call, from its own tool or a runner, passes through here.
     const execute = async (name: Operation, input: Record<string, unknown>) => {
       refuseUnknownKeys(name, input);
@@ -157,7 +170,7 @@ export function createMcp(
           );
         return execute(name, args.input);
       });
-    return createMcpHandler(
+    const response = await createMcpHandler(
       () => {
         const server = new McpServer(
           { name: "Kanvil", version: applicationVersion },
@@ -215,6 +228,19 @@ export function createMcp(
       },
       { legacy: "stateless" },
     ).fetch(request);
+    if (!response.body) return response;
+    // A streamed reply starts before its tool has run, and its status is then final. Hold it until
+    // the first message, which is the tool's result.
+    const [first, body] = response.body.tee(),
+      reader = first.getReader();
+    await reader.read();
+    void reader.cancel().catch(() => {});
+    // With several calls in one request, another one may have committed.
+    if (failed && calls === 1 && (await outdatedByMigration(database))) {
+      await body.cancel();
+      throw outdatedCopy();
+    }
+    return new Response(body, response);
   };
   const oauth = requireMcpAuth(
     auth,

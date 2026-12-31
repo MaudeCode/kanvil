@@ -53,7 +53,9 @@ import {
   type Actor,
   type EventBatch,
   one,
+  outdatedCopy,
 } from "./domain.ts";
+import { outdatedByMigration } from "./migrate.ts";
 import { createEventStreamHub } from "./realtime.ts";
 import { createMcp } from "./mcp.ts";
 import { emailCodesAvailable, signInProviders } from "./auth.ts";
@@ -210,7 +212,9 @@ async function initializeApplication(
   });
   // An upload URL bounds its own body by the declared size, without buffering a chunked one here.
   app.use("*", (c, next) => (c.req.path.startsWith("/api/uploads/") ? next() : limitBody(c, next)));
-  app.onError((error) => {
+  // Requests that commit nothing when they fail, so another copy can safely repeat them.
+  const repeatable = new WeakSet<Request>();
+  app.onError(async (error, c) => {
     if (error instanceof AuthAPIError && error.statusCode >= 400 && error.statusCode < 500)
       return Response.json(
         {
@@ -237,7 +241,13 @@ async function initializeApplication(
       "retryAfterSeconds" in error.details
         ? String(error.details.retryAfterSeconds)
         : undefined;
-    const envelope = errorEnvelope(error);
+    let envelope = errorEnvelope(error);
+    if (
+      envelope.status === 500 &&
+      (c.req.method === "GET" || c.req.method === "HEAD" || repeatable.has(c.req.raw)) &&
+      (await outdatedByMigration(database))
+    )
+      envelope = errorEnvelope(outdatedCopy());
     return Response.json(envelope.body, {
       status: envelope.status,
       headers: retry ? { "Retry-After": retry } : {},
@@ -312,7 +322,9 @@ async function initializeApplication(
   app.on(["GET", "POST"], ["/api/auth/*", "/.well-known/*"], (c) => accounts.handleAuth(c.req.raw));
   // Credentials are limited by the auth layer; sessions and MCP OAuth clients get a write budget.
   const writes = createWriteLimiter(config.KANVIL_SESSION_WRITE_LIMIT);
-  const mcpHandler = createMcp(auth, domain, access, config, (key) => writes.consume(key));
+  const mcpHandler = createMcp(auth, domain, access, config, database, (key) =>
+    writes.consume(key),
+  );
   app.all("/mcp", (c) => mcpHandler(c.req.raw));
   // Calendar feeds authenticate by their secret path, so calendar apps can subscribe without a
   // session. Unknown, malformed, and revoked tokens all read as not found.
@@ -826,6 +838,8 @@ async function initializeApplication(
       },
     });
     app.openapi(route, async (c) => {
+      // An operation runs in one transaction, which a failure rolls back.
+      repeatable.add(c.req.raw);
       if (name === "create_download_url" || spec.scope === "feedback")
         c.header("Cache-Control", "no-store");
       // A repeated query parameter carries a list, such as `status=todo&status=done`.
