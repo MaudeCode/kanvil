@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type RefObject } from "react";
-import { ChevronsUpDown, SlidersHorizontal } from "lucide-react";
+import { ChevronsUpDown, SlidersHorizontal, X } from "lucide-react";
 import type { FilterOperator } from "@kanvil/contracts";
 import { formatList, t } from "@kanvil/contracts/i18n";
 import { Button, ErrorNotice, IconButton, fieldClass } from "../ui.tsx";
@@ -86,7 +86,7 @@ export function FilterChips({
 }) {
   return (
     <div
-      className="active-filters mb-4 flex flex-wrap items-center gap-2 animate-in fade-in-0 slide-in-from-top-1 duration-150 [&_[data-slot=button]]:h-7 [&_[data-slot=button]]:text-xs"
+      className="active-filters mb-4 flex flex-wrap items-center gap-2 animate-in fade-in-0 slide-in-from-top-1 duration-150 [&_[data-slot=button]]:text-xs"
       aria-label={label}
     >
       {children}
@@ -94,6 +94,20 @@ export function FilterChips({
         {t("ticket.filter.clear")}
       </Button>
     </div>
+  );
+}
+// One filter in use, removed by a click. Its values wrap inside the chip when they outgrow the row.
+export function FilterChip({ onRemove, children }: { onRemove: () => void; children: ReactNode }) {
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      className="h-auto min-h-7 max-w-full shrink text-left whitespace-normal"
+      onClick={onRemove}
+    >
+      <span className="flex min-w-0 flex-wrap items-center gap-1 wrap-anywhere">{children}</span>
+      <X className="size-3" />
+    </Button>
   );
 }
 

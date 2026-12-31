@@ -49,6 +49,7 @@ import {
   SelectItem,
   reportError,
 } from "./ui.tsx";
+import { FilterChip, FilterChips } from "./components/filter-controls.tsx";
 import { usePreviewCollection, useTicketPreview } from "./components/ticket-preview.tsx";
 import { useShortcut } from "./hooks/use-shortcut.ts";
 import { actions } from "./lib/actions.ts";
@@ -472,117 +473,115 @@ export function Inbox({
   return (
     <>
       <PageHeader title={t("shell.page.inbox")}>
-        <div className="flex items-center gap-1">
-          <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
-            <PopoverTrigger
-              render={
-                <IconButton
-                  label={
-                    activeFilters
-                      ? t("ticket.filter.filtersActive", { active: activeFilters })
-                      : t("ticket.filter.filters")
-                  }
-                  className={cn("relative", activeFilters > 0 && "text-primary")}
-                />
-              }
-            >
-              <SlidersHorizontal />
-              {activeFilters > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none text-primary-foreground tabular-nums"
-                >
-                  {activeFilters}
-                </span>
-              )}
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-[min(20rem,calc(100vw-2rem))] gap-3 p-4">
-              <PopoverTitle>{t("ticket.filter.filters")}</PopoverTitle>
-              <div className="grid grid-cols-1 gap-3">
-                <Select
-                  label={t("shell.inbox.project")}
-                  value={search.projectId ?? ""}
-                  onValueChange={(value) => updateSearch({ projectId: value || undefined })}
-                >
-                  <SelectItem value="">{t("shell.inbox.allProjects")}</SelectItem>
-                  {workspaceProjects.map((project) => (
-                    <SelectItem key={project.id} value={project.id}>
-                      {project.name}
-                    </SelectItem>
-                  ))}
-                </Select>
-                <Select
-                  label={t("shell.inbox.category")}
-                  value={search.category ?? ""}
-                  onValueChange={(value) =>
-                    updateSearch({
-                      category: value
-                        ? notificationCategories.find((item) => item === value)
-                        : undefined,
-                    })
-                  }
-                >
-                  <SelectItem value="">{t("shell.inbox.allCategories")}</SelectItem>
-                  {notificationCategories.map((category) => (
-                    <SelectItem key={category} value={category}>
-                      {notificationCategoryLabels[category]}
-                    </SelectItem>
-                  ))}
-                </Select>
-              </div>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  updateSearch({ projectId: undefined, category: undefined });
-                  setFiltersOpen(false);
-                }}
+        <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+          <PopoverTrigger
+            render={
+              <IconButton
+                label={
+                  activeFilters
+                    ? t("ticket.filter.filtersActive", { active: activeFilters })
+                    : t("ticket.filter.filters")
+                }
+                className={cn("relative", activeFilters > 0 && "text-primary")}
+              />
+            }
+          >
+            <SlidersHorizontal />
+            {activeFilters > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none text-primary-foreground tabular-nums"
               >
-                {t("ticket.filter.reset")}
-              </Button>
-            </PopoverContent>
-          </Popover>
-          <IconButton
-            label={t("shell.inbox.markAllRead")}
-            disabled={pending || !cutoff || !bulkUnread}
-            onClick={() => {
-              if (!cutoff) return;
-              void write(() =>
-                api.markNotifications({ scope: bulkScope, cutoff, read: true }),
-              ).then((result) => {
+                {activeFilters}
+              </span>
+            )}
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-[min(20rem,calc(100vw-2rem))] gap-3 p-4">
+            <PopoverTitle>{t("ticket.filter.filters")}</PopoverTitle>
+            <div className="grid grid-cols-1 gap-3">
+              <Select
+                label={t("shell.inbox.project")}
+                value={search.projectId ?? ""}
+                onValueChange={(value) => updateSearch({ projectId: value || undefined })}
+              >
+                <SelectItem value="">{t("shell.inbox.allProjects")}</SelectItem>
+                {workspaceProjects.map((project) => (
+                  <SelectItem key={project.id} value={project.id}>
+                    {project.name}
+                  </SelectItem>
+                ))}
+              </Select>
+              <Select
+                label={t("shell.inbox.category")}
+                value={search.category ?? ""}
+                onValueChange={(value) =>
+                  updateSearch({
+                    category: value
+                      ? notificationCategories.find((item) => item === value)
+                      : undefined,
+                  })
+                }
+              >
+                <SelectItem value="">{t("shell.inbox.allCategories")}</SelectItem>
+                {notificationCategories.map((category) => (
+                  <SelectItem key={category} value={category}>
+                    {notificationCategoryLabels[category]}
+                  </SelectItem>
+                ))}
+              </Select>
+            </div>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                updateSearch({ projectId: undefined, category: undefined });
+                setFiltersOpen(false);
+              }}
+            >
+              {t("ticket.filter.reset")}
+            </Button>
+          </PopoverContent>
+        </Popover>
+        <IconButton
+          label={t("shell.inbox.markAllRead")}
+          disabled={pending || !cutoff || !bulkUnread}
+          onClick={() => {
+            if (!cutoff) return;
+            void write(() => api.markNotifications({ scope: bulkScope, cutoff, read: true })).then(
+              (result) => {
                 if (!result.ok) return;
                 setKept(new Map());
                 if (result.value.count > 0 && search.view === "all")
                   toast.success(t("shell.inbox.markedRead", { count: result.value.count }));
+              },
+            );
+          }}
+        >
+          <CheckCheck />
+        </IconButton>
+        <IconButton
+          label={t("shell.inbox.clearRead")}
+          disabled={pending || !cutoff || !bulkRead}
+          onClick={() => {
+            if (!cutoff) return;
+            void write(() =>
+              api.dismissNotifications({
+                scope: { ...bulkScope, unread: false },
+                cutoff,
+              }),
+            ).then((result) => {
+              if (!result.ok) return;
+              setKept((current) => {
+                const remaining = new Map<string, NotificationEntry>();
+                for (const [id, entry] of current) if (!entry.readAt) remaining.set(id, entry);
+                return remaining;
               });
-            }}
-          >
-            <CheckCheck />
-          </IconButton>
-          <IconButton
-            label={t("shell.inbox.clearRead")}
-            disabled={pending || !cutoff || !bulkRead}
-            onClick={() => {
-              if (!cutoff) return;
-              void write(() =>
-                api.dismissNotifications({
-                  scope: { ...bulkScope, unread: false },
-                  cutoff,
-                }),
-              ).then((result) => {
-                if (!result.ok) return;
-                setKept((current) => {
-                  const remaining = new Map<string, NotificationEntry>();
-                  for (const [id, entry] of current) if (!entry.readAt) remaining.set(id, entry);
-                  return remaining;
-                });
-                // Unread hides read entries, so say what went.
-                toast.success(t("shell.inbox.cleared", { count: result.value.count }));
-              });
-            }}
-          >
-            <ListX />
-          </IconButton>
-        </div>
+              // Unread hides read entries, so say what went.
+              toast.success(t("shell.inbox.cleared", { count: result.value.count }));
+            });
+          }}
+        >
+          <ListX />
+        </IconButton>
       </PageHeader>
       <Tabs
         value={search.view}
@@ -612,38 +611,21 @@ export function Inbox({
         </TabsList>
       </Tabs>
       {activeFilters > 0 && (
-        <div
-          className="active-filters mb-4 flex flex-wrap items-center gap-2 animate-in fade-in-0 slide-in-from-top-1 duration-150 [&_[data-slot=button]]:h-7 [&_[data-slot=button]]:text-xs"
-          aria-label={t("ticket.filter.active")}
+        <FilterChips
+          label={t("ticket.filter.active")}
+          onClear={() => updateSearch({ projectId: undefined, category: undefined })}
         >
           {search.projectId && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => updateSearch({ projectId: undefined })}
-            >
+            <FilterChip onRemove={() => updateSearch({ projectId: undefined })}>
               {t("shell.inbox.project")}: {selectedProject?.name ?? search.projectId}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
           {search.category && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => updateSearch({ category: undefined })}
-            >
+            <FilterChip onRemove={() => updateSearch({ category: undefined })}>
               {t("shell.inbox.category")}: {notificationCategoryLabels[search.category]}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => updateSearch({ projectId: undefined, category: undefined })}
-          >
-            {t("ticket.filter.clear")}
-          </Button>
-        </div>
+        </FilterChips>
       )}
       <ErrorNotice error={pages.error} />
       {pages.isPending ? (

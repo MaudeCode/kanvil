@@ -434,3 +434,42 @@ test("an Epic's workspace labels are chosen in the editor and on its page, and t
   await expect(row("Labelled outcome")).toHaveCount(0);
   await expect(row("Unlabelled")).toBeVisible();
 });
+
+test("the Epics list keeps its actions together, wraps its chips and counts hidden labels on a closed foldable", async ({
+  page,
+}) => {
+  await signIn(page);
+  const { workspaceId } = projectSchema.pick({ workspaceId: true }).parse(
+    await (
+      await page.request.post("/api/v1/projects", {
+        data: { key: "EPICNARROW", name: "Narrow epics" },
+      })
+    ).json(),
+  );
+  const base = `/api/v1/workspaces/${workspaceId}`,
+    labels = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"].map(
+      (name) => `narrow-${name}`,
+    );
+  for (const name of labels)
+    expect(
+      (await page.request.post(`${base}/labels`, { data: { name, color: "blue" } })).ok(),
+    ).toBe(true);
+  await page.request.post(`${base}/epics`, { data: { title: "Many labels", labels } });
+
+  await page.setViewportSize({ width: 382, height: 580 });
+  await page.goto(
+    `/workspaces/${workspaceId}/epics?label=${encodeURIComponent(JSON.stringify(labels))}`,
+  );
+  await expect(page.getByRole("button", { name: /^Label:.*narrow-foxtrot$/ })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(0);
+  // Two of the six labels show.
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "Many labels" }).locator(".ticket-tags-overflow"),
+  ).toHaveText("+4", { useInnerText: true });
+  const filters = await page.getByRole("button", { name: /^Filters/ }).boundingBox(),
+    create = await page.getByRole("button", { name: "New epic", exact: true }).boundingBox();
+  if (!filters || !create) throw new Error("The header actions have no box");
+  expect(create.x - (filters.x + filters.width)).toBeLessThan(filters.width);
+});

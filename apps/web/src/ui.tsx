@@ -775,8 +775,12 @@ export const ticketTitleClass =
 export function PageHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
   return (
     <header className="mb-4 flex min-h-8 flex-wrap items-center justify-between gap-3">
-      {typeof title === "string" ? <h1 className="m-0 text-base">{title}</h1> : title}
-      {children}
+      {typeof title === "string" ? (
+        <h1 className="m-0 min-w-0 flex-1 basis-40 text-base">{title}</h1>
+      ) : (
+        title
+      )}
+      {children && <div className="ml-auto flex flex-wrap items-center gap-1">{children}</div>}
     </header>
   );
 }

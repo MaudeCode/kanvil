@@ -217,10 +217,10 @@
     width: 100%;
   }
   .ticket-table:not([data-label-display="all"]) .ticket-tags-trigger [data-secondary],
-  .ticket-tags-count-wide {
+  .ticket-table .ticket-tags-count-wide {
     display: none;
   }
-  .ticket-tags-count-narrow {
+  .ticket-table .ticket-tags-count-narrow {
     display: inline;
   }
   .ticket-table:not([data-label-display="all"]) .ticket-tags-overflow[data-wide-overflow="false"] {
