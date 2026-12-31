@@ -8,6 +8,7 @@ export default {
     archive: "Archiwizuj epik",
     restore: "Przywróć epik",
     empty: "Brak epików",
+    noMatches: "Brak pasujących epików",
     noTickets: "Brak zgłoszeń",
     progress: "{{closed, number}} / {{total, number}} zamkniętych",
     restricted: "Zgłoszenia z ograniczonym dostępem: {{total}}",

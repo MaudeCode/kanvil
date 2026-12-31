@@ -6,6 +6,7 @@ export default {
     archive: "에픽 보관",
     restore: "에픽 복원",
     empty: "에픽 없음",
+    noMatches: "일치하는 에픽이 없습니다",
     noTickets: "티켓 없음",
     progress: "종료 {{closed, number}} / {{total, number}}",
     restricted: "접근이 제한된 티켓: {{total}}",

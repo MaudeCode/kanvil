@@ -6,6 +6,7 @@ export default {
     archive: "归档史诗",
     restore: "恢复史诗",
     empty: "没有史诗",
+    noMatches: "没有匹配的史诗",
     noTickets: "没有工单",
     progress: "已关闭 {{closed, number}} / {{total, number}}",
     restricted: "受限工单：{{total}}",

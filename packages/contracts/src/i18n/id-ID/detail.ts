@@ -6,6 +6,7 @@ export default {
     archive: "Arsipkan epic",
     restore: "Pulihkan epic",
     empty: "Tidak ada epic",
+    noMatches: "Tidak ada epic yang cocok",
     noTickets: "Tidak ada tiket",
     progress: "{{closed, number}} / {{total, number}} ditutup",
     restricted: "Tiket terbatas: {{total}}",

@@ -6,6 +6,7 @@ export default {
     archive: "Epiki arxivlə",
     restore: "Epiki bərpa et",
     empty: "Epik yoxdur",
+    noMatches: "Uyğun epik yoxdur",
     noTickets: "Tiket yoxdur",
     progress: "Bağlı: {{closed, number}} / {{total, number}}",
     restricted: "Məhdud girişli tiketlər: {{total}}",

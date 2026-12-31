@@ -6,6 +6,7 @@ export default {
     archive: "エピックをアーカイブ",
     restore: "エピックを復元",
     empty: "エピックなし",
+    noMatches: "一致するエピックはありません",
     noTickets: "チケットなし",
     progress: "完了 {{closed, number}} / {{total, number}}",
     restricted: "アクセス制限のあるチケット: {{total}}",

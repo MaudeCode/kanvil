@@ -4,6 +4,7 @@ import { filterKey, filterList, isHexColor, ticketFilter } from "@kanvil/contrac
 import { accessibleProjectRows, projectRoleSQL } from "./project-access.ts";
 import {
   calendarFeeds,
+  epics,
   labelColors,
   projectLabels,
   projects,
@@ -107,34 +108,35 @@ export async function rememberLabelColor(ctx: Context, color: string) {
       .values({ value: color, createdBy: ctx.actor.id })
       .onConflictDoNothing();
 }
+const names = (column: AnyColumn, name: string) => sql`${name} = ANY(${column})`;
+// The array with one label renamed, keeping one copy when it already holds the new name.
+const renamed = (column: AnyColumn, from: string, to: string) =>
+  sql<string[]>`
+    CASE WHEN ${to} = ANY(${column})
+      THEN array_remove(${column}, ${from})
+      ELSE array_replace(${column}, ${from}, ${to})
+    END`;
 // Label renames carry over to the label filters of feeds and public boards, and a merge leaves one
 // copy of the name. A deleted label stays in a filter and matches nothing, so deleting it never
 // widens what a filter selects; `changeLabelUsage` refuses the one case that would.
 async function renameFilterLabel(ctx: Context, from: string, to: string) {
   const id = project(ctx).id;
-  const names = (column: AnyColumn) => sql`${from} = ANY(${column})`;
-  const renamed = (column: AnyColumn) =>
-    sql<string[]>`
-      CASE WHEN ${to} = ANY(${column})
-        THEN array_remove(${column}, ${from})
-        ELSE array_replace(${column}, ${from}, ${to})
-      END`;
   await ctx.db
     .update(calendarFeeds)
-    .set({ labels: renamed(calendarFeeds.labels) })
-    .where(and(eq(calendarFeeds.projectId, id), names(calendarFeeds.labels)));
+    .set({ labels: renamed(calendarFeeds.labels, from, to) })
+    .where(and(eq(calendarFeeds.projectId, id), names(calendarFeeds.labels, from)));
   await ctx.db
     .update(publicBoards)
     .set({
-      labels: renamed(publicBoards.labels),
-      excludedLabels: renamed(publicBoards.excludedLabels),
+      labels: renamed(publicBoards.labels, from, to),
+      excludedLabels: renamed(publicBoards.excludedLabels, from, to),
       version: sql`${publicBoards.version} + 1`,
       updatedAt: new Date(),
     })
     .where(
       and(
         eq(publicBoards.projectId, id),
-        or(names(publicBoards.labels), names(publicBoards.excludedLabels)),
+        or(names(publicBoards.labels, from), names(publicBoards.excludedLabels, from)),
       ),
     );
 }
@@ -225,8 +227,8 @@ export async function rewriteViewFilters(
         .where(eq(views.id, view.id));
   }
 }
-// A workspace label change reaches every project of the workspace in the same transaction. The
-// caller is a workspace administrator, which is the administrator role in each of those projects.
+// A workspace label change reaches every project and Epic of the workspace in the same transaction.
+// The caller is a workspace administrator, which is the administrator role in each of those projects.
 async function changeWorkspaceLabelUsage(ctx: Context, name: string, replacement?: string) {
   const rows = await ctx.db
     .select()
@@ -235,6 +237,23 @@ async function changeWorkspaceLabelUsage(ctx: Context, name: string, replacement
     .orderBy(projects.position, projects.id);
   for (const row of rows)
     await changeLabelUsage({ ...ctx, project: toProject(row), role: "admin" }, name, replacement);
+  const changed = await ctx.db
+    .update(epics)
+    .set({
+      labels: replacement
+        ? renamed(epics.labels, name, replacement)
+        : sql`array_remove(${epics.labels}, ${name})`,
+      version: sql`${epics.version} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(epics.workspaceId, workspace(ctx).id), names(epics.labels, name)))
+    .returning({ id: epics.id, workspaceId: epics.workspaceId, version: epics.version });
+  for (const epic of changed)
+    await publishWorkspace(ctx, epic.workspaceId, "epic.updated", {
+      epicId: epic.id,
+      version: epic.version,
+      changedFields: ["labels"],
+    });
 }
 async function getProjectLabel(ctx: Context, labelId: string, expectedVersion: number) {
   const label = one(

@@ -208,6 +208,8 @@ export const epics = pgTable(
     status: text("status").notNull().default("todo"),
     priority: text("priority").notNull().default("none"),
     assigneeId: text("assignee_id").references(() => user.id, { onDelete: "set null" }),
+    // Names of labels the workspace defines.
+    labels: text("labels").array().notNull().default([]),
     allowOtherWorkspaces: boolean("allow_other_workspaces").notNull().default(false),
     archived: boolean("archived").notNull().default(false),
     createdBy: text("created_by")
