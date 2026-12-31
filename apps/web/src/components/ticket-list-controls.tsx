@@ -1,7 +1,7 @@
 import type { createSearchDelay } from "@kanvil/client";
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Columns3, X } from "lucide-react";
+import { Columns3 } from "lucide-react";
 import {
   automationFilterLabels,
   eligibilityFilterLabels,
@@ -49,7 +49,13 @@ import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "@/compone
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { FilterChips, FilterPicker, FilterPopover, type FilterChoice } from "./filter-controls.tsx";
+import {
+  FilterChip,
+  FilterChips,
+  FilterPicker,
+  FilterPopover,
+  type FilterChoice,
+} from "./filter-controls.tsx";
 import { TicketTag } from "./ticket-tags.tsx";
 import { FieldValue, PropertyValue, useCustomFields } from "./ticket-property.tsx";
 
@@ -392,30 +398,24 @@ export function TicketListControls({
       {activeFilters > 0 && (
         <FilterChips label={t("ticket.filter.active")} onClear={clearFilters}>
           {search.q && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
+            <FilterChip
+              onRemove={() => {
                 setQueryDraft("");
                 filter({ q: undefined });
               }}
             >
               {t("ticket.filter.searchChip", { query: search.q })}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
           {workProjectId && workProjectName && (
-            <Button variant="secondary" size="sm" onClick={() => filter({ projectId: undefined })}>
+            <FilterChip onRemove={() => filter({ projectId: undefined })}>
               {t("ticket.filter.projectChip", { name: workProjectName })}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
           {predicates.map(({ field, operator, values }) => (
-            <Button
+            <FilterChip
               key={filterKey(field, operator)}
-              variant="secondary"
-              size="sm"
-              onClick={() => setPredicate(field, operator, [])}
+              onRemove={() => setPredicate(field, operator, [])}
             >
               {operator === "none"
                 ? t("ticket.filter.chipNone", { field: filterFieldLabels[field] })
@@ -427,22 +427,19 @@ export function TicketListControls({
                   {field !== "label" && index < values.length - 1 && ","}
                 </span>
               ))}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           ))}
           {search.due && (
-            <Button variant="secondary" size="sm" onClick={() => filter({ due: undefined })}>
+            <FilterChip onRemove={() => filter({ due: undefined })}>
               {dueFilterLabels[search.due]}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
           {archivedFilter && search.archived !== "exclude" && (
-            <Button variant="secondary" size="sm" onClick={() => filter({ archived: "exclude" })}>
+            <FilterChip onRemove={() => filter({ archived: "exclude" })}>
               {search.archived === "only"
                 ? t("ticket.filter.archivedOnly")
                 : t("ticket.filter.includingArchived")}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
         </FilterChips>
       )}

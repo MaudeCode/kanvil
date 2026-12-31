@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Archive, ArrowLeft, Layers, Pencil, Plus, X } from "lucide-react";
+import { Archive, ArrowLeft, Layers, Pencil, Plus } from "lucide-react";
 import {
   filterFieldLabels,
   filterList,
@@ -16,7 +16,12 @@ import { submitOnModEnter } from "./forms.ts";
 import { MarkdownField } from "./components/markdown-field.tsx";
 import { usePreviewCollection, useTicketPreview } from "./components/ticket-preview.tsx";
 import { TicketLink } from "./components/ticket-link.tsx";
-import { FilterChips, FilterPicker, FilterPopover } from "./components/filter-controls.tsx";
+import {
+  FilterChip,
+  FilterChips,
+  FilterPicker,
+  FilterPopover,
+} from "./components/filter-controls.tsx";
 import { ProjectLabelProvider } from "./components/project-label-provider.tsx";
 import { TagInput } from "./components/tag-input.tsx";
 import { TicketTag, TicketTags } from "./components/ticket-tags.tsx";
@@ -30,7 +35,6 @@ import {
   useWorkspaceEpics,
 } from "./components/ticket-property.tsx";
 import {
-  Button,
   EmptyState,
   ErrorNotice,
   FormActions,
@@ -136,16 +140,15 @@ export function Epics({
       {active > 0 && (
         <FilterChips label={t("ticket.filter.filters")} onClear={clear}>
           {chosenLabels.length > 0 && (
-            <Button variant="secondary" size="sm" onClick={() => setLabels([])}>
+            <FilterChip onRemove={() => setLabels([])}>
               {t("ticket.filter.chipAny", { field: filterFieldLabels.label })}{" "}
               {chosenLabels.map((label) => (
                 <TicketTag key={label} tag={label} />
               ))}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
           {chosenProjects.length > 0 && (
-            <Button variant="secondary" size="sm" onClick={() => setProjects([])}>
+            <FilterChip onRemove={() => setProjects([])}>
               {t("ticket.filter.projectChip", {
                 name: formatList(
                   chosenProjects.map(
@@ -155,8 +158,7 @@ export function Epics({
                   ),
                 ),
               })}
-              <X className="size-3" />
-            </Button>
+            </FilterChip>
           )}
         </FilterChips>
       )}
@@ -166,30 +168,45 @@ export function Epics({
       ) : shown.length ? (
         <ul className="m-0 list-none divide-y border-y p-0">
           {shown.map((epic) => (
-            <li key={epic.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-3">
+            <li key={epic.id} className="flex items-start gap-3 py-3">
               <PropertyValue property="status" value={epic.status} projectId="" />
-              <Link
-                to="/workspaces/$workspaceId/epics/$epicId"
-                params={{ workspaceId, epicId: epic.id }}
-                className="min-w-0 flex-1 basis-56 break-words font-medium hover:text-primary"
-              >
-                {epic.title}
-              </Link>
-              {epic.projects.length > 0 && (
-                <span dir="auto" className="min-w-0 break-words text-xs text-muted-foreground">
-                  {formatList(epic.projects.map((project) => project.name))}
-                </span>
-              )}
-              <TicketTags tags={epic.labels} label={t("ticket.tags.labels")} variant="secondary" />
-              {epic.archived && (
-                <span className="text-xs text-muted-foreground">{t("detail.page.archived")}</span>
-              )}
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {t("detail.epic.progress", {
-                  closed: epic.closedTickets,
-                  total: epic.openTickets + epic.closedTickets,
-                })}
-              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline gap-3">
+                  <Link
+                    to="/workspaces/$workspaceId/epics/$epicId"
+                    params={{ workspaceId, epicId: epic.id }}
+                    className="min-w-0 flex-1 font-medium wrap-anywhere hover:text-primary"
+                  >
+                    {epic.title}
+                  </Link>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {t("detail.epic.progress", {
+                      closed: epic.closedTickets,
+                      total: epic.openTickets + epic.closedTickets,
+                    })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 not-empty:mt-1.5">
+                  {epic.projects.length > 0 && (
+                    <span
+                      dir="auto"
+                      className="min-w-0 text-xs wrap-anywhere text-muted-foreground"
+                    >
+                      {formatList(epic.projects.map((project) => project.name))}
+                    </span>
+                  )}
+                  <TicketTags
+                    tags={epic.labels}
+                    label={t("ticket.tags.labels")}
+                    variant="secondary"
+                  />
+                  {epic.archived && (
+                    <span className="text-xs text-muted-foreground">
+                      {t("detail.page.archived")}
+                    </span>
+                  )}
+                </div>
+              </div>
             </li>
           ))}
         </ul>
