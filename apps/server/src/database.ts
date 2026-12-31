@@ -1,7 +1,10 @@
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as authSchema from "./auth-schema.ts";
+import { fileURLToPath } from "node:url";
 import type { Config } from "./config.ts";
+
+export const migrationsFolder = fileURLToPath(new URL("../drizzle", import.meta.url));
 
 export type DatabaseConfig = Pick<
   Config,

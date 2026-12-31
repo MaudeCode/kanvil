@@ -54,6 +54,7 @@ import {
   type EventBatch,
   one,
 } from "./domain.ts";
+import { outdatedByMigration, outdatedCopy, refuseWhenOutdated } from "./outdated-copy.ts";
 import { createEventStreamHub } from "./realtime.ts";
 import { createMcp } from "./mcp.ts";
 import { emailCodesAvailable, signInProviders } from "./auth.ts";
@@ -210,7 +211,7 @@ async function initializeApplication(
   });
   // An upload URL bounds its own body by the declared size, without buffering a chunked one here.
   app.use("*", (c, next) => (c.req.path.startsWith("/api/uploads/") ? next() : limitBody(c, next)));
-  app.onError((error) => {
+  app.onError(async (error, c) => {
     if (error instanceof AuthAPIError && error.statusCode >= 400 && error.statusCode < 500)
       return Response.json(
         {
@@ -237,7 +238,13 @@ async function initializeApplication(
       "retryAfterSeconds" in error.details
         ? String(error.details.retryAfterSeconds)
         : undefined;
-    const envelope = errorEnvelope(error);
+    let envelope = errorEnvelope(error);
+    if (
+      envelope.status === 500 &&
+      (c.req.method === "GET" || c.req.method === "HEAD") &&
+      (await outdatedByMigration(database))
+    )
+      envelope = errorEnvelope(outdatedCopy());
     return Response.json(envelope.body, {
       status: envelope.status,
       headers: retry ? { "Retry-After": retry } : {},
@@ -312,7 +319,9 @@ async function initializeApplication(
   app.on(["GET", "POST"], ["/api/auth/*", "/.well-known/*"], (c) => accounts.handleAuth(c.req.raw));
   // Credentials are limited by the auth layer; sessions and MCP OAuth clients get a write budget.
   const writes = createWriteLimiter(config.KANVIL_SESSION_WRITE_LIMIT);
-  const mcpHandler = createMcp(auth, domain, access, config, (key) => writes.consume(key));
+  const mcpHandler = createMcp(auth, domain, access, config, database, (key) =>
+    writes.consume(key),
+  );
   app.all("/mcp", (c) => mcpHandler(c.req.raw));
   // Calendar feeds authenticate by their secret path, so calendar apps can subscribe without a
   // session. Unknown, malformed, and revoked tokens all read as not found.
@@ -463,7 +472,7 @@ async function initializeApplication(
   ] as const;
   app.use("/api/v1/*", async (c, next) => {
     access.checkOrigin(c.req.raw);
-    const actor = await access.authenticate(c.req.raw);
+    const actor = await refuseWhenOutdated(database, () => access.authenticate(c.req.raw));
     if (
       actor.scopes.includes("feedback") &&
       (c.req.method !== "GET" ||
@@ -843,7 +852,10 @@ async function initializeApplication(
   };
   for (const name of Object.keys(operations).filter(isOperation))
     register(name, operations[name], "/api/v1", true, async (values, actor) =>
-      Response.json(await domain.execute(name, values, actor())),
+      // A write runs in one transaction, which a failure rolls back.
+      Response.json(
+        await refuseWhenOutdated(database, () => domain.execute(name, values, actor())),
+      ),
     );
   // Shared projects answer without a session. No public response is cached, errors included, so
   // revoking or enabling sharing takes effect on the next request.

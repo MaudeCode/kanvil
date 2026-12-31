@@ -80,13 +80,16 @@ function randomRequestId() {
 }
 
 async function decode(response: Response): Promise<unknown> {
+  // A 421 comes from a copy that an update is replacing. That is temporary, while callers take
+  // every other status below 500 as final.
+  const status = response.status === 421 ? 503 : response.status;
   const data: unknown = await response.json().catch(() => {
-    throw new ApiError(response.status, "invalid_response", "Kanvil returned an invalid response");
+    throw new ApiError(status, "invalid_response", "Kanvil returned an invalid response");
   });
   if (!response.ok) {
     const error = errorSchema.safeParse(data);
     throw new ApiError(
-      response.status,
+      status,
       error.success ? error.data.error.code : "request_failed",
       error.success ? error.data.error.message : `Request failed (${response.status})`,
       error.success ? error.data.error.details : undefined,

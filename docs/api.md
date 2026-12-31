@@ -263,6 +263,10 @@ The database enforces this through three security-barrier views. `public_board_c
 
 Renaming or merging a label rewrites both `labels` and `excludedLabels` and increments the board's version. Deleting a label named in an enabled board's `excludedLabels` returns `409 label_in_use`, with the project's key in `details.projects`, and changes nothing, because stripping the label from its tickets would publish them; a workspace label deletion rolls back across every project. Remove the label from the board first. Deleting a label named in `labels` is allowed: the name stays and matches nothing. An archived project accepts board edits and publishes nothing until it is restored, and `delete_project` removes the board.
 
+### During an update
+
+With several copies, a new version migrates the database while an old copy still serves. When that breaks a read or a registered operation on the old copy, it answers `421 outdated_copy`. The request committed nothing, so send it again, with the same `requestId` for a write. A [gateway set up for rolling updates](self-hosting.md#rolling-updates) does this for you. `@kanvil/client` reports a 421 that still reaches it as status `503`, because the refusal is temporary. Other write routes, and an MCP request that carries several calls, keep `internal_error`, because part of them may have been committed.
+
 ## Realtime
 
 `GET /api/v1/snapshot?projectId=<id>` returns a consistent project snapshot and event cursor. Connect to `/api/v1/events?projectId=<id>&cursor=<cursor>` to replay committed changes and continue receiving new ones.
@@ -406,7 +410,7 @@ While the connection is paused nothing syncs; issue changes reported meanwhile a
 
 ## MCP
 
-The authenticated Streamable HTTP endpoint is `/mcp`. Tool inputs use the shared HTTP contracts, including expected versions, request IDs, and claim IDs. A successful call returns its result in `structuredContent.result` and repeats the same object as JSON text, `{"result": ...}`, in `content[0].text`, for clients that read only `content`. A rejected call returns an error result (`isError: true`) whose text content is the same JSON envelope an HTTP response carries, `{"error": {"status", "code", "message", "details"}}`, so claim readiness reasons, lease maximums, version conflicts, and validation paths read the same on both transports. Unexpected failures return only `internal_error`.
+The authenticated Streamable HTTP endpoint is `/mcp`. Tool inputs use the shared HTTP contracts, including expected versions, request IDs, and claim IDs. A successful call returns its result in `structuredContent.result` and repeats the same object as JSON text, `{"result": ...}`, in `content[0].text`, for clients that read only `content`. A rejected call returns an error result (`isError: true`) whose text content is the same JSON envelope an HTTP response carries, `{"error": {"status", "code", "message", "details"}}`, so claim readiness reasons, lease maximums, version conflicts, and validation paths read the same on both transports. Unexpected failures return only `internal_error`. During an update a call can be refused with HTTP `421 outdated_copy` instead, as described in [During an update](#during-an-update).
 
 `tools/list` returns one list for every client. The agent core marked `mcp: "core"` in the operation registry serves as its own tools: `list_my_work`, `list_eligible_tickets`, `search_tickets`, `get_ticket`, `create_ticket`, `update_ticket`, `claim_ticket`, `renew_claim`, `release_claim`, `add_comment`, `add_evidence`, and `resolve_ticket`. Tools advertise inputs only, with no `outputSchema`; results keep the `result` property. Three discovery tools reach every operation in the registry:
 
